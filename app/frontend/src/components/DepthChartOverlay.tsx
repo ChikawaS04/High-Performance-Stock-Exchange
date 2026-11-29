@@ -32,7 +32,9 @@ import { useEffect, useState } from "react";
 
 import { DepthCurve } from "./DepthCurve";
 import { FloatingWindow } from "./FloatingWindow";
-import { SETTING_KEYS, oneOf } from "../settings/persist";
+import { SETTING_KEYS } from "../settings/persist";
+import { DEFAULT_DEPTH_BG, isDepthChartBg } from "../settings/panelSettings";
+import type { DepthChartBg } from "../settings/panelSettings";
 import { usePersistentSetting } from "../settings/usePersistentSetting";
 import type { BookState } from "../state/reducer";
 
@@ -47,8 +49,9 @@ export interface DepthChartOverlayProps {
     readonly onActivate?: () => void;
 }
 
-type ChartBg = "dark" | "light";
-const isChartBg = oneOf<ChartBg>(["dark", "light"]);
+// The background's values, default and validator live in settings/panelSettings (P21-4).
+type ChartBg = DepthChartBg;
+const isChartBg = isDepthChartBg;
 
 // Nominal window size before any resize, capped to the viewport and centred.
 const NOMINAL = { w: 1040, h: 560 } as const;
@@ -68,7 +71,7 @@ export function DepthChartOverlay({
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [displayOpen, setDisplayOpen] = useState(true);
     // The chart background persists across page switches and restarts (UI polish D10).
-    const [bg, setBg] = usePersistentSetting<ChartBg>(SETTING_KEYS.depthChartBackground, "dark", isChartBg);
+    const [bg, setBg] = usePersistentSetting<ChartBg>(SETTING_KEYS.depthChartBackground, DEFAULT_DEPTH_BG, isChartBg);
 
     // Escape closes, matching the FIX inspector.
     useEffect(() => {

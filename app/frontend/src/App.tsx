@@ -55,6 +55,10 @@
  * exactly once whatever the render timing (StrictMode included), and a failed write
  * aborts the sequence through REPRICE_SEND_FAILED rather than leaving it ready. The
  * timeout timer lives here too, at the component edge (useRepriceTimer).
+ *
+ * P21-4: the footer's Settings entry is a real button that opens the main Settings
+ * view (MainSettingsView), rendered here above the routes so it opens on every page.
+ * Closing the view hands focus back to the entry.
  */
 
 import { useEffect, useRef, useState } from "react";
@@ -74,6 +78,7 @@ import { TitleBar } from "./components/TitleBar";
 import { Header } from "./components/Header";
 import { Navbar } from "./components/Navbar";
 import { OrderToasts } from "./components/OrderToasts";
+import { MainSettingsView } from "./components/MainSettingsView";
 import { TradingPage } from "./pages/TradingPage";
 import { ChartsPage } from "./pages/ChartsPage";
 
@@ -84,6 +89,12 @@ export default function App() {
     const { openPx } = useIgnitionPrice();
     const navigate = useNavigate();
     const [priceOverlayOpen, setPriceOverlayOpen] = useState(false);
+    const [settingsOpen, setSettingsOpen] = useState(false);
+    const settingsEntryRef = useRef<HTMLButtonElement>(null);
+    const closeSettings = (): void => {
+        setSettingsOpen(false);
+        settingsEntryRef.current?.focus();
+    };
 
     // "View in trading" on the price-chart page: jump to the trading terminal and
     // float the chart there as a draggable window. The state lives here, above the
@@ -185,10 +196,20 @@ export default function App() {
             <OrderToasts notices={state.orderNotices} />
 
             <footer className="terminal-footer" aria-label="Terminal status bar">
-                <span className="terminal-footer__item terminal-footer__settings">
+                <button
+                    type="button"
+                    className="terminal-footer__item terminal-footer__settings"
+                    aria-haspopup="dialog"
+                    aria-expanded={settingsOpen}
+                    data-testid="footer-settings"
+                    ref={settingsEntryRef}
+                    onClick={() => (settingsOpen ? closeSettings() : setSettingsOpen(true))}
+                >
                     Settings
-                </span>
+                </button>
             </footer>
+
+            {settingsOpen ? <MainSettingsView onClose={closeSettings} /> : null}
         </div>
     );
 }

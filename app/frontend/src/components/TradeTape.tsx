@@ -56,12 +56,19 @@ import {
     formatSignedPercent,
     EMPTY_PRICE,
 } from "../format";
-import type { ClockPrecision } from "../format";
 import type { TapeEntry } from "../state/reducer";
-import { SETTING_KEYS, oneOf } from "../settings/persist";
+import { SETTING_KEYS } from "../settings/persist";
+import {
+    BLOCK_FILTER_OPTIONS,
+    DEFAULT_BLOCK_FILTER,
+    DEFAULT_TAPE_TIME_UNITS,
+    isBlockFilter,
+    isTapeTimeUnits,
+} from "../settings/panelSettings";
+import type { BlockFilter, TapeTimeUnits } from "../settings/panelSettings";
 import { usePersistentSetting } from "../settings/usePersistentSetting";
 
-export type BlockFilter = "all" | "gt200" | "gt500";
+export type { BlockFilter } from "../settings/panelSettings";
 
 /** Strict-greater block-size predicate, matching the ">200" / ">500" labels. */
 export function passesBlockFilter(quantity: number, filter: BlockFilter): boolean {
@@ -124,14 +131,9 @@ export function priceChanges(entries: readonly TapeEntry[]): TapeChange[] {
     });
 }
 
-const FILTERS: readonly { readonly value: BlockFilter; readonly label: string }[] = [
-    { value: "all", label: "All" },
-    { value: "gt200", label: ">200" },
-    { value: "gt500", label: ">500" },
-];
-
-const isBlockFilter = oneOf<BlockFilter>(["all", "gt200", "gt500"]);
-const isClockPrecision = oneOf<ClockPrecision>(["ms", "ns"]);
+// Levels and time units: values, defaults and validators live in settings/panelSettings
+// (P21-4), shared with the settings registry and the main Settings view.
+const FILTERS = BLOCK_FILTER_OPTIONS;
 
 interface TradeTapeProps {
     readonly tape: readonly TapeEntry[];
@@ -141,13 +143,13 @@ export function TradeTape({ tape }: TradeTapeProps) {
     // Display settings persist across page switches and restarts (UI polish D10).
     const [filter, setFilter] = usePersistentSetting<BlockFilter>(
         SETTING_KEYS.tapeLevels,
-        "all",
+        DEFAULT_BLOCK_FILTER,
         isBlockFilter,
     );
-    const [precision, setPrecision] = usePersistentSetting<ClockPrecision>(
+    const [precision, setPrecision] = usePersistentSetting<TapeTimeUnits>(
         SETTING_KEYS.tapeTimeUnits,
-        "ms",
-        isClockPrecision,
+        DEFAULT_TAPE_TIME_UNITS,
+        isTapeTimeUnits,
     );
     // Settings popup open state, and the Display category's expand state.
     const [settingsOpen, setSettingsOpen] = useState(false);

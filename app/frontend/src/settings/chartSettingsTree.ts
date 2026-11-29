@@ -31,16 +31,12 @@ import { isBarChart } from "../chartSettings";
 import type { ChartSurface, ChartType } from "../chartSettings";
 import { onSurface } from "../indicators/registry";
 import type { IndicatorDescriptor } from "../indicators/registry";
+import { ROOT_PATH } from "./folderTree";
+import type { ViewFolder } from "./folderTree";
 
-export interface Folder {
-    /** Slash-separated path from the root, "" for the root ("display/candles"). */
-    readonly path: string;
-    readonly label: string;
+/** A chart settings folder: the shared ViewFolder (settings/folderTree.ts) plus its indicators. */
+export interface Folder extends ViewFolder {
     readonly children: readonly Folder[];
-    /** None of the folder's rows applies in the current chart type. */
-    readonly dim: boolean;
-    /** Why it is dim ("Bar charts only"), shown on its listing entry; null when live. */
-    readonly note: string | null;
     /** For an indicator group, the offered indicator ids it renders, in registry order. */
     readonly indicatorIds: readonly string[];
 }
@@ -66,7 +62,7 @@ export const INDICATOR_GROUPS: readonly IndicatorGroup[] = [
 ];
 export const OTHER_GROUP = { id: "other", label: "Other" } as const;
 
-export const ROOT_PATH = "";
+export { ROOT_PATH };
 export const DEFAULT_FOLDER = "display/chart";
 const NOT_IN_TYPE = "Not in this chart type";
 
@@ -110,53 +106,8 @@ export function settingsTree({ surface, chartType, registry, heatmapOffered }: T
     return folder(ROOT_PATH, "Panel settings", [parent("display", "Display", display), parent("indicators", "Indicators", indicators)]);
 }
 
-/** The folder at a path, or null when it is not in the tree (hidden or unknown). */
-export function findFolder(root: Folder, path: string): Folder | null {
-    if (path === root.path) return root;
-    for (const c of root.children) {
-        if (path === c.path || path.startsWith(`${c.path}/`)) return findFolder(c, path);
-    }
-    return null;
-}
-
-/** The folder at a path, or its nearest ancestor in the tree (the root at worst). */
-export function resolveFolder(root: Folder, path: string): Folder {
-    let p = path;
-    for (;;) {
-        const f = findFolder(root, p);
-        if (f !== null) return f;
-        if (p === ROOT_PATH) return root;
-        const cut = p.lastIndexOf("/");
-        p = cut < 0 ? ROOT_PATH : p.slice(0, cut);
-    }
-}
-
-/** The breadcrumb trail from the root to a folder in the tree, inclusive. */
-export function crumbs(root: Folder, path: string): readonly Folder[] {
-    const target = resolveFolder(root, path);
-    const out: Folder[] = [root];
-    let at = root;
-    while (at.path !== target.path) {
-        const next = at.children.find((c) => target.path === c.path || target.path.startsWith(`${c.path}/`));
-        if (next === undefined) break;
-        out.push(next);
-        at = next;
-    }
-    return out;
-}
-
-/** Every folder below the root, depth first, in tree order (the tree pane's buttons). */
-export function flatten(root: Folder): readonly { readonly folder: Folder; readonly depth: number }[] {
-    const out: { folder: Folder; depth: number }[] = [];
-    const walk = (f: Folder, depth: number): void => {
-        for (const c of f.children) {
-            out.push({ folder: c, depth });
-            walk(c, depth + 1);
-        }
-    };
-    walk(root, 0);
-    return out;
-}
+// findFolder, resolveFolder, crumbs and flatten are the shared folder helpers (P21-4).
+export { findFolder, resolveFolder, crumbs, flatten } from "./folderTree";
 
 /** How many of an indicator group's indicators are on. */
 export function onCount(f: Folder, indicators: readonly string[]): number {

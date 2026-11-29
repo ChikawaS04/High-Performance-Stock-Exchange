@@ -15,7 +15,8 @@
  *   window back inside.
  * - Size and position persist per window (usePersistentSetting, `storageKey`),
  *   validated and clamped to the current viewport on restore; a missing or invalid
- *   value falls back to the nominal default, centred. Whether the window is open is
+ *   value falls back to the nominal default, centred. A reset of the key (the main
+ *   Settings view's Windows folder) snaps an open window to that default. Whether the window is open is
  *   the parent's business and is not persisted.
  * - Stacking: the parent passes `zIndex` and `inactive` from its window stack and
  *   raises the window through `onActivate`, called on any pointer-down inside it.
@@ -24,9 +25,9 @@
 import { useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
 
-import { EDGES, EDGE_CURSOR, clampRect, isRect, moveRect, resizeRect, restoreRect } from "../floatingWindow";
+import { EDGES, EDGE_CURSOR, clampRect, defaultRect, isSavedRect, moveRect, resizeRect, restoreRect } from "../floatingWindow";
 import type { Edge, Rect, Size } from "../floatingWindow";
-import { usePersistentSetting } from "../settings/usePersistentSetting";
+import { onSettingReset, usePersistentSetting } from "../settings/usePersistentSetting";
 import { lockSelection } from "../selectionLock";
 
 export interface FloatingWindowProps {
@@ -78,9 +79,7 @@ export function FloatingWindow({
     inactive = false,
     children,
 }: FloatingWindowProps) {
-    const [saved, setSaved] = usePersistentSetting<Rect | null>(storageKey, null, (v): v is Rect | null =>
-        v === null || isRect(v),
-    );
+    const [saved, setSaved] = usePersistentSetting<Rect | null>(storageKey, null, isSavedRect);
     // The live rect: restored once on mount, updated every pointer move, saved when
     // a gesture ends.
     const [rect, setRect] = useState<Rect>(() => restoreRect(saved, nominal, viewport()));
@@ -96,6 +95,21 @@ export function FloatingWindow({
         window.addEventListener("resize", onResize);
         return () => window.removeEventListener("resize", onResize);
     }, []);
+
+    // Reset to defaults (the main Settings view, P21-4) removes the stored geometry; an
+    // open window snaps to its default size and position at once.
+    const nominalRef = useRef(nominal);
+    nominalRef.current = nominal;
+    useEffect(
+        () =>
+            onSettingReset(storageKey, () => {
+                gesture.current = null;
+                unlock.current?.();
+                unlock.current = null;
+                setRect(defaultRect(nominalRef.current, viewport()));
+            }),
+        [storageKey],
+    );
 
     // Never leave the page unselectable if the window unmounts mid-gesture.
     useEffect(() => () => unlock.current?.(), []);

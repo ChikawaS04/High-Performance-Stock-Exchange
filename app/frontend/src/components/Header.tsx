@@ -41,7 +41,9 @@ import {
     formatSignedPercent,
     midpointLabel,
 } from "../format";
-import { SETTING_KEYS, oneOf } from "../settings/persist";
+import { SETTING_KEYS } from "../settings/persist";
+import { DEFAULT_LABEL_MODE, isLabelMode } from "../settings/panelSettings";
+import type { LabelMode } from "../settings/panelSettings";
 import { usePersistentSetting } from "../settings/usePersistentSetting";
 import { isTerminal } from "../state/reducer";
 import type { BookState, MyOrder, TapeEntry } from "../state/reducer";
@@ -50,12 +52,9 @@ import { SYMBOL } from "../protocol/messages";
 import { TICK_PX } from "../prices";
 
 
-/**
- * Header label appearance, chosen in the settings popup and persisted per browser
- * through the shared settings hook (UI polish D10, DESIGN_SYSTEM.md §13).
- */
-type LabelMode = "white" | "faint";
-const isLabelMode = oneOf<LabelMode>(["white", "faint"]);
+// Header label appearance, chosen in the settings popup and persisted per browser
+// through the shared settings hook (UI polish D10, DESIGN_SYSTEM.md §13). Its values
+// and validator live in settings/panelSettings (P21-4).
 
 export type ChangeDirection = "up" | "down" | "flat" | "none";
 
@@ -223,7 +222,7 @@ export function Header({
     const [layoutOpen, setLayoutOpen] = useState(true);
     const [labelMode, setLabelMode] = usePersistentSetting<LabelMode>(
         SETTING_KEYS.headerLabelMode,
-        "white",
+        DEFAULT_LABEL_MODE,
         isLabelMode,
     );
 

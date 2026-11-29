@@ -367,6 +367,20 @@ body {
     white-space: nowrap;
 }
 
+/* P21-4: the Settings entry is a real button (it opens the main Settings view). These
+   rules only undo the browser's button defaults, so the footer looks exactly as it did;
+   keyboard focus shows the standard ring, drawn inside the 18px bar. */
+button.terminal-footer__item {
+    appearance: none;
+    margin: 0;
+    border-top: 0;
+    border-left: 0;
+    border-bottom: 0;
+    background: transparent;
+    cursor: pointer;
+}
+button.terminal-footer__item:focus-visible { outline-offset: -2px; }
+
 .workspace {
     display: grid;
     grid-template-columns: minmax(260px, 1fr) minmax(220px, 1fr) minmax(280px, 1.2fr);
@@ -4014,6 +4028,8 @@ body {
     cursor: pointer;
 }
 .settings-view__node--sub { padding-left: 22px; font-size: var(--fs-label-md); }
+/* A second level (the main Settings view: Charts › Charts page › Chart), 12px further in. */
+.settings-view__node--sub2 { padding-left: 34px; }
 .settings-view__node:hover { background: var(--hover-wash); color: var(--label); }
 .settings-view__node--trail { color: var(--label); }
 .settings-view__node--on {
@@ -4792,6 +4808,19 @@ body {
 .settings-pop__row > .settings-toggle,
 .settings-pop__row > .settings-radio {
     flex-shrink: 0;
+}
+
+/* The main Settings view's Reset to defaults confirmation (P21-4): a plain §10
+   confirmation on its scrim, above the settings view (350/360) and toasts (370), below
+   the pick-list portal (400) and the topmost confirmations (1000). */
+.cxid-overlay--over-view {
+    z-index: 380;
+}
+.settings-reset__message {
+    margin: 0;
+    font-family: var(--sans);
+    font-size: var(--fs-label-lg);
+    color: var(--label);
 }
 
 /* Topmost confirmation popups (DESIGN_SYSTEM.md §10): Order Confirmation and Cancel by

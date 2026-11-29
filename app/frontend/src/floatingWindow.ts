@@ -129,6 +129,11 @@ export function isRect(value: unknown): value is Rect {
     );
 }
 
+/** A stored geometry value: a rect, or null for "never saved" (the persisted default). */
+export function isSavedRect(value: unknown): value is Rect | null {
+    return value === null || isRect(value);
+}
+
 /** A saved rect clamped to the current viewport, or the default when none is valid. */
 export function restoreRect(saved: unknown, nominal: Size, vp: Size): Rect {
     return isRect(saved) ? clampRect(saved, vp) : defaultRect(nominal, vp);

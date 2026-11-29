@@ -47,6 +47,13 @@ export interface IndicatorRowsProps {
     readonly showParams?: boolean;
     readonly params?: IndicatorParams;
     readonly setParam?: (id: string, paramId: string, value: number) => void;
+    /**
+     * Every indicator stays enabled whatever the chart type, with no type note (the
+     * main Settings view, P21-4 D10). The pane cap still holds: it limits the value.
+     */
+    readonly allTypes?: boolean;
+    /** Test-id prefix: "pc" in the chart views, "sv" in the main Settings view. */
+    readonly testIdPrefix?: string;
 }
 
 interface ParamFieldProps {
@@ -54,10 +61,11 @@ interface ParamFieldProps {
     readonly p: IndicatorParam;
     readonly value: number;
     readonly setParam: (id: string, paramId: string, value: number) => void;
+    readonly testIdPrefix: string;
 }
 
 /** One parameter's combobox: a draft while typing, stored only when valid. */
-function ParamField({ d, p, value, setParam }: ParamFieldProps) {
+function ParamField({ d, p, value, setParam, testIdPrefix }: ParamFieldProps) {
     const [draft, setDraft] = useState<string | null>(null);
     const commit = (text: string): void => {
         const v = parseParam(p, text);
@@ -66,7 +74,7 @@ function ParamField({ d, p, value, setParam }: ParamFieldProps) {
     return (
         <span className="settings-pop__param" onBlur={() => setDraft(null)}>
             <FieldMenu
-                testId={`pc-param-${d.id}-${p.id}`}
+                testId={`${testIdPrefix}-param-${d.id}-${p.id}`}
                 ariaLabel={`${d.label} ${p.label}`}
                 options={p.presets.map((v) => ({ value: formatParam(p, v), label: formatParam(p, v) }))}
                 value={draft ?? formatParam(p, value)}
@@ -109,6 +117,8 @@ export function IndicatorRows({
     showParams = false,
     params = NO_PARAMS,
     setParam,
+    allTypes = false,
+    testIdPrefix: tp = "pc",
 }: IndicatorRowsProps) {
     const [expanded, setExpanded] = useState<readonly string[]>([]);
     const toggleExpanded = (id: string): void =>
@@ -129,13 +139,13 @@ export function IndicatorRows({
         <>
             {offered.map((d) => {
                 const on = indicators.includes(d.id);
-                const typeBlocked = !d.chartTypes.includes(chartType);
+                const typeBlocked = !allTypes && !d.chartTypes.includes(chartType);
                 const capBlocked = d.placement === "pane" && !on && atCap;
                 const disabled = typeBlocked || capBlocked;
                 const hasParams = showParams && setParam !== undefined && d.params !== undefined && d.params.length > 0;
                 const open = hasParams && expanded.includes(d.id);
                 const row = (
-                    <div key={d.id} className={settingsRowClass(disabled)} data-testid={`pc-ind-${d.id}-row`}>
+                    <div key={d.id} className={settingsRowClass(disabled)} data-testid={`${tp}-ind-${d.id}-row`}>
                         <span className="settings-pop__name">
                             {d.label}
                             {hasParams ? (
@@ -144,14 +154,14 @@ export function IndicatorRows({
                                     className="settings-pop__disc"
                                     aria-expanded={open}
                                     aria-label={`${d.label} parameters`}
-                                    data-testid={`pc-ind-${d.id}-params`}
+                                    data-testid={`${tp}-ind-${d.id}-params`}
                                     onClick={() => toggleExpanded(d.id)}
                                 >
                                     {open ? "▾" : "▸"}
                                 </button>
                             ) : null}
                             {typeBlocked ? (
-                                <span className="settings-pop__note" data-testid={`pc-ind-${d.id}-note`}>
+                                <span className="settings-pop__note" data-testid={`${tp}-ind-${d.id}-note`}>
                                     {typeNote(d)}
                                 </span>
                             ) : null}
@@ -162,7 +172,7 @@ export function IndicatorRows({
                                 className="settings-toggle__opt settings-toggle__opt--sans"
                                 aria-pressed={on}
                                 disabled={disabled}
-                                data-testid={`pc-ind-${d.id}-on`}
+                                data-testid={`${tp}-ind-${d.id}-on`}
                                 onClick={() => setOn(d.id, true)}
                             >
                                 On
@@ -172,7 +182,7 @@ export function IndicatorRows({
                                 className="settings-toggle__opt settings-toggle__opt--sans"
                                 aria-pressed={!on}
                                 disabled={disabled}
-                                data-testid={`pc-ind-${d.id}-off`}
+                                data-testid={`${tp}-ind-${d.id}-off`}
                                 onClick={() => setOn(d.id, false)}
                             >
                                 Off
@@ -187,16 +197,16 @@ export function IndicatorRows({
                         <div
                             key={`${d.id}.${p.id}`}
                             className="settings-pop__row settings-pop__row--param"
-                            data-testid={`pc-param-${d.id}-${p.id}-row`}
+                            data-testid={`${tp}-param-${d.id}-${p.id}-row`}
                         >
                             <span className="settings-pop__name settings-pop__name--param">{p.label}</span>
-                            <ParamField d={d} p={p} value={paramValue(params, d, p.id)} setParam={setParam} />
+                            <ParamField d={d} p={p} value={paramValue(params, d, p.id)} setParam={setParam} testIdPrefix={tp} />
                         </div>
                     )),
                 ];
             })}
             {capHoldsOne ? (
-                <div className="settings-pop__note settings-pop__note--line" data-testid="pc-pane-limit">
+                <div className="settings-pop__note settings-pop__note--line" data-testid={`${tp}-pane-limit`}>
                     {`Pane limit reached (${cap})`}
                 </div>
             ) : null}

@@ -88,7 +88,9 @@ import {
 } from "../blotterFilter";
 import { OWNER_LABELS } from "../participants";
 import { playAlertSound } from "../alertSound";
-import { SETTING_KEYS, oneOf } from "../settings/persist";
+import { SETTING_KEYS } from "../settings/persist";
+import { DEFAULT_BLOTTER_TAB, isBlotterTab } from "../settings/panelSettings";
+import type { BlotterTab } from "../settings/panelSettings";
 import { usePersistentSetting } from "../settings/usePersistentSetting";
 
 const FILTER_MENU = STATUS_FILTER_OPTIONS.map((o) => ({ value: o.value, label: o.label }));
@@ -122,9 +124,9 @@ function orderTypeWords(order: MyOrder): string {
 }
 
 /** The blotter panel's two views (P18 D10), persisted as hpse.v1.blotter.tab. */
-export type BlotterTab = "orders" | "executions";
-export const DEFAULT_BLOTTER_TAB: BlotterTab = "orders";
-const isBlotterTab = oneOf<BlotterTab>(["orders", "executions"]);
+// The values, default and validator live in settings/panelSettings (P21-4).
+export type { BlotterTab } from "../settings/panelSettings";
+export { DEFAULT_BLOTTER_TAB } from "../settings/panelSettings";
 const NO_EXECUTIONS: readonly ExecutionQualityRow[] = [];
 
 export interface OpenOrdersProps {
