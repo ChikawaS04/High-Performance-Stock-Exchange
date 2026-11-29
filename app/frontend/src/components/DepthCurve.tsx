@@ -325,16 +325,15 @@ export function DepthCurve({ book, onPriceSelect, depth, variant = "full", unitP
                     height={26}
                     rx={3}
                     fill="var(--well)"
-                    stroke="var(--hair)"
+                    stroke="var(--line)"
                     strokeWidth="1"
                 />
                 <text
                     x={textX}
                     y={20}
                     textAnchor={anchor}
+                    className="depth-curve__wall-label"
                     fill={colour}
-                    fontSize="7.5"
-                    fontWeight="600"
                     letterSpacing="0.6"
                 >
                     {label}
@@ -343,9 +342,8 @@ export function DepthCurve({ book, onPriceSelect, depth, variant = "full", unitP
                     x={textX}
                     y={31}
                     textAnchor={anchor}
-                    className="n"
-                    fill="var(--text)"
-                    fontSize="8.5"
+                    className="depth-curve__wall-qty n"
+                    fill="var(--chart-text)"
                 >
                     {compactQty(mark.qty)} @ {formatPrice(mark.pricePx)}
                 </text>
@@ -376,13 +374,13 @@ export function DepthCurve({ book, onPriceSelect, depth, variant = "full", unitP
                         y1={yOf(t)}
                         x2={PLOT_RIGHT}
                         y2={yOf(t)}
-                        stroke="var(--hair)"
+                        stroke="var(--line)"
                         strokeWidth="1"
                         opacity="0.4"
                     />
                 ))}
                 {full ? (
-                    <g className="n" fill="var(--text-dim)" fontSize="9" textAnchor="end">
+                    <g className="depth-curve__axis n" fill="var(--chart-dim)" textAnchor="end">
                         {ticks.map((t) => (
                             <text key={`ylab-${t}`} x={PLOT_LEFT - 6} y={yOf(t) + 3}>
                                 {compactQty(t)}
@@ -482,19 +480,19 @@ export function DepthCurve({ book, onPriceSelect, depth, variant = "full", unitP
                     y1={PLOT_BOTTOM}
                     x2={PLOT_RIGHT}
                     y2={PLOT_BOTTOM}
-                    stroke="var(--hair)"
+                    stroke="var(--line)"
                     strokeWidth="1"
                 />
 
                 {/* price axis (full) */}
                 {full ? (
-                    <g className="n" fontSize="9" textAnchor="middle">
+                    <g className="depth-curve__axis n" textAnchor="middle">
                         {priceTicks.map((t) => (
                             <text
                                 key={`xlab-${t.x}`}
                                 x={t.x}
                                 y={PRICE_AXIS_Y}
-                                fill={t.center ? "var(--chart-ink, #ffffff)" : "var(--text-dim)"}
+                                fill={t.center ? "var(--chart-ink)" : "var(--chart-dim)"}
                             >
                                 {formatPrice(t.px)}
                             </text>
@@ -523,7 +521,7 @@ export function DepthCurve({ book, onPriceSelect, depth, variant = "full", unitP
                             height={tag.boxH}
                             rx={3}
                             fill="var(--well)"
-                            stroke="var(--hair)"
+                            stroke="var(--line)"
                             strokeWidth="1"
                         />
                         <text
@@ -531,19 +529,18 @@ export function DepthCurve({ book, onPriceSelect, depth, variant = "full", unitP
                             x={tagX}
                             y={tag.textY}
                             textAnchor="middle"
-                            fill="var(--chart-ink, #ffffff)"
+                            fill="var(--chart-ink)"
                             fontSize={tag.fontSize}
                         >
                             {midText}
                         </text>
                         {full && spreadUnits > 0 ? (
                             <text
-                                className="n"
+                                className="depth-curve__spread n"
                                 x={tagX}
                                 y={sprY}
                                 textAnchor="middle"
-                                fill="var(--text-dim)"
-                                fontSize="8"
+                                fill="var(--chart-dim)"
                             >
                                 SPR {formatPrice(spreadUnits)} · {Math.round(spreadUnits / CENT)}t
                             </text>
@@ -558,19 +555,18 @@ export function DepthCurve({ book, onPriceSelect, depth, variant = "full", unitP
                             x={midX - 8}
                             y={PLOT_BOTTOM - 28}
                             textAnchor="end"
+                            className="depth-curve__touch-label"
                             fill="var(--faint)"
-                            fontSize="7"
                             letterSpacing="1"
                         >
                             BID
                         </text>
                         <text
-                            className="n"
+                            className="depth-curve__touch-value n"
                             x={midX - 8}
                             y={PLOT_BOTTOM - 16}
                             textAnchor="end"
                             fill="var(--quote-bid)"
-                            fontSize="9"
                         >
                             {formatPrice(book.bestBid)}
                         </text>
@@ -578,19 +574,18 @@ export function DepthCurve({ book, onPriceSelect, depth, variant = "full", unitP
                             x={midX + 8}
                             y={PLOT_BOTTOM - 28}
                             textAnchor="start"
+                            className="depth-curve__touch-label"
                             fill="var(--faint)"
-                            fontSize="7"
                             letterSpacing="1"
                         >
                             ASK
                         </text>
                         <text
-                            className="n"
+                            className="depth-curve__touch-value n"
                             x={midX + 8}
                             y={PLOT_BOTTOM - 16}
                             textAnchor="start"
                             fill="var(--quote-ask)"
-                            fontSize="9"
                         >
                             {formatPrice(book.bestAsk)}
                         </text>

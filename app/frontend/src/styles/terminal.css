@@ -1,160 +1,236 @@
 /*
- * OMS trading terminal theme (P5-5, header reworked P7-3, depth ladder P7-4,
- * trade tape P7-6, order entry P7-7, blotter P7-8, FIX inspector modal P7-9,
- * depth curve wired P7-10, typographic system (IBM Plex) P8-1, colour system
- * reworked to Palette A neutral charcoal P8-2, themed scrollbars P8-3, two-pane
- * depth ladder P8-4, blotter sizing P8-5, orphaned-rule cleanup P8-7,
- * page-scroll layout P8-8).
+ * directROUTE terminal stylesheet (DESIGN_SYSTEM.md is the authority for every value here).
  *
- * Subject: a live limit-order-book terminal for one instrument (ASML), built as
- * a low-latency-systems portfolio piece; the reader is an engineer. The one bold
- * element is the depth ladder's cumulative-depth bars; everything else stays
- * quiet. Two type roles: a sans for chrome/labels, a monospace with tabular
- * figures for every number, so prices align in columns and never reflow. Colour
- * is semantic only: green = bid/up, red = ask/down, amber = degraded link, a
- * cool blue reserved for keyboard focus so focus never reads as a side.
+ * P21-3 token consolidation: every colour, font size and font weight below the :root block
+ * reads a token. Literals live only in :root and in the per-ground token scopes
+ * (.price-chart--white, .depth-overlay__body--light and the shared empty-ink block), which a
+ * conformance test enforces (test/tokens.conformance.test.ts). The legacy slate layer and the
+ * order-entry --oe-* scope are retired; the charcoal hairlines are --line / --line-strong.
  *
- * Slate retheme (2026-09): the Palette-A charcoal base is replaced by a cool
- * slate blue-grey terminal palette (TradeStation / Freestoxx style) — sans-serif
- * throughout, green/red for buy/sell, blue as the single interface accent, gently
- * rounded controls, and bold filled BUY/SELL blocks. Token names are unchanged;
- * see the :root note and the retheme override block at the foot of this file. */
+ * The *-chrome tokens hold values that still render from the old slate layer (body text and
+ * the gears, carets and settings tree, the page ground, a few hairlines). They keep their
+ * values so P21-3 changes no pixel; P21-5 folds them into the charcoal roles.
+ *
+ * Font sizes: five areas (D12), each with one base. Every size is a step derived from its
+ * area's base, written N / B of the base (N = the size at the default base B), so a new base
+ * scales the whole area. Popups and toasts follow Panel titles and labels.
+ */
 
 :root {
-    /* Slate retheme (2026-09) — cool slate blue-grey terminal (TradeStation /
-       Freestoxx style). Value swap only; every token NAME is stable so no
-       component edit is forced. Colour is semantic: green = bid/up/buy, red =
-       ask/down/sell, blue = the single interface accent (active tab, focus,
-       hovers), amber kept only for the degraded-link dot. */
-    --bg: #050506;
-    --surface: #161a21;
-    --surface-2: #1f242e;
-    --line: #272d38;
-    --line-strong: #353c49;
-    --row-line: rgba(255, 255, 255, 0.14);  /* thin light table-row separator */
+    /* ---- surfaces ------------------------------------------------------------ */
+    --ground: #050506;                  /* page ground behind the panels */
+    --body: #1b1b1b;                    /* panel body */
+    --head: #2c2c2c;                    /* panel header band */
+    --well: #0d0d0d;                    /* sunken wells and table bodies */
+    --raise-top: #343434;               /* raised control, top of the bevel */
+    --raise-bot: #262626;               /* raised control, bottom of the bevel */
+    --raise-hover-top: #3a414a;         /* price stepper hover */
+    --raise-hover-bot: #262c33;
+    --zebra: #262626;                   /* table stripe on the well (§9) */
+    --row-hover: #303030;               /* table row hover, lighter than the stripe */
+    --pop-head: #333333;                /* popup header band (§10) */
+    --pop-body: #434343;                /* popup body and toast ground */
+    --exit-ground-hover: #2a2a2a;       /* modal exit button hover ground */
+    --menu: #ffffff;                    /* white dropdowns (§5) */
+    --menu-ink: #000000;
+    --menu-hover: #cccccc;
+    --menu-edge: #555555;
+    --banner-from: #000000;             /* FIX inspector subtitle banner */
+    --banner-to: #5e5e5e;
+    --banner-ink: #ffdf00;
+    --scrim: rgba(6, 8, 12, 0.72);      /* modal scrim */
+    --backdrop: rgba(0, 0, 0, 0.6);     /* FIX inspector backdrop */
 
-    --text: #c9ced8;
-    --text-dim: #838b99;
-    --text-faint: #59616e;
+    /* ---- lines --------------------------------------------------------------- */
+    --line: #333333;                    /* charcoal hairline (§2) */
+    --line-strong: #444444;             /* stronger edge on raised controls */
+    --line-chrome: #272d38;             /* still-rendering slate hairline (price chart card, exec summary) */
+    --line-chrome-strong: #353c49;      /* Order Confirmation Cancel edge */
+    --pop-edge: #808080;                /* popup and window outline (§10) */
+    --pop-divider: #000000;             /* popup header divider (§10) */
+    --step-divider: #000000;            /* price stepper divider */
+    --band-line: #1d1d1d;               /* price chart band underline */
+    --list-line: rgba(255, 255, 255, 0.16);  /* FIX inspector separators */
+    --crumb-line: rgba(0, 0, 0, 0.45);
+    --entry-line: rgba(0, 0, 0, 0.25);
+    --confirm-rule: rgba(0, 0, 0, 0.35);
+    --raise-edge-hover: #4f4f4f;
 
-    --bid: #2bb673;
-    --bid-bar: rgba(43, 182, 115, 0.14);
-    --ask: #e05555;
-    --ask-bar: rgba(224, 85, 85, 0.14);
+    /* ---- text ---------------------------------------------------------------- */
+    --text: #d8d8d8;                    /* primary text (§2) */
+    --text-chrome: #c9ced8;             /* body default, gears, carets, settings tree and crumbs */
+    --text-chrome-hover: #f0f0f0;       /* gear hover */
+    --label: #ffffff;                   /* field labels, titles, column heads, popup text */
+    --value: #ffffff;                   /* data values in tables, the header and popups */
+    --dim: #8f8f8f;                     /* secondary / inactive */
+    --dim-chrome: #838b99;              /* settings disclosure and parameter names */
+    --faint: #5e5e5e;                   /* placeholders, muted labels */
+    --on-side: #ffffff;                 /* text on the BUY / SELL fills */
+    --on-silver: #000000;               /* label on the silver primary action */
 
-    /* Faint per-side column tints, the reference's bid/ask cell wash. */
-    --bid-tint: rgba(43, 182, 115, 0.07);
-    --ask-tint: rgba(224, 85, 85, 0.07);
-
-    /* Blue interface accent (== --focus): active tab, hovers, keyboard focus. */
-    --accent: #3d8bfd;
-
-    /* Selected nav tab fill: a dull, light steel-blue. */
-    --nav-active-bg: #8aa2bd;
-
-    /* Order-entry action button fill: a dull, light blue (replaces the loud
-       green so green/red stay reserved for market data). */
-    --action-blue: #5f81a9;
-
-    /* --live aliases --bid (up/good). --warn is the one amber signal, kept for
-       the degraded-link dot only so a reconnecting state still reads. */
-    --live: #2bb673;
-    --warn: #e0a13c;
-    --focus: #3d8bfd;
-
-    /* Modal scrim: near-opaque over the slate base. */
-    --scrim: rgba(6, 8, 12, 0.72);
-
-    /* Themed-scrollbar tokens. */
-    --scroll-thumb: rgba(255, 255, 255, 0.22);
-    --scroll-thumb-hover: rgba(255, 255, 255, 0.38);
-    --scroll-track: transparent;
-
-    --mono: "IBM Plex Mono", "JetBrains Mono", "SFMono-Regular", "SF Mono",
-    "Cascadia Code", ui-monospace, Menlo, Consolas, monospace;
-    --sans: "IBM Plex Sans", ui-sans-serif, -apple-system, BlinkMacSystemFont,
-    "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-    /* Numbers (UI polish): IBM Plex Sans, whose zero is plain and whose digits are all
-       600 units wide, so columns still line up. --mono stays only for the directROUTE
-       lockup and venue name (§15, locked) and the FIX inspector's raw message text. */
-    --num: "IBM Plex Sans", ui-sans-serif, -apple-system, BlinkMacSystemFont,
-    "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-
-    /* Height consumed above the workspace panels (title bar + header strip + nav
-       band + workspace top padding). Reference only: no rule reads it today, since
-       the >=901px fixed-viewport block fills the workspace with flex, so a taller
-       chrome takes its height from the workspace automatically. */
-    --chrome-h: calc(170px + var(--titlebar-h));
-
-    /* directROUTE brand accent and title bar (DESIGN_SYSTEM.md §2, §15). Amber is
-       the brand mark only, never data, sides or UI state inside panels. */
-    --brand-amber: #ffa028;
-    --brand-amber-light: #c87a14;
-    --titlebar-h: 24px;
-
-    --gap: 8px;
-    --radius: 0;
-
-    /* TWS charcoal — promoted from the order-entry --oe-* scope (DESIGN_SYSTEM.md
-       §9 table panels, §10 popups). Global so every reworked table panel and every
-       popup share them. The slate --line / --line-strong above stay live for the
-       panels not yet reworked; charcoal hairlines use --hair / --hair-strong. */
-    --body: #1b1b1b;
-    --head: #2c2c2c;
-    --well: #0d0d0d;
-    /* Table zebra stripe and row hover (DESIGN_SYSTEM.md §9, UI polish D9): the
-       stripe reads clearly on the --well, and hover stays lighter than the stripe. */
-    --zebra: #262626;
-    --row-hover: #303030;
-    /* Standard dropdown caret (DESIGN_SYSTEM.md §11.6, UI polish D7): the blotter
-       header caret is the reference size. */
-    --caret-size: 20px;
-    --raise-top: #343434;
-    --raise-bot: #262626;
-    --hair: #333333;
-    --hair-strong: #444444;
-    --pop-head: #333333;
-    --pop-body: #434343;
-    --exit-x: #af0000;
-    --silver-top: #d6d6d6;
-    --silver-bot: #9e9e9e;
-    --silver-edge: #7d7d7d;
-    --faint: #5e5e5e;                        /* placeholders / muted labels */
-    /* Secondary / inactive ink (DESIGN_SYSTEM.md §2). Defined globally in P21-1 at the
-       value every var(--dim, #8f8f8f) fallback already used, so nothing changes. */
-    --dim: #8f8f8f;
-    /* Legible bid/ask quote variants (DESIGN_SYSTEM.md §2) — distinct from the
-       slate --bid/--ask above, which stay green/red for not-yet-reworked panels.
-       The washes are translucent so a zebra stripe shows through a tinted cell. */
+    /* ---- market and state ---------------------------------------------------- */
+    /* Bid is blue, ask red terminal-wide (§2); the washes are translucent so a stripe
+       shows through. The tints are the order-entry quote strip's lighter washes. */
     --quote-bid: #5a96ff;
     --quote-ask: #ff6a5a;
     --quote-bid-wash: rgba(90, 150, 255, 0.16);
     --quote-ask-wash: rgba(255, 106, 90, 0.16);
-
-    /* Trade-tape price tick colours + translucent washes (tape §9 price cell).
-       Up is pure green, down pure red; each price value sits on a lighter wash of
-       its own hue, the same enclosure treatment as the Side cell. Flat prints are
-       plain white with no wash and no arrow. */
+    --quote-bid-tint: rgba(90, 150, 255, 0.12);
+    --quote-ask-tint: rgba(255, 106, 90, 0.12);
+    /* Direction: tape ticks, header change, Executions cost and improvement. */
     --tick-up: #00ff00;
     --tick-down: #ff0000;
     --tick-up-wash: rgba(0, 255, 0, 0.13);
     --tick-down-wash: rgba(255, 0, 0, 0.16);
+    /* Order-entry action fills: pure blue and red, not user colours (D13). */
+    --buy: #0000ff;
+    --sell: #ff0000;
+    --buy-top: #4a4aff;
+    --sell-top: #ff4a4a;
+    --buy-glow: rgba(0, 0, 255, 0.45);
+    --sell-glow: rgba(255, 0, 0, 0.4);
+    --focus: #3d8bfd;                   /* keyboard focus ring */
+    --focus-field-glow: rgba(90, 166, 255, 0.35);
+    --panel-focus: #9e9e9e;             /* active panel outline */
+    --live: #2bb673;                    /* connection badge live dot */
+    --warn: #e0a13c;                    /* reconnecting dot, warnings */
+    --exit-x: #af0000;                  /* popup exit mark (§10) */
+    --exit-x-hover: #d40000;
+    --exit-x-wash: rgba(175, 0, 0, 0.14);
+    --error-ink: #ff8a7a;
+    --error-wash: rgba(255, 0, 0, 0.10);
+    --silver-top: #d6d6d6;              /* silver primary action (§10) */
+    --silver-bot: #9e9e9e;
+    --silver-edge: #7d7d7d;
+    --select-ring: #ffffff;             /* chosen palette swatch */
+    --select-bar: rgba(255, 255, 255, 0.7);
 
-    /* Candle direction colours (P17 D7, DESIGN_SYSTEM.md §2, §16): the tape's tick
-       family on the black chart ground, so direction is one colour family across the
-       terminal. Candles are never blue (blue is bid and side). The white chart ground
-       overrides them with readable values (.price-chart--white below). */
+    /* ---- materials: shadow and glint colours (§4); geometry stays in the rules ---- */
+    --sunk-shade: rgba(0, 0, 0, 0.55);
+    --sunk-shade-light: rgba(0, 0, 0, 0.14);
+    --drop-shade: rgba(0, 0, 0, 0.6);
+    --press-shade-deep: rgba(0, 0, 0, 0.6);
+    --lift-shade: rgba(0, 0, 0, 0.5);
+    --press-shade: rgba(0, 0, 0, 0.4);
+    --swatch-edge-dark: rgba(0, 0, 0, 0.6);
+    --glint: rgba(255, 255, 255, 0.35);
+    --glint-silver: rgba(255, 255, 255, 0.55);
+    --glint-soft: rgba(255, 255, 255, 0.3);
+    --glint-faint: rgba(255, 255, 255, 0.2);
+    --footer-glint: rgba(255, 255, 255, 0.05);
+    --hover-wash: rgba(255, 255, 255, 0.05);
+    --hover-wash-faint: rgba(255, 255, 255, 0.03);
+    --row-hover-wash: rgba(255, 255, 255, 0.06);
+    --select-wash: rgba(255, 255, 255, 0.08);
+    --select-wash-strong: rgba(255, 255, 255, 0.09);
+    --swatch-edge: rgba(255, 255, 255, 0.25);
+    /* Themed scrollbars (P8-3, §10). */
+    --scroll-thumb: rgba(255, 255, 255, 0.22);
+    --scroll-thumb-hover: rgba(255, 255, 255, 0.38);
+    --scroll-track: transparent;
+
+    /* ---- charts (§16) -------------------------------------------------------- */
+    /* Candle defaults are the tape's tick family on the black ground; the white ground
+       overrides them under .price-chart--white. A user-picked colour overrides its token on
+       the chart root. chartColors.ts mirrors these defaults (a test keeps them equal). */
     --candle-up: #00ff00;
     --candle-down: #ff0000;
-    /* Session VWAP line and tag (P17 D9): a neutral grey-violet, distinct from the
-       amber price line, the candle colours, blue and red. */
     --vwap: #b4a7d6;
-    /* Bar indicator display colours (P19-8, P19-9, DESIGN_SYSTEM.md §16): distinct in hue
-       from the VWAP violet, the amber price line and brand amber, the default candle
-       green and red, and the quote blue and red. */
     --ind-sma: #1fd6e8;
     --ind-ema: #f14fe6;
     --ind-boll: #a9b4c4;
+    --chart-bg-black: #000000;
+    --chart-bg-white: #ffffff;
+    --chart-casing: rgba(0, 0, 0, 0.7); /* heatmap.overlay HEAT_CASING mirrors it */
+    --chart-tag-ink: #0b0b0b;           /* text on a light tag */
+    --chart-tag-ink-light: #ffffff;     /* VWAP tag text on the white ground */
+    --chart-label: #ffffff;             /* the date label */
+    --chart-text: #c9ced8;              /* depth curve text */
+    --chart-dim: #838b99;               /* depth curve axis and spread */
+    --chart-ink: #ffffff;               /* depth curve mid label and centre tick */
+    --empty-ink-light: #6b6b6b;         /* empty state on a white ground (AA) */
+
+    /* ---- brand (§15) --------------------------------------------------------- */
+    --brand-amber: #ffa028;
+    --brand-amber-light: #c87a14;
+
+    /* ---- type: families (§3; numbers are Plex Sans tabular, F13) -------------- */
+    --mono: "IBM Plex Mono", "JetBrains Mono", "SFMono-Regular", "SF Mono",
+    "Cascadia Code", ui-monospace, Menlo, Consolas, monospace;
+    --sans: "IBM Plex Sans", ui-sans-serif, -apple-system, BlinkMacSystemFont,
+    "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    --num: "IBM Plex Sans", ui-sans-serif, -apple-system, BlinkMacSystemFont,
+    "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+
+    /* ---- type: weights (D12: Plex Sans ships 400, 600 and 700 only) ------------- */
+    --fw-data: 400;                     /* data values */
+    --fw-data-key: 600;                 /* emphasised data: book price, spread, chip and stats values, tags */
+    --fw-label: 600;                    /* uppercase titles, column heads, nav, tool buttons */
+    --fw-label-plain: 400;              /* §10 popup text and normal-weight labels */
+    --fw-action: 700;                   /* Submit, BUY / SELL, Done, Confirm, the ticker */
+    --fw-brand-direct: 400;             /* the §15 lockup (locked, never a setting) */
+    --fw-brand-route: 600;
+
+    /* ---- type: sizes (D12 areas) ------------------------------------------------- */
+    /* Tables and lists: Book Reader, trade tape, blotter, Executions, FIX inspector lists,
+       session stats, empty states. */
+    --fs-table: 11px;
+    --fs-table-2xs: calc(var(--fs-table) * 8 / 11);    /* 8px  tape arrow */
+    --fs-table-xs: calc(var(--fs-table) * 9 / 11);     /* 9px  column heads */
+    --fs-table-sm: calc(var(--fs-table) * 10 / 11);    /* 10px */
+    --fs-table-md: calc(var(--fs-table) * 12 / 11);    /* 12px tape change */
+    --fs-table-lg: calc(var(--fs-table) * 13 / 11);    /* 13px book and tape rows */
+    --fs-table-xl: calc(var(--fs-table) * 14 / 11);    /* 14px session stats value */
+    --empty-size: calc(var(--fs-table) * 12 / 11);     /* 12px empty states (§17) */
+    /* Order entry: the ticket and the shared FieldMenu. */
+    --fs-entry: 12px;
+    --fs-entry-2xs: calc(var(--fs-entry) * 7 / 12);    /* 7px  chip label, stepper */
+    --fs-entry-xs: calc(var(--fs-entry) * 9 / 12);     /* 9px  field labels */
+    --fs-entry-sm: calc(var(--fs-entry) * 11 / 12);    /* 11px side buttons, chip value */
+    --fs-entry-lg: calc(var(--fs-entry) * 14 / 12);    /* 14px inputs */
+    /* Panel titles and labels: title bands, nav, footer, popups, toasts, settings. */
+    --fs-label: 10px;
+    --fs-label-xs: calc(var(--fs-label) * 9 / 10);     /* 9px */
+    --fs-label-sm: calc(var(--fs-label) * 9.5 / 10);   /* 9.5px tool buttons */
+    --fs-label-md: calc(var(--fs-label) * 11 / 10);    /* 11px popup titles and names */
+    --fs-label-lg: calc(var(--fs-label) * 12 / 10);    /* 12px popup categories, tree */
+    --fs-label-xl: calc(var(--fs-label) * 13 / 10);    /* 13px modal titles */
+    --fs-label-2xl: calc(var(--fs-label) * 16 / 10);   /* 16px confirmation headline */
+    --fs-body: calc(var(--fs-label) * 13 / 10);        /* 13px body default */
+    --fs-exit-toast: calc(var(--fs-label) * 16 / 10);  /* the exit glyphs */
+    --fs-exit-window: calc(var(--fs-label) * 17 / 10);
+    --fs-exit-pop: calc(var(--fs-label) * 18 / 10);
+    --fs-exit-fix: calc(var(--fs-label) * 19 / 10);
+    --fs-exit-modal: calc(var(--fs-label) * 26 / 10);
+    --caret-size: calc(var(--fs-label) * 20 / 10);     /* 20px every dropdown caret (§11.6) */
+    /* Header strip: the instrument strip and the title bar. */
+    --fs-header: 11px;
+    --fs-header-2xs: calc(var(--fs-header) * 8 / 11);  /* 8px  labels */
+    --fs-header-xs: calc(var(--fs-header) * 9 / 11);   /* 9px */
+    --fs-header-sm: calc(var(--fs-header) * 10 / 11);  /* 10px venue */
+    --fs-header-md: calc(var(--fs-header) * 12 / 11);  /* 12px lockup */
+    --fs-header-lg: calc(var(--fs-header) * 14 / 11);  /* 14px ticker */
+    /* Chart text: price chart axes, readouts and tags; the depth curve (in its own user
+       units, which scale with the drawing); the SVG empty states. */
+    --fs-chart: 10px;
+    --fs-chart-3xs: calc(var(--fs-chart) * 7 / 10);
+    --fs-chart-wall: calc(var(--fs-chart) * 7.5 / 10);
+    --fs-chart-2xs: calc(var(--fs-chart) * 8 / 10);
+    --fs-chart-wall-qty: calc(var(--fs-chart) * 8.5 / 10);
+    --fs-chart-xs: calc(var(--fs-chart) * 9 / 10);
+    --fs-chart-date: calc(var(--fs-chart) * 10.5 / 10);
+    --fs-chart-md: calc(var(--fs-chart) * 11 / 10);
+    --fs-chart-empty: calc(var(--fs-chart) * 12 / 10);
+    --fs-chart-mid: calc(var(--fs-chart) * 13 / 10);   /* depthChartLayout MID_LABEL_PX mirrors it */
+
+    /* ---- metrics ------------------------------------------------------------- */
+    --titlebar-h: 24px;
+    --gap: 8px;
+    --radius: 0;
+    --radius-control: 3px;              /* controls (§4) */
+
+    /* SVG empties sit on the chart grounds; a white ground darkens the ink. */
+    --empty-ink: var(--dim);
 }
 
 * {
@@ -169,10 +245,10 @@ body,
 }
 
 body {
-    background: var(--bg);
-    color: var(--text);
+    background: var(--ground);
+    color: var(--text-chrome);
     font-family: var(--sans);
-    font-size: 13px;
+    font-size: var(--fs-body);
     line-height: 1.4;
     -webkit-font-smoothing: antialiased;
 }
@@ -255,17 +331,14 @@ body {
 
 .topbar {
     /* The Header owns its own charcoal band (--head) and bottom hairline, so the
-       topbar wrapper adds no frame of its own: no slate padding, fill, or border.
-       This removes the blue-grey --surface border that used to ring the strip.
-       (The navbar directly below still carries the old slate chrome; that is a
-       separate, known cleanup handled later.) */
+       topbar wrapper adds no frame of its own: no padding, fill, or border. */
     padding: 0;
     background: transparent;
 }
 
 /* ---- status footer (thin --head band pinned to the terminal's bottom edge) ---
-   The mirror of the header strip: the same --head fill and --hair hairline, one
-   line tall. Variant B "Bloomberg" segmentation — cells divided by --hair
+   The mirror of the header strip: the same --head fill and --line hairline, one
+   line tall. Variant B "Bloomberg" segmentation: cells divided by --line
    hairlines. Only the Settings cell for now; connection / latency / clock cells
    drop in to its right later. It is pinned and non-scrolling via the fixed-
    viewport rules in the 901px block below. */
@@ -275,21 +348,21 @@ body {
     flex: 0 0 auto;
     height: 18px;
     background: var(--head);
-    border-top: 1px solid var(--hair);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+    border-top: 1px solid var(--line);
+    box-shadow: inset 0 1px 0 var(--footer-glint);
 }
 
 .terminal-footer__item {
     display: flex;
     align-items: center;
     padding: 0 11px;
-    border-right: 1px solid var(--hair);
+    border-right: 1px solid var(--line);
     font-family: var(--sans);
-    font-size: 10px;
-    font-weight: 400;
+    font-size: var(--fs-label);
+    font-weight: var(--fw-label-plain);
     letter-spacing: 0.08em;
     text-transform: uppercase;
-    color: #ffffff;
+    color: var(--label);
     line-height: 1;
     white-space: nowrap;
 }
@@ -310,7 +383,6 @@ body {
     display: flex;
     flex-direction: column;
     min-height: 0;
-    background: var(--surface);
     border: 1px solid var(--line);
     border-radius: var(--radius);
     padding: 12px;
@@ -330,41 +402,6 @@ body {
    page-scroll model the ladder panel sizes to its content and the page scrolls,
    so nothing is clipped. */
 
-.panel__title {
-    margin: 0 0 8px;
-    font-family: var(--sans);
-    font-size: 11px;
-    font-weight: 600;
-    letter-spacing: 0.02em;
-    color: var(--text-dim);
-}
-
-.panel__title--spaced {
-    margin-top: 18px;
-}
-
-/* Depth-chart header: a band like the ladder head, bled to the panel edges and ruled
-   top and bottom, so the "Depth chart" title reads as a header clearly demarked from
-   the black chart body beneath it. Font/colour inherit from .panel__title. */
-.panel__title--chart {
-    margin: 18px -12px 0;
-    padding: 6px 12px;
-    background: var(--surface-2);
-    border-top: 1px solid var(--line-strong);
-    border-bottom: 1px solid var(--line-strong);
-}
-
-/* Cancel-by-ID heading is pushed to the bottom of the order-entry panel: in the
-   flex-column panel, margin-top:auto absorbs the free space above it so it and the
-   ticket below it sit at the foot of the panel. */
-.panel__title--cancel {
-    margin-top: auto;
-    margin-left: -12px;
-    margin-right: -12px;
-    padding: 10px 12px 0;
-    border-top: 1px solid var(--line-strong);
-}
-
 /* ---- toolbar (P7-9: FIX inspector trigger) -------------------------------- */
 
 .toolbar {
@@ -372,8 +409,6 @@ body {
     align-items: center;
     justify-content: flex-end;
     padding: 6px 18px;
-    background: var(--surface);
-    border-bottom: 1px solid var(--line);
 }
 
 /* Raised bevelled tool control, Mosaic-style, lifted into the nav row. */
@@ -383,14 +418,14 @@ body {
     gap: 6px;
     height: 22px;
     padding: 0 10px;
-    border: 1px solid var(--hair-strong);
+    border: 1px solid var(--line-strong);
     border-radius: 3px;
     background: linear-gradient(var(--raise-top), var(--raise-bot));
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
-    color: var(--text);
+    box-shadow: inset 0 1px 0 var(--glint);
+    color: var(--text-chrome);
     font-family: var(--sans);
-    font-size: 9.5px;
-    font-weight: 600;
+    font-size: var(--fs-label-sm);
+    font-weight: var(--fw-label);
     letter-spacing: 0.09em;
     text-transform: uppercase;
     cursor: pointer;
@@ -403,8 +438,8 @@ body {
 }
 
 .toolbar__inspector-btn:hover {
-    color: #ffffff;
-    border-color: #4f4f4f;
+    color: var(--label);
+    border-color: var(--raise-edge-hover);
 }
 
 /* ---- header (charcoal rework: one thin instrument strip at the panel-header
@@ -422,7 +457,7 @@ body {
     min-width: 0;
     height: 30px;
     background: var(--head);
-    border-bottom: 1px solid var(--hair);
+    border-bottom: 1px solid var(--line);
 }
 
 .header__instrument {
@@ -441,10 +476,10 @@ body {
 /* ASML: bold white, the one strong mark on the strip. Sans, like the panel titles. */
 .header__ticker {
     font-family: var(--sans);
-    font-size: 14px;
-    font-weight: 700;
+    font-size: var(--fs-header-lg);
+    font-weight: var(--fw-action);
     letter-spacing: 0.04em;
-    color: #ffffff;
+    color: var(--label);
     flex: 0 0 auto;
     padding-right: 4px;
     line-height: 1;
@@ -463,22 +498,22 @@ body {
    .header--labels-faint modifier on the root element. */
 .header__label {
     font-family: var(--sans);
-    font-size: 8px;
-    font-weight: 400;
+    font-size: var(--fs-header-2xs);
+    font-weight: var(--fw-label-plain);
     letter-spacing: 0.09em;
     text-transform: uppercase;
-    color: #ffffff;
+    color: var(--label);
 }
 .header--labels-faint .header__label {
-    color: #8f8f8f;
+    color: var(--dim);
 }
 
 /* Values: white, normal weight, --num tabular, the blotter row-data treatment. */
 .header__value {
     font-family: var(--num);
-    font-size: 11px;
-    font-weight: 400;
-    color: #ffffff;
+    font-size: var(--fs-header);
+    font-weight: var(--fw-data);
+    color: var(--value);
     display: inline-flex;
     align-items: baseline;
     gap: 4px;
@@ -493,9 +528,9 @@ body {
 .header__metric--ask .header__value { color: var(--quote-ask); }
 
 .header__value-sub {
-    font-size: 9px;
-    font-weight: 400;
-    color: #8f8f8f;
+    font-size: var(--fs-header-xs);
+    font-weight: var(--fw-data);
+    color: var(--dim);
 }
 /* The CHG percent reserves the widest form ("-<0.0001%", nine characters of tabular
    mono) so a step between two and four decimals never shifts the header (D1). */
@@ -506,9 +541,9 @@ body {
 
 /* Last-frame clock now reads like the rest of the strip: white, thin, mono. */
 .header__metric--last-frame .header__value {
-    font-size: 11px;
-    font-weight: 400;
-    color: #ffffff;
+    font-size: var(--fs-header);
+    font-weight: var(--fw-data);
+    color: var(--value);
 }
 
 /* Right cluster: the settings gear, pinned right. */
@@ -520,21 +555,21 @@ body {
     gap: 4px;
 }
 
-/* Gear glyph colour matches the orders-panel dropdown caret (var(--text)). */
+/* Gear glyph colour matches the orders-panel dropdown caret (var(--text-chrome)). */
 .header__gear {
     appearance: none;
     background: transparent;
     border: 0;
     padding: 3px;
     cursor: pointer;
-    color: var(--text);
+    color: var(--text-chrome);
     display: inline-flex;
     align-items: center;
     line-height: 0;
     border-radius: 3px;
 }
 .header__gear svg { width: 14px; height: 14px; display: block; }
-.header__gear:hover { color: #f0f0f0; }
+.header__gear:hover { color: var(--text-chrome-hover); }
 
 /* ---- header settings popup (DESIGN_SYSTEM.md §10) ------------------------- */
 /* Two-tone body over a darker header, light-grey outline, black divider, red exit
@@ -547,11 +582,11 @@ body {
     z-index: 40;
     width: 240px;
     background: var(--pop-body);
-    border: 1px solid #808080;
+    border: 1px solid var(--pop-edge);
     border-radius: 0;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
-    color: #ffffff;
-    font-weight: 400;
+    box-shadow: 0 8px 24px var(--sunk-shade);
+    color: var(--label);
+    font-weight: var(--fw-label-plain);
 }
 
 .header-settings__head {
@@ -561,15 +596,15 @@ body {
     justify-content: space-between;
     padding: 0 2px 0 10px;
     background: var(--pop-head);
-    border-bottom: 1px solid #000000;
+    border-bottom: 1px solid var(--pop-divider);
 }
 .header-settings__title {
     font-family: var(--sans);
-    font-size: 11px;
-    font-weight: 400;
+    font-size: var(--fs-label-md);
+    font-weight: var(--fw-label-plain);
     letter-spacing: 0.08em;
     text-transform: uppercase;
-    color: #ffffff;
+    color: var(--label);
 }
 .header-settings__x {
     appearance: none;
@@ -580,13 +615,13 @@ body {
     height: 24px;
     border-radius: 0;
     color: var(--exit-x);
-    font-size: 18px;
+    font-size: var(--fs-exit-pop);
     line-height: 1;
     display: flex;
     align-items: center;
     justify-content: center;
 }
-.header-settings__x:hover { color: #d40000; }
+.header-settings__x:hover { color: var(--exit-x-hover); }
 
 .header-settings__body { padding: 8px; }
 
@@ -598,17 +633,17 @@ body {
     padding: 6px 8px;
     cursor: pointer;
     font-family: var(--sans);
-    font-size: 12px;
-    font-weight: 400;
-    color: #ffffff;
+    font-size: var(--fs-label-lg);
+    font-weight: var(--fw-label-plain);
+    color: var(--label);
     border: 1px solid transparent;
     background: transparent;
     text-align: left;
 }
-.header-settings__cat:hover { background: rgba(255, 255, 255, 0.05); }
+.header-settings__cat:hover { background: var(--hover-wash); }
 .header-settings__caret {
-    color: var(--text);
-    font-size: 10px;
+    color: var(--text-chrome);
+    font-size: var(--fs-label);
     transition: transform 0.12s;
 }
 .header-settings__cat[aria-expanded="true"] .header-settings__caret {
@@ -625,29 +660,29 @@ body {
 }
 .header-settings__name {
     font-family: var(--sans);
-    font-size: 11px;
-    font-weight: 400;
-    color: #ffffff;
+    font-size: var(--fs-label-md);
+    font-weight: var(--fw-label-plain);
+    color: var(--label);
 }
 
 /* Choice control: a sunken well holding two options; the active one is raised. */
 .header-settings__choice {
     display: inline-flex;
     background: var(--well);
-    border: 1px solid var(--hair);
+    border: 1px solid var(--line);
     border-radius: 3px;
     padding: 2px;
     gap: 2px;
-    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.55);
+    box-shadow: inset 0 1px 2px var(--sunk-shade);
 }
 .header-settings__opt {
     appearance: none;
     border: 1px solid transparent;
     background: transparent;
-    color: #8f8f8f;
+    color: var(--dim);
     font-family: var(--sans);
-    font-size: 10px;
-    font-weight: 400;
+    font-size: var(--fs-label);
+    font-weight: var(--fw-label-plain);
     padding: 3px 8px;
     cursor: pointer;
     border-radius: 2px;
@@ -655,9 +690,9 @@ body {
 }
 .header-settings__opt[aria-pressed="true"] {
     background: linear-gradient(var(--raise-top), var(--raise-bot));
-    border: 1px solid var(--hair-strong);
-    color: #ffffff;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
+    border: 1px solid var(--line-strong);
+    color: var(--label);
+    box-shadow: inset 0 1px 0 var(--glint);
 }
 
 .header-settings__foot {
@@ -671,13 +706,13 @@ body {
     background: linear-gradient(var(--silver-top), var(--silver-bot));
     border: 1px solid var(--silver-edge);
     border-radius: 3px;
-    color: #000000;
+    color: var(--on-silver);
     font-family: var(--sans);
-    font-weight: 700;
-    font-size: 10px;
+    font-weight: var(--fw-action);
+    font-size: var(--fs-label);
     letter-spacing: 0.06em;
     padding: 4px 14px;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), 0 2px 8px rgba(0, 0, 0, 0.5);
+    box-shadow: inset 0 1px 0 var(--glint-silver), 0 2px 8px var(--lift-shade);
     text-transform: uppercase;        /* §10: primary-action labels are uppercase */
 }
 .header-settings__done:active {
@@ -693,9 +728,8 @@ body {
 }
 
 /* ---- title bar: the terminal's top line (DESIGN_SYSTEM.md §15.3) ----------
-   A thin app-frame band on the darkest surface, above the instrument strip. The
-   §2 charcoal --line / --line-strong are --hair / --hair-strong in this file
-   (the bare --line names are still the legacy slate). No radius, glint or
+   A thin app-frame band on the darkest surface, above the instrument strip: the
+   §2 charcoal --line hairline and a --line-strong divider. No radius, glint or
    gradient. */
 .titlebar {
     display: flex;
@@ -705,23 +739,23 @@ body {
     height: var(--titlebar-h);
     padding: 0 10px;
     background: var(--well);
-    border-bottom: 1px solid var(--hair);
+    border-bottom: 1px solid var(--line);
 }
 /* §15.2 lockup at 12px: direct italic 400, ROUTE 600, one space, amber arrow. */
 .titlebar__lockup {
     font-family: var(--mono);
-    font-size: 12px;
+    font-size: var(--fs-header-md);
     line-height: 1;
     white-space: nowrap;
 }
 .titlebar__direct {
     font-style: italic;
-    font-weight: 400;
-    color: #d8d8d8;
+    font-weight: var(--fw-brand-direct);
+    color: var(--text);
 }
 .titlebar__route {
-    font-weight: 600;
-    color: #ffffff;
+    font-weight: var(--fw-brand-route);
+    color: var(--label);
 }
 .titlebar__arrow {
     color: var(--brand-amber);
@@ -739,20 +773,20 @@ body {
 }
 .titlebar__venue-label {
     font-family: var(--sans);
-    font-size: 10px;
+    font-size: var(--fs-header-sm);
     text-transform: uppercase;
     letter-spacing: 0.08em;
-    color: var(--dim, #8f8f8f);
+    color: var(--dim);
 }
 .titlebar__venue-name {
     font-family: var(--mono);
-    font-size: 10px;
-    color: #ffffff;
+    font-size: var(--fs-header-sm);
+    color: var(--label);
 }
 .titlebar__divider {
     width: 1px;
     height: 16px;
-    background: var(--hair-strong);
+    background: var(--line-strong);
 }
 
 /* ---- connection badge in the title bar: bare dot + white label, no pill ---- */
@@ -763,13 +797,13 @@ body {
     background: transparent;
     border-radius: 0;
     gap: 6px;
-    font-size: 11px;
-    color: #ffffff;
+    font-size: var(--fs-header);
+    color: var(--label);
 }
 .titlebar .badge__label {
     font-family: var(--sans);
-    font-weight: 400;
-    color: #ffffff;
+    font-weight: var(--fw-label-plain);
+    color: var(--label);
 }
 
 /* ---- connection badge ----------------------------------------------------- */
@@ -780,23 +814,16 @@ body {
     gap: 7px;
     flex-shrink: 0;
     padding: 5px 11px;
-    border: 1px solid var(--line-strong);
     border-radius: 999px;
-    background: var(--surface-2);
-    font-size: 12px;
-    color: var(--text-dim);
+    font-size: var(--fs-header-md);
 }
 
 .badge__dot {
     width: 7px;
     height: 7px;
     border-radius: 50%;
-    background: var(--text-faint);
 }
 
-.badge--live {
-    color: var(--text);
-}
 
 .badge--live .badge__dot {
     background: var(--live);
@@ -842,7 +869,7 @@ body {
        leaves. */
     flex: 1 1 auto;
     min-height: 0;
-    font-size: 13px;
+    font-size: var(--fs-table-lg);
     /* Single source for the row height. */
     --depth-row-h: 22px;
 }
@@ -857,17 +884,17 @@ body {
     margin: -12px -12px 0;
     padding: 7px 10px;
     background: var(--head);
-    border-bottom: 1px solid var(--hair);
+    border-bottom: 1px solid var(--line);
 }
 
 /* Panel title in the band — matches the blotter's ORDERS title. */
 .depth-ladder__panel-title {
     font-family: var(--sans);
-    font-size: 10px;
-    font-weight: 600;
+    font-size: var(--fs-label);
+    font-weight: var(--fw-label);
     letter-spacing: 0.14em;
     text-transform: uppercase;
-    color: #ffffff;
+    color: var(--label);
 }
 
 /* Column captions for Price / Size / Total; same three-track grid as a row. Inside
@@ -883,13 +910,13 @@ body {
     column-gap: 12px;
     padding: 5px 8px;
     font-family: var(--sans);
-    font-size: 9px;
-    font-weight: 600;
+    font-size: var(--fs-table-xs);
+    font-weight: var(--fw-label);
     letter-spacing: 0.08em;
     text-transform: uppercase;
-    color: #ffffff;
+    color: var(--label);
     background: var(--body);
-    border-bottom: 1px solid var(--hair);
+    border-bottom: 1px solid var(--line);
 }
 
 .depth-ladder__head-qty,
@@ -922,7 +949,7 @@ body {
     overflow-x: hidden;
     overflow-y: auto;
     overflow-anchor: none;
-    background: var(--bg);
+    background: var(--ground);
 }
 
 /* Focus moves here after Back to mid. A mouse click does not match :focus-visible,
@@ -962,14 +989,14 @@ body {
     align-items: center;
     height: 18px;
     padding: 0 6px;
-    border: 1px solid var(--hair-strong);
+    border: 1px solid var(--line-strong);
     border-radius: 3px;
     background: linear-gradient(var(--raise-top), var(--raise-bot));
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 1px 3px rgba(0, 0, 0, 0.6);
-    color: #ffffff;
+    box-shadow: inset 0 1px 0 var(--glint), 0 1px 3px var(--drop-shade);
+    color: var(--label);
     font-family: var(--sans);
-    font-size: 10px;
-    font-weight: 400;
+    font-size: var(--fs-table-sm);
+    font-weight: var(--fw-data);
     line-height: 1;
     white-space: nowrap;
     cursor: pointer;
@@ -1029,7 +1056,7 @@ body {
 .depth-ladder__price {
     font-family: var(--num);
     font-variant-numeric: tabular-nums;
-    font-weight: 600;
+    font-weight: var(--fw-data-key);
 }
 
 .depth-ladder__row--ask .depth-ladder__price {
@@ -1047,7 +1074,7 @@ body {
     min-width: 48px;
     font-family: var(--num);
     font-variant-numeric: tabular-nums;
-    color: #ffffff;
+    color: var(--value);
 }
 
 /* Spread / mid / last strip between the two sides. */
@@ -1059,8 +1086,8 @@ body {
     justify-content: space-between;
     gap: 12px;
     padding: 6px 8px;
-    border-top: 1px solid var(--hair);
-    border-bottom: 1px solid var(--hair);
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
     background: var(--head);
 }
 
@@ -1072,25 +1099,25 @@ body {
 
 .depth-ladder__divider-label {
     font-family: var(--sans);
-    font-size: 10px;
-    color: #ffffff;
+    font-size: var(--fs-table-sm);
+    color: var(--label);
 }
 
 .depth-ladder__divider-value {
     font-family: var(--num);
     font-variant-numeric: tabular-nums;
-    font-weight: 600;
-    color: #ffffff;
+    font-weight: var(--fw-data-key);
+    color: var(--value);
 }
 
 /* The reworked Order Book and Depth Chart panels take the charcoal body and a
-   charcoal hairline border (DESIGN_SYSTEM.md §5), replacing the slate panel chrome.
+   charcoal hairline border (DESIGN_SYSTEM.md §5).
    They keep the 12px panel padding; their header bands and panes bleed to the edges
    via -12px margins (as the ladder caption and panes already do). */
 .panel--ladder,
 .panel--depthchart {
     background: var(--body);
-    border-color: var(--hair);
+    border-color: var(--line);
     /* Rounded card like the order-entry and blotter panels. overflow:hidden clips the
        bled header band and panes to the radius; safe now that the curve is its own panel. */
     border-radius: 4px;
@@ -1104,7 +1131,7 @@ body {
    rounded cards get a rounded highlight. */
 .panel:focus-within,
 .chart-page__region:focus-within {
-    outline: 1px solid #9e9e9e;
+    outline: 1px solid var(--panel-focus);
     outline-offset: -1px;
 }
 
@@ -1127,16 +1154,16 @@ body {
     margin: -12px -12px 0;
     padding: 7px 10px;
     background: var(--head);
-    border-bottom: 1px solid var(--hair);
+    border-bottom: 1px solid var(--line);
 }
 
 .depth-chart__panel-title {
     font-family: var(--sans);
-    font-size: 10px;
-    font-weight: 600;
+    font-size: var(--fs-label);
+    font-weight: var(--fw-label);
     letter-spacing: 0.14em;
     text-transform: uppercase;
-    color: #ffffff;
+    color: var(--label);
 }
 
 /* Maximize glyph: a bare header control (DESIGN_SYSTEM.md §11.1 settings-gear
@@ -1151,12 +1178,12 @@ body {
     border: 0;
     border-radius: 3px;
     background: transparent;
-    color: var(--text);
+    color: var(--text-chrome);
     cursor: pointer;
     line-height: 0;
 }
 .depth-chart__maximize:hover {
-    color: #f0f0f0;
+    color: var(--text-chrome-hover);
 }
 
 /* ---- depth curve (split into its own Depth Chart panel, 2026-10) ---------- */
@@ -1169,7 +1196,7 @@ body {
        bottom rule for a clean header/chart demarcation. */
     margin: 0 -12px -12px;
     background: var(--well);
-    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.55);
+    box-shadow: inset 0 1px 3px var(--sunk-shade);
 }
 
 .depth-curve__svg {
@@ -1194,7 +1221,20 @@ body {
 .depth-curve__mid-label {
     font-family: var(--num);
     font-variant-numeric: tabular-nums;
+    /* Its size is set in JS (depthChartLayout's midLabelLayout, MID_LABEL_PX), which also
+       sizes the tag box around it; MID_LABEL_PX equals --fs-chart-mid (a test keeps them
+       equal). A CSS calc of the same number renders a sub-pixel apart, so the size stays
+       in one place with its geometry (P21-3). */
 }
+
+/* Depth curve text, in the drawing's own user units (it scales with the curve), from
+   the Chart text area (D12). */
+.depth-curve__axis { font-size: var(--fs-chart-xs); }
+.depth-curve__wall-label { font-size: var(--fs-chart-wall); font-weight: var(--fw-label); }
+.depth-curve__wall-qty { font-size: var(--fs-chart-wall-qty); }
+.depth-curve__spread { font-size: var(--fs-chart-2xs); }
+.depth-curve__touch-label { font-size: var(--fs-chart-3xs); }
+.depth-curve__touch-value { font-size: var(--fs-chart-xs); }
 
 .depth-curve__hit:hover {
     fill: color-mix(in srgb, var(--focus) 8%, transparent);
@@ -1203,7 +1243,7 @@ body {
 /* ---- trade tape (TWS charcoal rework) -------------------------------------
    The tape is a self-contained card like the blotter (DESIGN_SYSTEM.md §5/§9):
    a --head header band (title + settings gear) over a sunken --well body, 1px
-   --hair border, 4px radius, overflow hidden. The old inline control row is
+   --line border, 4px radius, overflow hidden. The old inline control row is
    gone; All / >200 / >500 and ms/ns live behind the gear in the standard
    settings popup (§10/§11). Side cells copy the open-orders Side treatment
    exactly; zebra striping is allowed here. */
@@ -1217,10 +1257,10 @@ body {
     flex-direction: column;
     min-height: 0;
     background: var(--body);
-    border: 1px solid var(--hair);
+    border: 1px solid var(--line);
     border-radius: 4px;
     overflow: hidden;
-    color: #ffffff;
+    color: var(--value);
     /* Single source for the tape's row height and the number of rows the scroll body
        shows before it scrolls: the 21st print is what engages the shared P8-3 scrollbar,
        mirroring the depth panes (--depth-row-h) and the blotter (--blotter-row-h). */
@@ -1238,15 +1278,15 @@ body {
     gap: 10px;
     padding: 6px 8px 6px 11px;
     background: var(--head);
-    border-bottom: 1px solid var(--hair);
+    border-bottom: 1px solid var(--line);
 }
 .trade-tape__panel-title {
     font-family: var(--sans);
-    font-size: 10px;
-    font-weight: 600;
+    font-size: var(--fs-label);
+    font-weight: var(--fw-label);
     letter-spacing: 0.14em;
     text-transform: uppercase;
-    color: #ffffff;
+    color: var(--label);
 }
 
 /* Column-header row (§9): panel-body colour, bright-white 600 labels, hairline. */
@@ -1275,13 +1315,13 @@ body {
     z-index: 2;
     height: 24px;
     font-family: var(--sans);
-    font-size: 9px;
-    font-weight: 600;
+    font-size: var(--fs-table-xs);
+    font-weight: var(--fw-label);
     letter-spacing: 0.08em;
     text-transform: uppercase;
-    color: #ffffff;
+    color: var(--label);
     background: var(--body);
-    border-bottom: 1px solid var(--hair);
+    border-bottom: 1px solid var(--line);
 }
 
 /* Captions never wrap: an auto column must be at least as wide as its caption, so a
@@ -1338,14 +1378,14 @@ body {
     max-height: calc(var(--tape-rows, 20) * var(--tape-row-h));
     overflow-y: auto;
     background: var(--well);
-    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.55);
+    box-shadow: inset 0 1px 2px var(--sunk-shade);
 }
 
 .trade-tape__row {
     height: var(--tape-row-h);
     font-family: var(--num);
     font-variant-numeric: tabular-nums;
-    font-size: 13px;
+    font-size: var(--fs-table-lg);
 }
 
 /* Zebra striping (allowed here, §9): alternate rows take --zebra.
@@ -1364,7 +1404,7 @@ body {
 
 .trade-tape__time {
     padding-right: 6px;
-    color: #ffffff;
+    color: var(--value);
 }
 
 /* Price and Change cells share the wash-enclosure treatment of the Side cell: the
@@ -1381,7 +1421,7 @@ body {
     display: flex;
     align-items: center;
     justify-content: flex-end;
-    color: #ffffff;
+    color: var(--value);
 }
 .trade-tape__price {
     gap: 5px;
@@ -1389,7 +1429,7 @@ body {
 }
 .trade-tape__change {
     padding: 0 6px;
-    font-size: 12px;
+    font-size: var(--fs-table-md);
 }
 /* CHANGE % reserves the widest form ("-<0.0001%") so the column does not resize as
    prints step between two and four decimals (UI polish D1). */
@@ -1400,7 +1440,7 @@ body {
 /* Direction arrow (▲ / ▼), coloured with the value; small so it doesn't crowd it.
    Price only — the change cells use a signed +/- in their text, not an arrow. */
 .trade-tape__arrow {
-    font-size: 8px;
+    font-size: var(--fs-table-2xs);
     line-height: 1;
     display: inline-block;
 }
@@ -1422,13 +1462,13 @@ body {
 
 .trade-tape__price--flat,
 .trade-tape__change--flat {
-    color: #ffffff;
+    color: var(--value);
 }
 
 .trade-tape__qty {
     padding: 0 8px;
     text-align: right;
-    color: #ffffff;
+    color: var(--value);
 }
 
 /* Side cell (BUY / SELL), own trades only. Layout only: the type, colour and wash
@@ -1461,7 +1501,7 @@ body {
     /* Spans all subgrid columns; it sits in the same grid as the sticky header. */
     grid-column: 1 / -1;
     background: var(--well);
-    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.55);
+    box-shadow: inset 0 1px 2px var(--sunk-shade);
 }
 
 /* The outer panel chrome is the tape card itself now (as with .panel--blotter):
@@ -1533,51 +1573,31 @@ body {
    display inputs and the bid-mid-ask quote strip; raised, bevelled controls for
    the BUY/SELL pair, the price stepper, the presets and Submit, each with a top
    glint. Dropdowns are white with black text and a grey hover. BUY and Submit-BUY
-   are pure blue (#00f), SELL and Submit-SELL pure red (#f00). The palette is local
-   to the ticket (--oe-*), so the rest of the terminal is untouched until the
-   system rolls out. Layout is the approved sketch, unchanged. */
+   are pure blue (--buy), SELL and Submit-SELL pure red (--sell). The ticket's
+   palette was promoted from its local --oe-* scope to the :root tokens (P21-3).
+   Layout is the approved sketch, unchanged. */
 
 .order-entry {
-    /* Local TWS-charcoal palette — scoped to the ticket. */
-    --oe-body:     #1b1b1b;
-    --oe-head:     #2c2c2c;
-    --oe-well:     #0d0d0d;
-    --oe-raise-t:  #343434;
-    --oe-raise-b:  #262626;
-    --oe-line:     #333333;
-    --oe-line-2:   #444444;
-    --oe-text:     #d8d8d8;
-    --oe-dim:      #8f8f8f;
-    --oe-faint:    #5e5e5e;
-    --oe-bid:      #5a96ff;
-    --oe-bid-wash: rgba(90, 150, 255, 0.12);
-    --oe-ask:      #ff6a5a;
-    --oe-ask-wash: rgba(255, 106, 90, 0.12);
-    --oe-buy:      #0000ff;
-    --oe-sell:     #ff0000;
-    --oe-focus:    #5aa6ff;
-    --oe-rad:      3px;
-
     container-type: inline-size;
     display: flex;
     flex-direction: column;
-    background: var(--oe-body);
-    border: 1px solid var(--oe-line);
+    background: var(--body);
+    border: 1px solid var(--line);
     border-radius: 4px;
     overflow: visible;   /* let the Qty pick-list escape the card */
-    color: var(--oe-text);
+    color: var(--text);
 }
 
 /* Dark-grey header band (the panel title lives here now). */
 .order-entry__header {
     padding: 8px 11px;
     border-radius: 4px 4px 0 0;
-    background: var(--oe-head);
-    border-bottom: 1px solid var(--oe-line);
-    color: #ffffff;
+    background: var(--head);
+    border-bottom: 1px solid var(--line);
+    color: var(--label);
     font-family: var(--sans);
-    font-size: 10px;
-    font-weight: 600;
+    font-size: var(--fs-label);
+    font-weight: var(--fw-label);
     letter-spacing: 0.14em;
     text-transform: uppercase;
 }
@@ -1595,38 +1615,38 @@ body {
 .order-entry__side {
     display: flex;
     width: max-content;
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+    box-shadow: 0 1px 2px var(--press-shade);
 }
 .order-entry__side-btn {
     appearance: none;
     padding: 6px 20px;
-    border: 1px solid var(--oe-line-2);
-    background: linear-gradient(var(--oe-raise-t), var(--oe-raise-b));
-    color: var(--oe-dim);
+    border: 1px solid var(--line-strong);
+    background: linear-gradient(var(--raise-top), var(--raise-bot));
+    color: var(--dim);
     font-family: var(--sans);
-    font-size: 11px;
-    font-weight: 700;
+    font-size: var(--fs-entry-sm);
+    font-weight: var(--fw-action);
     letter-spacing: 0.08em;
     cursor: pointer;
 }
 .order-entry__side-btn:first-child {
-    border-radius: var(--oe-rad) 0 0 var(--oe-rad);
+    border-radius: var(--radius-control) 0 0 var(--radius-control);
     border-right: none;
 }
 .order-entry__side-btn:last-child {
-    border-radius: 0 var(--oe-rad) var(--oe-rad) 0;
+    border-radius: 0 var(--radius-control) var(--radius-control) 0;
 }
 .order-entry__side-btn[data-testid="side-buy"].order-entry__side-btn--active {
-    color: #fff;
-    background: linear-gradient(#4a4aff, var(--oe-buy));
-    border-color: var(--oe-buy);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 0 10px rgba(0, 0, 255, 0.45);
+    color: var(--on-side);
+    background: linear-gradient(var(--buy-top), var(--buy));
+    border-color: var(--buy);
+    box-shadow: inset 0 1px 0 var(--glint), 0 0 10px var(--buy-glow);
 }
 .order-entry__side-btn[data-testid="side-sell"].order-entry__side-btn--active {
-    color: #fff;
-    background: linear-gradient(#ff4a4a, var(--oe-sell));
-    border-color: var(--oe-sell);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 0 10px rgba(255, 0, 0, 0.4);
+    color: var(--on-side);
+    background: linear-gradient(var(--sell-top), var(--sell));
+    border-color: var(--sell);
+    box-shadow: inset 0 1px 0 var(--glint), 0 0 10px var(--sell-glow);
 }
 
 /* BID / MID / ASK: centred, sunken well, hairline-split cells. */
@@ -1636,10 +1656,10 @@ body {
     max-width: 100%;    /* centred strip; shrinks on a narrow panel */
     display: grid;
     grid-template-columns: repeat(3, 1fr);
-    background: var(--oe-well);
-    border: 1px solid var(--oe-line);
-    border-radius: var(--oe-rad);
-    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.6);
+    background: var(--well);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-control);
+    box-shadow: inset 0 1px 3px var(--press-shade-deep);
     overflow: hidden;
 }
 .order-entry__chip {
@@ -1651,31 +1671,31 @@ body {
     padding: 3px 4px 4px;
     background: transparent;
     border: none;
-    border-right: 1px solid var(--oe-line);
-    color: var(--oe-text);
+    border-right: 1px solid var(--line);
+    color: var(--text);
     cursor: pointer;
 }
 .order-entry__chip:last-child { border-right: none; }
-.order-entry__chip:hover:not(:disabled) { background: rgba(255, 255, 255, 0.03); }
-.order-entry__chip--bid:hover:not(:disabled) { background: var(--oe-bid-wash); }
-.order-entry__chip--ask:hover:not(:disabled) { background: var(--oe-ask-wash); }
+.order-entry__chip:hover:not(:disabled) { background: var(--hover-wash-faint); }
+.order-entry__chip--bid:hover:not(:disabled) { background: var(--quote-bid-tint); }
+.order-entry__chip--ask:hover:not(:disabled) { background: var(--quote-ask-tint); }
 .order-entry__chip:disabled { opacity: 0.45; cursor: not-allowed; }
 .order-entry__chip-label {
     font-family: var(--sans);
-    font-size: 7px;
+    font-size: var(--fs-entry-2xs);
     letter-spacing: 0.12em;
     text-transform: uppercase;
-    color: var(--oe-faint);
+    color: var(--faint);
 }
 .order-entry__chip-value {
     font-family: var(--num);
     font-variant-numeric: tabular-nums;
-    font-size: 11px;
-    font-weight: 600;                 /* Plex Sans has no 500 (400, 600, 700 imported) */
-    color: var(--oe-text);
+    font-size: var(--fs-entry-sm);
+    font-weight: var(--fw-data-key);                 /* Plex Sans has no 500 (400, 600, 700 imported) */
+    color: var(--text);
 }
-.order-entry__chip--bid .order-entry__chip-value { color: var(--oe-bid); }
-.order-entry__chip--ask .order-entry__chip-value { color: var(--oe-ask); }
+.order-entry__chip--bid .order-entry__chip-value { color: var(--quote-bid); }
+.order-entry__chip--ask .order-entry__chip-value { color: var(--quote-ask); }
 
 /* Controls row: TIF, Type, Price (+stepper), Qty. Wraps on a narrow panel. */
 .order-entry__controls {
@@ -1715,59 +1735,33 @@ body {
 /* Bright-white field labels (TIF / TYPE / PRICE / QTY / DISPLAY). */
 .order-entry__label {
     font-family: var(--sans);
-    font-size: 9px;
+    font-size: var(--fs-entry-xs);
     letter-spacing: 0.08em;
     text-transform: uppercase;
-    color: #ffffff;
+    color: var(--label);
 }
-
-/* White dropdowns, black text, grey hover. */
-.order-entry__select {
-    appearance: none;
-    min-width: 54px;
-    padding: 5px 24px 5px 8px;
-    border: 1px solid #555;
-    border-radius: var(--oe-rad);
-    background-color: #fff;
-    color: #000;
-    font-family: var(--sans);
-    font-size: 12px;
-    font-weight: 500;
-    cursor: pointer;
-    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='9' height='6' viewBox='0 0 9 6'><path d='M0 0l4.5 6L9 0z' fill='%23222222'/></svg>");
-    background-repeat: no-repeat;
-    background-position: right 8px center;
-}
-.order-entry__select:hover:not(:disabled) { background-color: #cccccc; }
-.order-entry__select:focus {
-    outline: none;
-    border-color: var(--oe-focus);
-    box-shadow: 0 0 0 1px rgba(90, 166, 255, 0.5);
-}
-.order-entry__select:disabled { opacity: 0.5; cursor: not-allowed; }
-.order-entry__select option { background: #fff; color: #000; }
 
 /* Sunken input wells (price / qty / display). */
 .order-entry__input,
 .field-menu__input {
     width: 100%;
     padding: 5px 7px;
-    border: 1px solid var(--oe-line);
-    border-radius: var(--oe-rad);
-    background: var(--oe-well);
-    color: var(--oe-text);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-control);
+    background: var(--well);
+    color: var(--text);
     font-family: var(--num);
     font-variant-numeric: tabular-nums;
-    font-size: 14px;
+    font-size: var(--fs-entry-lg);
     text-align: right;
-    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.55);
+    box-shadow: inset 0 1px 2px var(--sunk-shade);
 }
 .order-entry__input::placeholder,
-.field-menu__input::placeholder { color: var(--oe-faint, #5e5e5e); }
+.field-menu__input::placeholder { color: var(--faint); }
 .order-entry__input:focus,
 .field-menu__input:focus {
     outline: none;
-    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.55);
+    box-shadow: inset 0 1px 2px var(--sunk-shade);
 }
 
 /* Price field: well with a stacked up/down stepper on its right edge. */
@@ -1775,13 +1769,13 @@ body {
 .order-entry__price-row {
     display: flex;
     align-items: stretch;
-    background: var(--oe-well);
-    border: 1px solid var(--oe-line);
-    border-radius: var(--oe-rad);
-    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.55);
+    background: var(--well);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-control);
+    box-shadow: inset 0 1px 2px var(--sunk-shade);
 }
 .order-entry__price-row:focus-within {
-    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.55);
+    box-shadow: inset 0 1px 2px var(--sunk-shade);
 }
 .order-entry__control--price .order-entry__input {
     flex: 1;
@@ -1789,7 +1783,7 @@ body {
     border: none;
     background: transparent;
     box-shadow: none;
-    border-radius: var(--oe-rad) 0 0 var(--oe-rad);
+    border-radius: var(--radius-control) 0 0 var(--radius-control);
 }
 .order-entry__control--price .order-entry__input:focus { box-shadow: none; }
 .order-entry__stepper {
@@ -1797,26 +1791,26 @@ body {
     flex-direction: column;
     flex: none;
     width: 20px;
-    border-left: 1px solid var(--oe-line);
+    border-left: 1px solid var(--line);
 }
 .order-entry__step {
     flex: 1;
     appearance: none;
     padding: 0;
     border: none;
-    background: linear-gradient(var(--oe-raise-t), var(--oe-raise-b));
-    color: var(--oe-dim);
-    font-size: 7px;
+    background: linear-gradient(var(--raise-top), var(--raise-bot));
+    color: var(--dim);
+    font-size: var(--fs-entry-2xs);
     line-height: 1;
     display: flex;
     align-items: center;
     justify-content: center;
     cursor: pointer;
 }
-.order-entry__step--up { border-bottom: 1px solid #000; border-top-right-radius: var(--oe-rad); }
-.order-entry__step--down { border-bottom-right-radius: var(--oe-rad); }
-.order-entry__step:hover:not(:disabled) { color: var(--oe-text); background: linear-gradient(#3a414a, #262c33); }
-.order-entry__step:active { background: linear-gradient(var(--oe-raise-b), var(--oe-raise-t)); }
+.order-entry__step--up { border-bottom: 1px solid var(--step-divider); border-top-right-radius: var(--radius-control); }
+.order-entry__step--down { border-bottom-right-radius: var(--radius-control); }
+.order-entry__step:hover:not(:disabled) { color: var(--text); background: linear-gradient(var(--raise-hover-top), var(--raise-hover-bot)); }
+.order-entry__step:active { background: linear-gradient(var(--raise-bot), var(--raise-top)); }
 .order-entry__step:disabled { opacity: 0.45; cursor: not-allowed; }
 
 /* Quantity column: well, presets, optional Display beneath. */
@@ -1828,15 +1822,15 @@ body {
    The shared FieldMenu (src/components/FieldMenu.tsx): one white scroll pick-list,
    grey hover, no visible scrollbar. Single-selects use a white button trigger;
    editable fields (QTY, DISPLAY) use the sunken input. Neutral field-menu__* classes
-   so the book reader and blotter do not depend on the order-entry scope; the --oe-*
-   references carry fallbacks for use outside the ticket. */
+   so the book reader and blotter do not depend on the order-entry scope; they read
+   the :root tokens. */
 .field-menu { position: relative; }
 .field-menu .field-menu__input {
     padding-right: 26px;
-    border: 1px solid var(--oe-line, #333333);
-    border-radius: var(--oe-rad, 3px);
-    background: var(--oe-well, #0d0d0d);
-    color: var(--oe-text, #d8d8d8);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-control);
+    background: var(--well);
+    color: var(--text);
 }
 
 /* White button trigger for single-select dropdowns (value left, caret right). */
@@ -1846,17 +1840,17 @@ body {
     align-items: center;
     width: 100%;
     padding: 5px 28px 5px 8px;
-    border: 1px solid #555555;
-    border-radius: var(--oe-rad, 3px);
-    background: #ffffff;
-    color: #000000;
+    border: 1px solid var(--menu-edge);
+    border-radius: var(--radius-control);
+    background: var(--menu);
+    color: var(--menu-ink);
     font-family: var(--sans);
-    font-size: 12px;
-    font-weight: 500;
+    font-size: var(--fs-entry);
+    font-weight: var(--fw-data);
     text-align: left;
     cursor: pointer;
 }
-.field-menu__trigger:hover:not(:disabled) { background: #cccccc; }
+.field-menu__trigger:hover:not(:disabled) { background: var(--menu-hover); }
 .field-menu__trigger:focus { outline: none; }   /* no blue focus ring */
 .field-menu__trigger:disabled { opacity: 0.5; cursor: not-allowed; }
 .field-menu__trigger-val {
@@ -1876,7 +1870,7 @@ body {
     right: 5px;
     top: 50%;
     transform: translateY(-50%);
-    color: var(--oe-dim, #8f8f8f);
+    color: var(--dim);
     pointer-events: none;
 }
 
@@ -1889,10 +1883,10 @@ body {
     list-style: none;
     max-height: 164px;
     overflow-y: auto;
-    background: #ffffff;
-    border: 1px solid #555555;
-    border-radius: var(--oe-rad, 3px);
-    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.5);
+    background: var(--menu);
+    border: 1px solid var(--menu-edge);
+    border-radius: var(--radius-control);
+    box-shadow: 0 6px 16px var(--lift-shade);
     scrollbar-width: none;            /* Firefox: hide scrollbar */
 }
 .field-menu__menu::-webkit-scrollbar { width: 0; height: 0; display: none; }
@@ -1911,8 +1905,8 @@ body {
 .field-menu__opt {
     padding: 4px 8px;
     font-family: var(--sans);
-    font-size: 12px;
-    color: #000000;
+    font-size: var(--fs-entry);
+    color: var(--menu-ink);
     cursor: pointer;
     border-radius: 2px;
     white-space: nowrap;
@@ -1923,7 +1917,7 @@ body {
     text-align: right;
 }
 .field-menu__opt:hover,
-.field-menu__opt[aria-selected="true"] { background: #cccccc; }
+.field-menu__opt[aria-selected="true"] { background: var(--menu-hover); }
 /* A list item that is a button (the panel caret menus): the same row, reset. */
 .field-menu__opt--action {
     appearance: none;
@@ -1945,10 +1939,10 @@ body {
    aligns to its right edge (placed by FieldMenu). */
 .field-menu--compact .field-menu__trigger {
     padding: 2px 26px 2px 8px;
-    font-size: 11px;
-    font-weight: 600;
+    font-size: var(--fs-entry-sm);
+    font-weight: var(--fw-label);
 }
-.field-menu__menu--compact .field-menu__opt { font-size: 11px; }
+.field-menu__menu--compact .field-menu__opt { font-size: var(--fs-entry-sm); }
 
 /* Option icons (Charts follow-up): an inline 14px currentColor SVG before the label,
    in the list and in the trigger. The row keeps the list's padding and type size. */
@@ -1966,27 +1960,6 @@ body {
 }
 .field-menu--icon-only .field-menu__icon { margin-right: 0; }
 
-.order-entry__presets {
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    gap: 4px;
-    margin-top: 4px;
-}
-.order-entry__preset {
-    appearance: none;
-    padding: 3px 0;
-    border: 1px solid var(--oe-line-2);
-    border-radius: var(--oe-rad);
-    background: linear-gradient(var(--oe-raise-t), var(--oe-raise-b));
-    color: var(--oe-dim);
-    font-family: var(--num);
-    font-variant-numeric: tabular-nums;
-    font-size: 10px;
-    cursor: pointer;
-}
-.order-entry__preset:hover:not(:disabled) { color: var(--oe-text); border-color: #49525d; }
-.order-entry__preset:active { background: linear-gradient(var(--oe-raise-b), var(--oe-raise-t)); }
-.order-entry__preset:disabled { opacity: 0.45; cursor: not-allowed; }
 
 /* Display sits as its own small control to the right of Qty (limit orders only);
    kept narrow so it fits the empty space without widening the panel. */
@@ -2002,22 +1975,22 @@ body {
     width: 100px;
     padding: 6px 0;
     text-align: center;
-    border-radius: var(--oe-rad);
-    border: 1px solid var(--oe-buy);
-    background: linear-gradient(#4a4aff, var(--oe-buy));
-    color: #fff;
+    border-radius: var(--radius-control);
+    border: 1px solid var(--buy);
+    background: linear-gradient(var(--buy-top), var(--buy));
+    color: var(--on-side);
     font-family: var(--sans);
-    font-size: 12px;
-    font-weight: 700;
+    font-size: var(--fs-entry);
+    font-weight: var(--fw-action);
     letter-spacing: 0.05em;
     cursor: pointer;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 1px 3px rgba(0, 0, 0, 0.5);
+    box-shadow: inset 0 1px 0 var(--glint), 0 1px 3px var(--lift-shade);
 }
 .order-entry__submit[data-side="sell"] {
-    border-color: var(--oe-sell);
-    background: linear-gradient(#ff4a4a, var(--oe-sell));
+    border-color: var(--sell);
+    background: linear-gradient(var(--sell-top), var(--sell));
 }
-.order-entry__submit:active { box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.4); }
+.order-entry__submit:active { box-shadow: inset 0 1px 3px var(--press-shade); }
 
 .order-entry__side-btn:disabled,
 .order-entry__input:disabled,
@@ -2030,12 +2003,12 @@ body {
 .order-entry__error {
     align-self: stretch;
     padding: 6px 8px;
-    border: 1px solid var(--oe-sell);
-    border-radius: var(--oe-rad);
-    background: rgba(255, 0, 0, 0.10);
-    color: #ff8a7a;
+    border: 1px solid var(--sell);
+    border-radius: var(--radius-control);
+    background: var(--error-wash);
+    color: var(--error-ink);
     font-family: var(--sans);
-    font-size: 11px;
+    font-size: var(--fs-entry-sm);
 }
 
 /* The entry panel's outer chrome is now the ticket card itself (Trading page). */
@@ -2045,80 +2018,6 @@ body {
     border: none;
 }
 
-/* ---- cancel ticket (P7-7) ------------------------------------------------- */
-
-.cancel-ticket {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-}
-
-.cancel-ticket__field {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-}
-
-.cancel-ticket__head {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 6px;
-}
-
-.cancel-ticket__label {
-    font-size: 10px;
-    color: var(--text-dim);
-}
-
-.cancel-ticket__input {
-    width: 100%;
-    padding: 7px 8px;
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius);
-    background: var(--bg);
-    color: var(--text);
-    font-family: var(--num);
-    font-variant-numeric: tabular-nums;
-    font-size: 14px;
-    text-align: right;
-}
-
-.cancel-ticket__input::placeholder {
-    color: var(--text-faint);
-}
-
-.cancel-ticket__submit {
-    padding: 9px 0;
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius);
-    background: var(--surface-2);
-    color: var(--text);
-    font-family: var(--sans);
-    font-size: 13px;
-    font-weight: 600;
-    cursor: pointer;
-}
-
-.cancel-ticket__submit:hover:not(:disabled) {
-    border-color: var(--ask);
-    color: var(--ask);
-}
-
-.cancel-ticket__input:disabled,
-.cancel-ticket__submit:disabled {
-    opacity: 0.45;
-    cursor: not-allowed;
-}
-
-.cancel-ticket__error {
-    padding: 7px 9px;
-    border: 1px solid var(--ask);
-    border-radius: var(--radius);
-    background: var(--ask-bar);
-    color: var(--ask);
-    font-size: 12px;
-}
 
 /* ---- open orders / blotter (P7-8: send time, filled/total) ---------------- */
 
@@ -2143,7 +2042,6 @@ body {
     max-height: calc(var(--blotter-row-h) * 9.5);
     overflow: auto;
     scrollbar-gutter: stable;
-    background: var(--bg);
     margin: 0 -12px;
 }
 
@@ -2154,13 +2052,12 @@ body {
     align-items: center;
     min-height: calc(var(--blotter-row-h) * 5.5);
     margin: 0 -12px;
-    background: var(--bg);
 }
 
 .open-orders__table {
     width: 100%;
     border-collapse: collapse;
-    font-size: 12px;
+    font-size: var(--fs-label-lg);
 }
 
 .open-orders__table th {
@@ -2176,11 +2073,8 @@ body {
     padding: 4px 8px;
     text-align: right;
     font-family: var(--sans);
-    font-weight: 600;
-    font-size: 10px;
-    color: var(--text-dim);
-    background: var(--surface-2);
-    box-shadow: inset 0 -1px 0 var(--line-strong);
+    font-weight: var(--fw-label);
+    font-size: var(--fs-label);
 }
 
 .open-orders__col-id,
@@ -2193,7 +2087,6 @@ body {
     height: var(--blotter-row-h);
     padding: 5px 8px;
     text-align: right;
-    border-bottom: 1px solid var(--row-line);
 }
 
 .open-orders__id,
@@ -2210,32 +2103,24 @@ body {
 
 /* Client-assigned send time: quiet, tabular so the column locks. */
 .open-orders__time {
-    color: var(--text-dim);
     font-variant-numeric: tabular-nums;
-    font-size: 11px;
+    font-size: var(--fs-table);
 }
 
 .open-orders__status {
-    color: var(--text-dim);
     font-family: var(--sans);
-    font-size: 11px;
+    font-size: var(--fs-table);
 }
 
 .open-orders__cancel {
     padding: 3px 9px;
-    border: 1px solid var(--line-strong);
     border-radius: var(--radius);
     background: transparent;
-    color: var(--text-dim);
     font-family: var(--sans);
-    font-size: 11px;
+    font-size: var(--fs-table);
     cursor: pointer;
 }
 
-.open-orders__cancel:hover {
-    border-color: var(--ask);
-    color: var(--ask);
-}
 
 /* ---- FIX stream inspector (P7-9) ------------------------------------------ */
 
@@ -2252,7 +2137,7 @@ body {
     align-items: center;
     justify-content: center;
     padding: 24px;
-    background: rgba(0, 0, 0, 0.6);
+    background: var(--backdrop);
 }
 
 .fix-inspector {
@@ -2261,10 +2146,10 @@ body {
     width: min(920px, 100%);
     max-height: min(720px, 100%);
     background: var(--pop-body);
-    border: 1px solid #808080;
+    border: 1px solid var(--pop-edge);
     border-radius: 0;
     overflow: hidden;
-    color: #ffffff;
+    color: var(--value);
 }
 
 /* header band: flat panel-header colour, white title, red exit */
@@ -2275,15 +2160,15 @@ body {
     gap: 12px;
     padding: 10px 4px 10px 14px;
     background: var(--pop-head);
-    border-bottom: 1px solid #000000;
+    border-bottom: 1px solid var(--pop-divider);
 }
 
 .fix-inspector__title {
     margin: 0;
     font-family: var(--sans);
-    font-size: 13px;
-    font-weight: 400;
-    color: #ffffff;
+    font-size: var(--fs-label-xl);
+    font-weight: var(--fw-label-plain);
+    color: var(--label);
 }
 
 /* gold gradient caption, a separate strip below the header band */
@@ -2291,12 +2176,12 @@ body {
     margin: 0;
     max-width: none;
     padding: 9px 14px;
-    background: linear-gradient(to right, #000000, #5e5e5e);
-    color: #FFDF00;
+    background: linear-gradient(to right, var(--banner-from), var(--banner-to));
+    color: var(--banner-ink);
     font-family: var(--sans);
-    font-size: 10px;
+    font-size: var(--fs-label);
     line-height: 1.5;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.16);
+    border-bottom: 1px solid var(--list-line);
 }
 
 .fix-inspector__close {
@@ -2307,7 +2192,7 @@ body {
     border-radius: 0;
     background: var(--pop-head);
     color: var(--exit-x);
-    font-size: 19px;
+    font-size: var(--fs-exit-fix);
     line-height: 1;
     cursor: pointer;
     display: flex;
@@ -2316,14 +2201,14 @@ body {
 }
 
 .fix-inspector__close:hover {
-    color: #d40000;
+    color: var(--exit-x-hover);
 }
 
 .fix-inspector__filters {
     display: flex;
     gap: 2px;
     padding: 10px 14px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.16);
+    border-bottom: 1px solid var(--list-line);
 }
 
 .fix-inspector__filter-btn {
@@ -2331,10 +2216,10 @@ body {
     border: 1px solid transparent;
     border-radius: 0;
     background: transparent;
-    color: #ffffff;
+    color: var(--label);
     font-family: var(--sans);
-    font-size: 9.5px;
-    font-weight: 600;
+    font-size: var(--fs-label-sm);
+    font-weight: var(--fw-label);
     letter-spacing: 0.09em;
     line-height: 1;
     cursor: pointer;
@@ -2342,9 +2227,9 @@ body {
 
 .fix-inspector__filter-btn--active {
     background: linear-gradient(var(--raise-top), var(--raise-bot));
-    border: 1px solid var(--hair-strong);
-    color: #ffffff;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3);
+    border: 1px solid var(--line-strong);
+    color: var(--label);
+    box-shadow: inset 0 1px 0 var(--glint-soft);
 }
 
 .fix-inspector__body {
@@ -2358,7 +2243,7 @@ body {
     display: flex;
     flex-direction: column;
     overflow-y: auto;
-    border-right: 1px solid #808080;
+    border-right: 1px solid var(--pop-edge);
 }
 
 .fix-inspector__row {
@@ -2370,49 +2255,49 @@ body {
     padding: 8px 12px;
     border: 0;
     border-left: 2px solid transparent;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.16);
+    border-bottom: 1px solid var(--list-line);
     background: transparent;
-    color: #ffffff;
+    color: var(--value);
     font-family: var(--num);
-    font-size: 11px;
+    font-size: var(--fs-table);
     text-align: left;
     cursor: pointer;
 }
 
 .fix-inspector__row:hover {
-    background: rgba(255, 255, 255, 0.06);
+    background: var(--row-hover-wash);
 }
 
 .fix-inspector__row--selected {
-    background: rgba(255, 255, 255, 0.09);
-    border-left-color: rgba(255, 255, 255, 0.7);
+    background: var(--select-wash-strong);
+    border-left-color: var(--select-bar);
 }
 
 .fix-inspector__row-dir {
     font-family: var(--num);
-    font-size: 9px;
-    font-weight: 600;
+    font-size: var(--fs-table-xs);
+    font-weight: var(--fw-label);
     letter-spacing: 0.06em;
-    color: #ffffff;
+    color: var(--label);
 }
 
 /* direction now reads white like the rest */
 .fix-inspector__row-dir--in,
 .fix-inspector__row-dir--out {
-    color: #ffffff;
+    color: var(--label);
 }
 
 .fix-inspector__row-label {
     font-family: var(--num);
-    font-size: 11px;
-    color: #ffffff;
+    font-size: var(--fs-table);
+    color: var(--value);
 }
 
 .fix-inspector__row-time {
     font-family: var(--num);
     font-variant-numeric: tabular-nums;
-    color: #ffffff;
-    font-size: 10px;
+    color: var(--value);
+    font-size: var(--fs-table-sm);
 }
 
 .fix-inspector__detail {
@@ -2434,20 +2319,20 @@ body {
     flex-wrap: wrap;
     gap: 6px 26px;
     font-family: var(--sans);
-    font-size: 11px;
-    color: #ffffff;
+    font-size: var(--fs-table);
+    color: var(--value);
 }
 
 /* code blocks (raw FIX / JSON): black ground, white text */
 .fix-inspector__raw {
     margin: 0;
     padding: 11px 13px;
-    border: 1px solid #808080;
+    border: 1px solid var(--pop-edge);
     border-radius: 0;
-    background: #0d0d0d;
-    color: #ffffff;
+    background: var(--well);
+    color: var(--value);
     font-family: var(--mono);
-    font-size: 11px;
+    font-size: var(--fs-table);
     line-height: 1.6;
     white-space: pre-wrap;
     word-break: break-all;
@@ -2457,33 +2342,33 @@ body {
     width: 100%;
     border-collapse: collapse;
     font-family: var(--num);
-    font-size: 11px;
+    font-size: var(--fs-table);
 }
 
 .fix-inspector__tags th {
     padding: 4px 2px 8px;
     text-align: left;
     font-family: var(--sans);
-    font-weight: 600;
-    font-size: 9px;
+    font-weight: var(--fw-label);
+    font-size: var(--fs-table-xs);
     letter-spacing: 0.1em;
     text-transform: uppercase;
-    color: #ffffff;
-    border-bottom: 1px solid #808080;
+    color: var(--label);
+    border-bottom: 1px solid var(--pop-edge);
 }
 
 .fix-inspector__tags td {
     padding: 6px 2px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.16);
-    color: #ffffff;
+    border-bottom: 1px solid var(--list-line);
+    color: var(--value);
 }
 
 .fix-inspector__verbatim-note,
 .fix-inspector__json-label {
     margin: 0;
     font-family: var(--sans);
-    font-size: 10px;
-    color: #ffffff;
+    font-size: var(--fs-table-sm);
+    color: var(--label);
 }
 
 /* silver standard popup button, beneath the content */
@@ -2493,13 +2378,13 @@ body {
     border: 1px solid var(--silver-edge);
     border-radius: 3px;
     background: linear-gradient(var(--silver-top), var(--silver-bot));
-    color: #000000;
+    color: var(--on-silver);
     font-family: var(--sans);
-    font-size: 10px;
-    font-weight: 700;
+    font-size: var(--fs-table-sm);
+    font-weight: var(--fw-action);
     letter-spacing: 0.05em;
     cursor: pointer;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), 0 2px 8px rgba(0, 0, 0, 0.5);
+    box-shadow: inset 0 1px 0 var(--glint-silver), 0 2px 8px var(--lift-shade);
 }
 
 .fix-inspector__copy:active {
@@ -2528,7 +2413,7 @@ body {
     padding: 0;
     height: 32px;
     background: var(--body);
-    border-bottom: 1px solid var(--hair);
+    border-bottom: 1px solid var(--line);
 }
 
 .nav__link {
@@ -2537,12 +2422,12 @@ body {
     height: 100%;
     padding: 0 16px;
     border: 0;
-    border-right: 1px solid var(--hair);
+    border-right: 1px solid var(--line);
     background: transparent;
-    color: var(--dim, #8f8f8f);
+    color: var(--dim);
     font-family: var(--sans);
-    font-size: 10px;
-    font-weight: 600;
+    font-size: var(--fs-label);
+    font-weight: var(--fw-label);
     letter-spacing: 0.11em;
     text-transform: uppercase;
     text-decoration: none;
@@ -2550,16 +2435,16 @@ body {
 }
 
 .nav__link:first-child {
-    border-left: 1px solid var(--hair);
+    border-left: 1px solid var(--line);
 }
 
 .nav__link:hover {
-    color: var(--text);
-    background: rgba(255, 255, 255, 0.03);
+    color: var(--text-chrome);
+    background: var(--hover-wash-faint);
 }
 
 .nav__link--active {
-    color: #ffffff;
+    color: var(--label);
     background: var(--head);
     box-shadow: inset 0 2px 0 var(--focus);
 }
@@ -2589,8 +2474,6 @@ body {
     flex-direction: column;
     min-width: 0;
     min-height: 0;
-    background: var(--surface);
-    border: 1px solid var(--line);
     border-radius: var(--radius);
     padding: 12px;
 }
@@ -2613,35 +2496,33 @@ body {
 /* ---- price chart page: session stats panel (TWS charcoal rework) ---------- */
 /* A self-contained charcoal card like the order-entry ticket and the trade tape
    (§5): a --head header band with the bright-white uppercase SESSION title over a
-   --body body, 1px --hair border, 4px radius. The four label/value rows sit in a
+   --body body, 1px --line border, 4px radius. The four label/value rows sit in a
    sunken --well block with the §4 inset shadow (depth, never a flat fill) and
-   --hair row hairlines (§9 family). Label left, value right on a shared baseline,
+   --line row hairlines (§9 family). Label left, value right on a shared baseline,
    the instrument detail-list reading. Values are mono tabular like every other
    number in the charcoal terminal (the slate sans redirect that used to catch
    .session-stats__value was removed, §3). Owning the card chrome lets the panel
-   look identical wherever it mounts (§8) and lets the region above drop to a shell.
-   --dim is not a global token, so the label grey is the literal #8f8f8f the header
-   charcoal rework uses. */
+   look identical wherever it mounts (§8) and lets the region above drop to a shell. */
 
 .session-stats {
     display: flex;
     flex-direction: column;
     background: var(--body);
-    border: 1px solid var(--hair);
+    border: 1px solid var(--line);
     border-radius: 4px;
     overflow: hidden;
-    color: #ffffff;
+    color: var(--label);
 }
 
 /* Header band: SESSION title, same metrics as the order-entry / tape panel titles. */
 .session-stats__head {
     padding: 8px 11px;
     background: var(--head);
-    border-bottom: 1px solid var(--hair);
-    color: #ffffff;
+    border-bottom: 1px solid var(--line);
+    color: var(--label);
     font-family: var(--sans);
-    font-size: 10px;
-    font-weight: 600;
+    font-size: var(--fs-label);
+    font-weight: var(--fw-label);
     letter-spacing: 0.14em;
     text-transform: uppercase;
 }
@@ -2651,7 +2532,7 @@ body {
     display: flex;
     flex-direction: column;
     background: var(--well);
-    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.55);
+    box-shadow: inset 0 1px 2px var(--sunk-shade);
 }
 
 .session-stats__row {
@@ -2660,7 +2541,7 @@ body {
     justify-content: space-between;
     gap: 8px;
     padding: 6px 11px;
-    border-top: 1px solid var(--hair);
+    border-top: 1px solid var(--line);
 }
 
 /* The first row meets the header band's hairline; a second rule there would
@@ -2671,11 +2552,11 @@ body {
 
 .session-stats__label {
     font-family: var(--sans);
-    font-size: 9px;
-    font-weight: 400;
+    font-size: var(--fs-table-xs);
+    font-weight: var(--fw-label-plain);
     letter-spacing: 0.09em;
     text-transform: uppercase;
-    color: #8f8f8f;
+    color: var(--dim);
 }
 
 .session-stats__value {
@@ -2685,9 +2566,9 @@ body {
     gap: 6px;
     font-family: var(--num);
     font-variant-numeric: tabular-nums;
-    font-size: 14px;
-    font-weight: 600;                 /* Plex Sans has no 500 (400, 600, 700 imported) */
-    color: #ffffff;
+    font-size: var(--fs-table-xl);
+    font-weight: var(--fw-data-key);                 /* Plex Sans has no 500 (400, 600, 700 imported) */
+    color: var(--value);
 }
 
 /* Last-trade size, nested inside the price value. The faint --num sub, mirroring
@@ -2695,9 +2576,9 @@ body {
 .session-stats__value-sub {
     font-family: var(--num);
     font-variant-numeric: tabular-nums;
-    font-size: 11px;
-    font-weight: 400;
-    color: #8f8f8f;
+    font-size: var(--fs-table);
+    font-weight: var(--fw-data);
+    color: var(--dim);
 }
 
 /* Chg from open: direction colour on the value only, the tape's tick colours (§2),
@@ -2715,10 +2596,8 @@ body {
    and no behavioural branch (P13 D3); compactness is expressed here instead.
 
    Scoping under .chart-page__region--panel gives every rule below specificity
-   0,2,0 or higher, so they beat both the base order-entry layer above and the
-   slate retheme layer at the foot of this file regardless of source order. That
-   matters most for the side buttons, which the retheme deliberately enlarged to
-   12px padding and 13px bold type for the roomier Trading panel.
+   0,2,0 or higher, so they beat the base order-entry layer above regardless of
+   source order.
 
    Why this is load-bearing rather than cosmetic: the chart's height is
    width-driven (.price-chart__svg is aspect-ratio 12/5) while the ticket's is
@@ -2761,8 +2640,7 @@ body {
 .price-chart__x-label {
     font-family: var(--num);
     font-variant-numeric: tabular-nums;
-    fill: var(--text-dim);
-    font-size: 10px;
+    font-size: var(--fs-chart);
 }
 
 /* ---- responsive ----------------------------------------------------------- */
@@ -2787,7 +2665,7 @@ body {
     .panel--tape .trade-tape__empty {
         flex: 1;
         background: var(--well);
-        box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.55);
+        box-shadow: inset 0 1px 2px var(--sunk-shade);
     }
     .chart-page {
         grid-template-columns: 1fr;
@@ -2801,40 +2679,22 @@ body {
     .fix-inspector__list {
         max-height: 180px;
         border-right: none;
-        border-bottom: 1px solid var(--line);
+        border-bottom: 1px solid var(--line-chrome);
     }
 }
 
 
 /* ==========================================================================
-   Slate retheme overrides (2026-09) — TradeStation / Freestoxx style
-   Additive layer for the chrome-level touches the token swap alone cannot
-   express: sans-serif numerics, bold filled BUY/SELL blocks, faint bid/ask
-   chip tints, the blue active-tab and hover accents, and cool-palette row
-   striping. Green/red side semantics are unchanged.
+   Late overrides. (The slate retheme layer that used to live here was retired
+   in P21-3; only these two rules remain.)
    ========================================================================== */
 
-/* The reference is sans-serif end to end. Redirect the numeric elements from
-   mono to sans while keeping tabular figures so columns still lock.
-   (.header__value was removed here in the header charcoal rework: the header strip
-   now reads in mono like order entry / blotter / book reader.) */
-.cancel-ticket__input,
+/* The blotter table's numbers in sans with tabular figures so columns lock. */
 .open-orders__table {
     font-family: var(--sans);
     font-variant-numeric: tabular-nums;
     font-feature-settings: "tnum" 1;
 }
-
-/* BUY / SELL block styling and the bid/ask reference cells now live in the
-   order-entry rework block above (pure-blue / pure-red fills with the glint, and
-   the sunken quote strip). The old slate-retheme side-btn and chip-tint rules were
-   removed so they no longer override that block. */
-
-/* (Nav active-tab styling now lives in the charcoal nav rework above.) */
-
-/* (Trade-tape controls are now the settings gear + popup, charcoal §11; the old
-   inline filter-button and precision rules, and the blue filter-active accent,
-   were removed with them.) */
 
 /* Trade-tape row hover for the live-grid feel: charcoal, sitting on the row so
    the Side-cell wash composites over it (blotter model). No blue highlight. */
@@ -2844,20 +2704,8 @@ body {
 
 
 /* ==========================================================================
-   Navbar: the Mosaic-style charcoal tab strip now lives in the base .nav block
-   above (reworked 2026-10). This former slate override has been removed so it no
-   longer re-skins the tabs back to the blue-grey look.
-   ========================================================================== */
-
-
-/* ==========================================================================
    P?-extras (2026-09): tape side colours, toolbar-on-nav band
    ========================================================================== */
-
-/* (Trade-tape aggressor Side colours now live in the charcoal tape block above,
-   copied from the open-orders Side cell: legible quote colour on a translucent
-   wash, BUY blue / SELL red per §2. The old legacy green/red colour-only rule was
-   removed so the wash enclosure stands.) */
 
 /* The FIX-inspector button sits in the navbar row, but the toolbar itself takes
    NO layout space: zero height, no negative margin, and the button lifted into
@@ -2998,7 +2846,7 @@ body {
     .trade-tape__empty {
         flex: 1;
         background: var(--well);
-        box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.55);
+        box-shadow: inset 0 1px 2px var(--sunk-shade);
     }
 }
 
@@ -3017,9 +2865,9 @@ body {
     flex-direction: column;
     /* Size and position are inline, from FloatingWindow (§14). */
     background: var(--body);
-    border: 1px solid #808080;
+    border: 1px solid var(--pop-edge);
     border-radius: 4px;
-    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.6);
+    box-shadow: 0 12px 40px var(--drop-shade);
     overflow: hidden;
 }
 
@@ -3034,7 +2882,7 @@ body {
     height: 24px;
     padding: 0 2px 0 10px;
     background: var(--head);
-    border-bottom: 1px solid #000000;
+    border-bottom: 1px solid var(--pop-divider);
     cursor: grab;
     touch-action: none;
     user-select: none;
@@ -3053,11 +2901,11 @@ body {
 }
 .depth-overlay__title {
     font-family: var(--sans);
-    font-size: 9px;
-    font-weight: 600;
+    font-size: var(--fs-label-xs);
+    font-weight: var(--fw-label);
     letter-spacing: 0.14em;
     text-transform: uppercase;
-    color: #ffffff;
+    color: var(--label);
 }
 
 /* Close: the §10 popup exit button exactly — header-colour fill so it blends, the
@@ -3071,7 +2919,7 @@ body {
     border-radius: 0;
     background: var(--pop-head);
     color: var(--exit-x);
-    font-size: 17px;
+    font-size: var(--fs-exit-window);
     line-height: 1;
     cursor: pointer;
     display: flex;
@@ -3079,7 +2927,7 @@ body {
     justify-content: center;
 }
 .depth-overlay__close:hover {
-    color: #d40000;
+    color: var(--exit-x-hover);
 }
 
 /* Body hosts the full chart on the sunken well; the chart fills the width and the
@@ -3090,15 +2938,15 @@ body {
     display: flex;
     padding: 10px;
     background: var(--well);
-    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.55);
+    box-shadow: inset 0 1px 3px var(--sunk-shade);
 }
 .depth-overlay__body--light {
-    background: #ffffff;
-    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.14);
+    background: var(--chart-bg-white);
+    box-shadow: inset 0 1px 3px var(--sunk-shade-light);
     --well: #ffffff;
-    --hair: #d4d4d4;
-    --text: #222222;
-    --text-dim: #555555;
+    --line: #d4d4d4;
+    --chart-text: #222222;
+    --chart-dim: #555555;
     --faint: #8a8a8a;
     --quote-bid: #1f6fe0;
     --quote-ask: #d8382c;
@@ -3209,8 +3057,7 @@ body {
 .open-orders__tif {
     text-align: left;
     font-family: var(--sans);
-    font-size: 11px;
-    color: var(--text-dim);
+    font-size: var(--fs-table);
 }
 
 
@@ -3230,8 +3077,7 @@ body {
 .open-orders__type {
     text-align: left;
     font-family: var(--sans);
-    font-size: 11px;
-    color: var(--text-dim);
+    font-size: var(--fs-table);
 }
 
 
@@ -3251,8 +3097,8 @@ body {
    dropdown caret, over a column-header row (--body) and a sunken, zebra-striped
    table body (--well) that fills the panel. Per-row Cancel is a raised charcoal
    control. The caret opens a white "Cancel by ID" menu; that opens the sharp-
-   edged popup (the global popup blueprint). This block sits after the base and
-   slate-retheme rules, so it re-skins the blotter without editing them.
+   edged popup (the global popup blueprint). This block sits after the base
+   rules, so it re-skins the blotter without editing them.
    See DESIGN_SYSTEM.md §9 (table panels) and §10 (popups).
    ========================================================================== */
 
@@ -3270,10 +3116,10 @@ body {
     flex-direction: column;
     min-height: 0;
     background: var(--body);
-    border: 1px solid var(--hair);
+    border: 1px solid var(--line);
     border-radius: 4px;
     overflow: hidden;
-    color: #ffffff;
+    color: var(--value);
 }
 
 /* Header band: the ORDERS title and the tiny dropdown caret. */
@@ -3283,17 +3129,9 @@ body {
     gap: 10px;
     padding: 6px 8px 6px 11px;
     background: var(--head);
-    border-bottom: 1px solid var(--hair);
+    border-bottom: 1px solid var(--line);
 }
 
-.open-orders__panel-title {
-    font-family: var(--sans);
-    font-size: 10px;
-    font-weight: 600;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-    color: #ffffff;
-}
 
 /* Tiny caret that blends into the header; only the glyph contrasts. */
 .open-orders__menu-wrap {
@@ -3307,7 +3145,7 @@ body {
     border: 1px solid var(--head);
     border-radius: 2px;
     background: var(--head);
-    color: var(--text);
+    color: var(--text-chrome);
     font-size: var(--caret-size);
     line-height: 1;
     cursor: pointer;
@@ -3345,7 +3183,7 @@ body {
     display: flex;
     flex-direction: column;
     background: var(--well);
-    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.55);
+    box-shadow: inset 0 1px 2px var(--sunk-shade);
 }
 
 /* The scroll body fills and scrolls past overflow. */
@@ -3374,7 +3212,7 @@ body {
     font-family: var(--num);
     font-variant-numeric: tabular-nums;
     font-feature-settings: "tnum" 1;
-    font-size: 11px;
+    font-size: var(--fs-table);
 }
 
 /* Column-header row sits on the panel-body colour; labels bold white. */
@@ -3386,13 +3224,13 @@ body {
     padding: 7px 12px;
     text-align: left;
     font-family: var(--sans);
-    font-size: 9px;
-    font-weight: 600;
+    font-size: var(--fs-table-xs);
+    font-weight: var(--fw-label);
     letter-spacing: 0.08em;
     text-transform: uppercase;
-    color: #ffffff;
+    color: var(--label);
     background: var(--body);
-    box-shadow: inset 0 -1px 0 var(--hair);
+    box-shadow: inset 0 -1px 0 var(--line);
 }
 .open-orders .open-orders__table th.open-orders__col-time,
 .open-orders .open-orders__table th.open-orders__col-price,
@@ -3425,12 +3263,12 @@ body {
 .open-orders .open-orders__tif,
 .open-orders .open-orders__status {
     font-family: var(--sans);
-    font-size: 11px;
-    color: #ffffff;
+    font-size: var(--fs-table);
+    color: var(--value);
 }
 .open-orders .open-orders__time {
-    color: #ffffff;
-    font-size: 11px;
+    color: var(--value);
+    font-size: var(--fs-table);
 }
 /* Shared Side cell (BUY / SELL), the one Side treatment for the blotter, its
    Executions view and the trade tape (DESIGN_SYSTEM.md §9, P21-1 D1): sans ~11px
@@ -3438,8 +3276,8 @@ body {
    zebra stripe and row hover show through the tinted cell. Colours are tokens only. */
 .term-side {
     font-family: var(--sans);
-    font-size: 11px;
-    font-weight: 400;
+    font-size: var(--fs-table);
+    font-weight: var(--fw-data);
     letter-spacing: 0.04em;
 }
 .term-side--buy {
@@ -3463,20 +3301,20 @@ body {
 /* Per-row Cancel: a small raised charcoal control. */
 .open-orders .open-orders__cancel {
     padding: 3px 13px;
-    border: 1px solid var(--hair-strong);
+    border: 1px solid var(--line-strong);
     border-radius: 3px;
     background: linear-gradient(var(--raise-top), var(--raise-bot));
-    color: var(--text);
+    color: var(--text-chrome);
     font-family: var(--sans);
-    font-size: 10px;
-    font-weight: 400;
+    font-size: var(--fs-table-sm);
+    font-weight: var(--fw-data);
     letter-spacing: 0.04em;
     cursor: pointer;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
+    box-shadow: inset 0 1px 0 var(--glint-faint);
 }
 .open-orders .open-orders__cancel:hover {
-    border-color: var(--hair-strong);
-    color: #ffffff;
+    border-color: var(--line-strong);
+    color: var(--label);
     filter: brightness(1.12);
 }
 .open-orders .open-orders__cancel:active {
@@ -3501,25 +3339,25 @@ body {
 .cxid-modal {
     width: min(360px, 100%);
     background: var(--pop-body);
-    border: 1px solid #808080;               /* light-grey outline (all popups) */
+    border: 1px solid var(--pop-edge);               /* light-grey outline (all popups) */
     border-radius: 0;
     overflow: hidden;
-    box-shadow: 0 14px 40px rgba(0, 0, 0, 0.6);
+    box-shadow: 0 14px 40px var(--drop-shade);
 }
 
 .cxid-head {
     position: relative;
     padding: 10px 40px 10px 14px;
     background: var(--pop-head);
-    border-bottom: 1px solid #000000;        /* thin black header/body divider (all popups) */
+    border-bottom: 1px solid var(--pop-divider);        /* thin black header/body divider (all popups) */
 }
 
 .cxid-title {
     font-family: var(--sans);
-    font-size: 13px;
-    font-weight: 400;
+    font-size: var(--fs-label-xl);
+    font-weight: var(--fw-label-plain);
     letter-spacing: 0.02em;
-    color: #ffffff;
+    color: var(--label);
 }
 
 /* Exit button blends into the header; only the big red × shows. */
@@ -3537,12 +3375,12 @@ body {
     border-radius: 0;
     background: var(--pop-head);
     color: var(--exit-x);
-    font-size: 26px;
+    font-size: var(--fs-exit-modal);
     line-height: 1;
     cursor: pointer;
 }
 .cxid-exit:hover {
-    background: #2a2a2a;
+    background: var(--exit-ground-hover);
 }
 
 .cxid-body {
@@ -3555,26 +3393,26 @@ body {
 
 .cxid-label {
     font-family: var(--sans);
-    font-size: 9px;
-    font-weight: 400;
+    font-size: var(--fs-label-xs);
+    font-weight: var(--fw-label-plain);
     letter-spacing: 0.08em;
     text-transform: uppercase;
-    color: #ffffff;
+    color: var(--label);
 }
 
 /* Universal field colour (the well), sunken. */
 .cxid-input {
     width: 100%;
     padding: 8px 10px;
-    border: 1px solid var(--hair);
+    border: 1px solid var(--line);
     border-radius: 0;
     background: var(--well);
-    color: #ffffff;
+    color: var(--value);
     font-family: var(--num);
     font-variant-numeric: tabular-nums;
-    font-size: 13px;
+    font-size: var(--fs-label-xl);
     letter-spacing: 0.04em;
-    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.55);
+    box-shadow: inset 0 1px 2px var(--sunk-shade);
 }
 .cxid-input::placeholder {
     color: var(--faint);
@@ -3582,16 +3420,16 @@ body {
 .cxid-input:focus-visible {
     outline: none;
     border-color: var(--focus);
-    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.55), 0 0 0 2px rgba(90, 166, 255, 0.35);
+    box-shadow: inset 0 1px 2px var(--sunk-shade), 0 0 0 2px var(--focus-field-glow);
 }
 
 .cxid-error {
     padding: 6px 9px;
     border: 1px solid var(--exit-x);
-    background: rgba(175, 0, 0, 0.14);
-    color: #ffffff;
+    background: var(--exit-x-wash);
+    color: var(--label);
     font-family: var(--sans);
-    font-size: 11px;
+    font-size: var(--fs-label-md);
 }
 
 .cxid-confirm-row {
@@ -3607,13 +3445,13 @@ body {
     border: 1px solid var(--silver-edge);
     border-radius: 3px;
     background: linear-gradient(var(--silver-top), var(--silver-bot));
-    color: #000000;
+    color: var(--on-silver);
     font-family: var(--sans);
-    font-size: 11px;
-    font-weight: 700;
+    font-size: var(--fs-label-md);
+    font-weight: var(--fw-action);
     letter-spacing: 0.02em;
     cursor: pointer;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), 0 2px 8px rgba(0, 0, 0, 0.5);
+    box-shadow: inset 0 1px 0 var(--glint-silver), 0 2px 8px var(--lift-shade);
     text-transform: uppercase;        /* §10: primary-action labels are uppercase */
 }
 .cxid-confirm:active {
@@ -3643,23 +3481,23 @@ body {
 .order-confirm__modal {
     width: min(380px, 100%);
     background: var(--pop-body);
-    border: 1px solid #808080;
+    border: 1px solid var(--pop-edge);
     border-radius: 0;
     overflow: hidden;
-    box-shadow: 0 14px 40px rgba(0, 0, 0, 0.6);
+    box-shadow: 0 14px 40px var(--drop-shade);
 }
 .order-confirm__head {
     position: relative;
     padding: 10px 40px 10px 14px;
     background: var(--pop-head);
-    border-bottom: 1px solid #000000;
+    border-bottom: 1px solid var(--pop-divider);
 }
 .order-confirm__title {
     font-family: var(--sans);
-    font-size: 13px;
-    font-weight: 400;
+    font-size: var(--fs-label-xl);
+    font-weight: var(--fw-label-plain);
     letter-spacing: 0.02em;
-    color: #ffffff;
+    color: var(--label);
 }
 .order-confirm__exit {
     position: absolute;
@@ -3675,11 +3513,11 @@ body {
     border-radius: 0;
     background: var(--pop-head);
     color: var(--exit-x);
-    font-size: 26px;
+    font-size: var(--fs-exit-modal);
     line-height: 1;
     cursor: pointer;
 }
-.order-confirm__exit:hover { background: #2a2a2a; }
+.order-confirm__exit:hover { background: var(--exit-ground-hover); }
 .order-confirm__body {
     display: flex;
     flex-direction: column;
@@ -3689,10 +3527,10 @@ body {
 }
 .order-confirm__headline {
     font-family: var(--sans);
-    font-size: 16px;
-    font-weight: 400;
+    font-size: var(--fs-label-2xl);
+    font-weight: var(--fw-label-plain);
     letter-spacing: 0.04em;
-    color: #ffffff;
+    color: var(--label);
 }
 .order-confirm__rows {
     display: flex;
@@ -3700,8 +3538,8 @@ body {
     gap: 6px;
     margin: 0;
     padding: 10px 0;
-    border-top: 1px solid rgba(0, 0, 0, 0.35);
-    border-bottom: 1px solid rgba(0, 0, 0, 0.35);
+    border-top: 1px solid var(--confirm-rule);
+    border-bottom: 1px solid var(--confirm-rule);
 }
 .order-confirm__row {
     display: flex;
@@ -3711,17 +3549,17 @@ body {
 }
 .order-confirm__row dt {
     font-family: var(--sans);
-    font-size: 9px;
-    font-weight: 400;
+    font-size: var(--fs-label-xs);
+    font-weight: var(--fw-label-plain);
     letter-spacing: 0.08em;
     text-transform: uppercase;
-    color: #ffffff;
+    color: var(--label);
 }
 .order-confirm__row dd {
     margin: 0;
     font-family: var(--sans);
-    font-size: 12px;
-    color: #ffffff;
+    font-size: var(--fs-label-lg);
+    color: var(--value);
 }
 .order-confirm__row dd.order-confirm__num {
     font-family: var(--num);
@@ -3737,13 +3575,13 @@ body {
 /* Secondary action: sharp raised charcoal (popups are sharp except the primary). */
 .order-confirm__cancel {
     padding: 5px 14px;
-    border: 1px solid var(--line-strong);
+    border: 1px solid var(--line-chrome-strong);
     border-radius: 0;
     background: linear-gradient(var(--raise-top), var(--raise-bot));
-    color: #ffffff;
+    color: var(--label);
     font-family: var(--sans);
-    font-size: 11px;
-    font-weight: 400;
+    font-size: var(--fs-label-md);
+    font-weight: var(--fw-label-plain);
     cursor: pointer;
 }
 .order-confirm__cancel:active { background: linear-gradient(var(--raise-bot), var(--raise-top)); }
@@ -3753,13 +3591,13 @@ body {
     border: 1px solid var(--silver-edge);
     border-radius: 3px;
     background: linear-gradient(var(--silver-top), var(--silver-bot));
-    color: #000000;
+    color: var(--on-silver);
     font-family: var(--sans);
-    font-size: 11px;
-    font-weight: 700;
+    font-size: var(--fs-label-md);
+    font-weight: var(--fw-action);
     letter-spacing: 0.02em;
     cursor: pointer;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), 0 2px 8px rgba(0, 0, 0, 0.5);
+    box-shadow: inset 0 1px 0 var(--glint-silver), 0 2px 8px var(--lift-shade);
     text-transform: uppercase;        /* §10: primary-action labels are uppercase */
 }
 .order-confirm__send:active { background: linear-gradient(var(--silver-bot), var(--silver-top)); }
@@ -3782,13 +3620,13 @@ body {
     border: 0;
     padding: 3px;
     cursor: pointer;
-    color: var(--text);
+    color: var(--text-chrome);
     display: inline-flex;
     align-items: center;
     line-height: 0;
     border-radius: 3px;
 }
-.term-gear:hover { color: #f0f0f0; }
+.term-gear:hover { color: var(--text-chrome-hover); }
 .term-gear svg { width: 14px; height: 14px; display: block; }
 
 /* 11.4 Settings popup — the §10 popup chrome (two-tone, light-grey outline,
@@ -3806,11 +3644,11 @@ body {
     z-index: 40;
     width: 230px;
     background: var(--pop-body);
-    border: 1px solid #808080;
+    border: 1px solid var(--pop-edge);
     border-radius: 0;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
-    color: #ffffff;
-    font-weight: 400;
+    box-shadow: 0 8px 24px var(--sunk-shade);
+    color: var(--label);
+    font-weight: var(--fw-label-plain);
 }
 .settings-pop__head {
     height: 26px;
@@ -3819,15 +3657,15 @@ body {
     justify-content: space-between;
     padding: 0 2px 0 10px;
     background: var(--pop-head);
-    border-bottom: 1px solid #000000;
+    border-bottom: 1px solid var(--pop-divider);
 }
 .settings-pop__title {
     font-family: var(--sans);
-    font-size: 11px;
-    font-weight: 400;
+    font-size: var(--fs-label-md);
+    font-weight: var(--fw-label-plain);
     letter-spacing: 0.08em;
     text-transform: uppercase;
-    color: #ffffff;
+    color: var(--label);
 }
 .settings-pop__x {
     appearance: none;
@@ -3838,13 +3676,13 @@ body {
     height: 24px;
     border-radius: 0;
     color: var(--exit-x);
-    font-size: 18px;
+    font-size: var(--fs-exit-pop);
     line-height: 1;
     display: flex;
     align-items: center;
     justify-content: center;
 }
-.settings-pop__x:hover { color: #d40000; }
+.settings-pop__x:hover { color: var(--exit-x-hover); }
 
 .settings-pop__body { padding: 8px; }
 
@@ -3857,17 +3695,17 @@ body {
     padding: 6px 8px;
     cursor: pointer;
     font-family: var(--sans);
-    font-size: 12px;
-    font-weight: 400;
-    color: #ffffff;
+    font-size: var(--fs-label-lg);
+    font-weight: var(--fw-label-plain);
+    color: var(--label);
     border: 1px solid transparent;
     background: transparent;
     text-align: left;
 }
-.settings-pop__cat:hover { background: rgba(255, 255, 255, 0.05); }
+.settings-pop__cat:hover { background: var(--hover-wash); }
 .settings-pop__caret {
-    color: var(--text);
-    font-size: 10px;
+    color: var(--text-chrome);
+    font-size: var(--fs-label);
     transition: transform 0.12s;
 }
 .settings-pop__cat[aria-expanded="true"] .settings-pop__caret { transform: rotate(90deg); }
@@ -3884,9 +3722,9 @@ body {
 }
 .settings-pop__name {
     font-family: var(--sans);
-    font-size: 11px;
-    font-weight: 400;
-    color: #ffffff;
+    font-size: var(--fs-label-md);
+    font-weight: var(--fw-label-plain);
+    color: var(--label);
 }
 
 /* 11.2 Radio set — single choice. Sunken-well dots, blue when selected. */
@@ -3901,8 +3739,8 @@ body {
     gap: 5px;
     font-family: var(--num);
     font-variant-numeric: tabular-nums;
-    font-size: 10px;
-    color: #ffffff;
+    font-size: var(--fs-label);
+    color: var(--label);
     cursor: pointer;
 }
 .settings-radio__opt input {
@@ -3911,10 +3749,10 @@ body {
     width: 11px;
     height: 11px;
     margin: 0;
-    border: 1px solid var(--hair-strong);
+    border: 1px solid var(--line-strong);
     border-radius: 50%;
     background: var(--well);
-    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.55);
+    box-shadow: inset 0 1px 2px var(--sunk-shade);
     cursor: pointer;
     display: grid;
     place-content: center;
@@ -3935,21 +3773,21 @@ body {
 .settings-toggle {
     display: inline-flex;
     background: var(--well);
-    border: 1px solid var(--hair);
+    border: 1px solid var(--line);
     border-radius: 3px;
     padding: 2px;
     gap: 2px;
-    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.55);
+    box-shadow: inset 0 1px 2px var(--sunk-shade);
 }
 .settings-toggle__opt {
     appearance: none;
     border: 1px solid transparent;
     background: transparent;
-    color: #8f8f8f;
+    color: var(--dim);
     font-family: var(--num);
     font-variant-numeric: tabular-nums;
-    font-size: 10px;
-    font-weight: 400;
+    font-size: var(--fs-label);
+    font-weight: var(--fw-label-plain);
     padding: 3px 9px;
     cursor: pointer;
     border-radius: 2px;
@@ -3957,9 +3795,9 @@ body {
 }
 .settings-toggle__opt[aria-pressed="true"] {
     background: linear-gradient(var(--raise-top), var(--raise-bot));
-    border: 1px solid var(--hair-strong);
-    color: #ffffff;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
+    border: 1px solid var(--line-strong);
+    color: var(--label);
+    box-shadow: inset 0 1px 0 var(--glint);
 }
 
 /* Footer: silver Done button (§10 primary action), bottom-right. */
@@ -3974,13 +3812,13 @@ body {
     background: linear-gradient(var(--silver-top), var(--silver-bot));
     border: 1px solid var(--silver-edge);
     border-radius: 3px;
-    color: #000000;
+    color: var(--on-silver);
     font-family: var(--sans);
-    font-weight: 700;
-    font-size: 10px;
+    font-weight: var(--fw-action);
+    font-size: var(--fs-label);
     letter-spacing: 0.06em;
     padding: 4px 14px;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), 0 2px 8px rgba(0, 0, 0, 0.5);
+    box-shadow: inset 0 1px 0 var(--glint-silver), 0 2px 8px var(--lift-shade);
     text-transform: uppercase;        /* §10: primary-action labels are uppercase */
 }
 .settings-pop__done:active { background: linear-gradient(var(--silver-bot), var(--silver-top)); }
@@ -3992,8 +3830,8 @@ body {
    over the plot body, so the chart-page region becomes a transparent shell around
    it (DESIGN_SYSTEM.md §5/§8). The band carries the title plus the §9 caret "view"
    menu and the §11 settings gear; the gear opens the §10/§11 popup, extended with
-   colour swatches. Sits after the base + slate-retheme rules so it re-skins the
-   chart without editing them. The side (Session) region is untouched.
+   colour swatches. Sits after the base rules so it re-skins the chart without
+   editing them. The side (Session) region is untouched.
    ========================================================================== */
 
 /* The chart region is now a transparent shell around the chart's own card; the
@@ -4014,7 +3852,7 @@ body {
     min-width: 0;
     min-height: 0;
     background: var(--body);
-    border: 1px solid var(--line);
+    border: 1px solid var(--line-chrome);
     border-radius: 4px;
     overflow: visible;
 }
@@ -4030,7 +3868,7 @@ body {
     min-height: 30px;
     padding: 0 8px;
     background: var(--head);
-    border-bottom: 1px solid #1d1d1d;
+    border-bottom: 1px solid var(--band-line);
     border-radius: 4px 4px 0 0;
 }
 .price-chart__title {
@@ -4039,11 +3877,11 @@ body {
     text-overflow: ellipsis;
     white-space: nowrap;
     font-family: var(--sans);
-    font-size: 10px;
-    font-weight: 600;
+    font-size: var(--fs-label);
+    font-weight: var(--fw-label);
     letter-spacing: 0.14em;
     text-transform: uppercase;
-    color: #ffffff;
+    color: var(--label);
 }
 .price-chart__controls {
     margin-left: auto;
@@ -4053,11 +3891,11 @@ body {
     gap: 6px;
     white-space: nowrap;
 }
-/* 1px --hair-strong divider between band control groups (Charts follow-up). */
+/* 1px --line-strong divider between band control groups (Charts follow-up). */
 .price-chart__divider {
     width: 1px;
     height: 16px;
-    background: var(--hair-strong);
+    background: var(--line-strong);
 }
 /* The gear's own margin-left:auto would split it from the caret; neutralise it so
    the caret sits immediately left of the gear, spaced by the flex gap. */
@@ -4072,14 +3910,14 @@ body {
     gap: 5px;
     height: 22px;
     padding: 0 8px;
-    border: 1px solid var(--hair-strong);
+    border: 1px solid var(--line-strong);
     border-radius: 3px;
     background: linear-gradient(var(--raise-top), var(--raise-bot));
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
-    color: #ffffff;
+    box-shadow: inset 0 1px 0 var(--glint);
+    color: var(--label);
     font-family: var(--sans);
-    font-size: 11px;
-    font-weight: 400;
+    font-size: var(--fs-label-md);
+    font-weight: var(--fw-label-plain);
     line-height: normal;
     white-space: nowrap;
     cursor: pointer;
@@ -4088,10 +3926,10 @@ body {
 .chart-btn:active,
 .chart-btn[aria-expanded="true"] {
     background: linear-gradient(var(--raise-bot), var(--raise-top));
-    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.6);
+    box-shadow: inset 0 1px 2px var(--press-shade-deep);
 }
 .chart-btn--icon { padding: 0 6px; }
-.chart-btn__caret { color: var(--text); margin-right: -2px; }
+.chart-btn__caret { color: var(--text-chrome); margin-right: -2px; }
 .chart-btn .chart-icon { display: block; flex-shrink: 0; }
 
 /* View: the white §11.5 list as a menu, portalled and placed under the button. */
@@ -4117,8 +3955,8 @@ body {
 .price-chart__tag {
     font-family: var(--num);
     font-variant-numeric: tabular-nums;
-    font-size: 11px;
-    font-weight: 600;
+    font-size: var(--fs-chart-md);
+    font-weight: var(--fw-data-key);
 }
 
 /* Settings popup, chart variant: a touch wider for the colour chips. */
@@ -4143,7 +3981,7 @@ body {
 }
 .settings-pop--view > .settings-pop__head,
 .settings-pop--view > .settings-pop__foot { flex: none; }
-.settings-pop--view > .settings-pop__foot { border-top: 1px solid #000000; }
+.settings-pop--view > .settings-pop__foot { border-top: 1px solid var(--pop-divider); }
 
 .settings-view__body {
     flex: 1;
@@ -4158,7 +3996,7 @@ body {
     overflow-y: auto;
     padding: 6px 0;
     background: var(--pop-head);
-    border-right: 1px solid #000000;
+    border-right: 1px solid var(--pop-divider);
 }
 .settings-view__node {
     appearance: none;
@@ -4168,19 +4006,19 @@ body {
     border: 0;
     border-left: 2px solid transparent;
     background: transparent;
-    color: var(--text);
+    color: var(--text-chrome);
     font-family: var(--sans);
-    font-size: 12px;
-    font-weight: 400;
+    font-size: var(--fs-label-lg);
+    font-weight: var(--fw-label-plain);
     text-align: left;
     cursor: pointer;
 }
-.settings-view__node--sub { padding-left: 22px; font-size: 11px; }
-.settings-view__node:hover { background: rgba(255, 255, 255, 0.05); color: #ffffff; }
-.settings-view__node--trail { color: #ffffff; }
+.settings-view__node--sub { padding-left: 22px; font-size: var(--fs-label-md); }
+.settings-view__node:hover { background: var(--hover-wash); color: var(--label); }
+.settings-view__node--trail { color: var(--label); }
 .settings-view__node--on {
-    color: #ffffff;
-    background: rgba(255, 255, 255, 0.08);
+    color: var(--label);
+    background: var(--select-wash);
     border-left-color: var(--quote-bid);
 }
 .settings-view__node--dim { opacity: 0.4; }
@@ -4199,22 +4037,22 @@ body {
     flex-wrap: wrap;
     min-height: 30px;
     padding: 0 12px;
-    border-bottom: 1px solid rgba(0, 0, 0, 0.45);
+    border-bottom: 1px solid var(--crumb-line);
 }
 .settings-view__crumb-item { display: inline-flex; align-items: center; }
-.settings-view__sep { margin: 0 6px; color: var(--dim, #8f8f8f); font-size: 11px; }
+.settings-view__sep { margin: 0 6px; color: var(--dim); font-size: var(--fs-label-md); }
 .settings-view__crumb {
     appearance: none;
     padding: 2px 0;
     border: 0;
     background: transparent;
-    color: var(--text);
+    color: var(--text-chrome);
     font-family: var(--sans);
-    font-size: 11px;
+    font-size: var(--fs-label-md);
     cursor: pointer;
 }
-.settings-view__crumb:hover { color: #ffffff; text-decoration: underline; }
-.settings-view__crumb--on { color: #ffffff; }
+.settings-view__crumb:hover { color: var(--label); text-decoration: underline; }
+.settings-view__crumb--on { color: var(--label); }
 .settings-view__content {
     flex: 1;
     min-height: 0;
@@ -4233,19 +4071,19 @@ body {
     min-height: 30px;
     padding: 0 6px;
     border: 0;
-    border-bottom: 1px solid rgba(0, 0, 0, 0.25);
+    border-bottom: 1px solid var(--entry-line);
     background: transparent;
-    color: #ffffff;
+    color: var(--label);
     font-family: var(--sans);
-    font-size: 12px;
+    font-size: var(--fs-label-lg);
     text-align: left;
     cursor: pointer;
 }
-.settings-view__entry:hover { background: rgba(255, 255, 255, 0.05); }
+.settings-view__entry:hover { background: var(--hover-wash); }
 .settings-view__entry--dim .settings-view__entry-name { opacity: 0.5; }
 .settings-view__entry-name { flex: 1; }
 .settings-view__entry-note { margin-left: 0; }
-.settings-view__entry-caret { color: var(--text); font-size: 10px; }
+.settings-view__entry-caret { color: var(--text-chrome); font-size: var(--fs-label); }
 
 /* The header is the drag handle (DESIGN_SYSTEM.md §10 settings view): the view moves
    by its header and stays inside the viewport. The × keeps its own cursor. */
@@ -4265,15 +4103,6 @@ body {
 .settings-view__layer > .color-pop { pointer-events: auto; }
 
 /* Display sub-labels (Candles, Line): dim small caps over their rows. */
-.settings-pop__sub {
-    padding: 8px 0 2px;
-    font-family: var(--sans);
-    font-size: 9px;
-    font-weight: 600;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: var(--dim, #8f8f8f);
-}
 
 /* Footer with a text action left of Done (Reset colors). */
 .settings-pop__foot--split {
@@ -4285,13 +4114,13 @@ body {
     padding: 0;
     border: 0;
     background: transparent;
-    color: var(--text);
+    color: var(--text-chrome);
     font-family: var(--sans);
-    font-size: 11px;
+    font-size: var(--fs-label-md);
     text-decoration: underline;
     cursor: pointer;
 }
-.settings-pop__textbtn:hover { color: #ffffff; }
+.settings-pop__textbtn:hover { color: var(--label); }
 
 /* Toggle labels that are words, not units, read in sans (§11.3: White / Black). */
 .settings-toggle__opt--sans { font-family: var(--sans); }
@@ -4309,22 +4138,22 @@ body {
     gap: 6px;
     height: 20px;
     padding: 0 5px 0 3px;
-    border: 1px solid var(--hair);
+    border: 1px solid var(--line);
     border-radius: 3px;
     background: var(--well);
-    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.55);
-    color: var(--text);
+    box-shadow: inset 0 1px 2px var(--sunk-shade);
+    color: var(--text-chrome);
     font-family: var(--num);
-    font-size: 10px;
+    font-size: var(--fs-label);
     cursor: pointer;
 }
 .color-chip__swatch {
     display: inline-block;
     width: 22px;
     height: 13px;
-    border: 1px solid rgba(255, 255, 255, 0.25);
+    border: 1px solid var(--swatch-edge);
 }
-.color-chip__caret { font-size: 9px; color: var(--dim, #8f8f8f); }
+.color-chip__caret { font-size: var(--fs-label-xs); color: var(--dim); }
 
 /* Palette popup: the §10 chrome, small. 42 swatches in six columns, Recent, Hex. */
 .color-pop {
@@ -4334,9 +4163,9 @@ body {
     z-index: 45;
     width: 186px;
     background: var(--pop-body);
-    border: 1px solid #808080;
-    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.6);
-    color: #ffffff;
+    border: 1px solid var(--pop-edge);
+    box-shadow: 0 10px 28px var(--drop-shade);
+    color: var(--label);
 }
 .color-pop__head { height: 24px; }
 .color-pop__grid {
@@ -4349,11 +4178,11 @@ body {
     width: 22px;
     height: 18px;
     padding: 0;
-    border: 1px solid rgba(0, 0, 0, 0.6);
+    border: 1px solid var(--swatch-edge-dark);
     border-radius: 2px;
     cursor: pointer;
 }
-.color-pop__sw--on { box-shadow: 0 0 0 1px #ffffff, 0 0 0 2px var(--quote-bid); }
+.color-pop__sw--on { box-shadow: 0 0 0 1px var(--select-ring), 0 0 0 2px var(--quote-bid); }
 .color-pop .color-pop__label {
     display: block;
     margin: 0;
@@ -4377,13 +4206,13 @@ body {
     height: 20px;
     box-sizing: border-box;
     padding: 0 6px;
-    border: 1px solid var(--hair);
+    border: 1px solid var(--line);
     border-radius: 0;
     background: var(--well);
-    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.55);
-    color: #ffffff;
+    box-shadow: inset 0 1px 2px var(--sunk-shade);
+    color: var(--value);
     font-family: var(--num);
-    font-size: 11px;
+    font-size: var(--fs-label-md);
     outline: none;
 }
 .color-pop__match {
@@ -4392,11 +4221,11 @@ body {
     width: calc(100% - 16px);
     margin: 8px 8px 0;
     padding: 3px 6px;
-    border: 1px solid var(--hair-strong);
+    border: 1px solid var(--line-strong);
     background: transparent;
-    color: #ffffff;
+    color: var(--label);
     font-family: var(--sans);
-    font-size: 11px;
+    font-size: var(--fs-label-md);
     text-align: left;
     cursor: pointer;
 }
@@ -4408,7 +4237,7 @@ body {
 .price-chart__readout {
     font-family: var(--num);
     font-variant-numeric: tabular-nums;
-    font-size: 10px;
+    font-size: var(--fs-chart);
 }
 
 /* ---- Candles, volume and VWAP (P17, DESIGN_SYSTEM.md §16) ----------------------
@@ -4458,8 +4287,8 @@ body {
 .price-chart__tagbg--up { fill: var(--candle-up); }
 .price-chart__tagbg--down { fill: var(--candle-down); }
 .price-chart__tagbg--vwap { fill: var(--vwap); }
-.price-chart__tag--vwap { fill: #0b0b0b; }
-.price-chart--white .price-chart__tag--vwap { fill: #ffffff; }
+.price-chart__tag--vwap { fill: var(--chart-tag-ink); }
+.price-chart--white .price-chart__tag--vwap { fill: var(--chart-tag-ink-light); }
 
 .price-chart__vwap {
     fill: none;
@@ -4481,15 +4310,15 @@ body {
     fill: var(--quote-ask);
 }
 .price-chart--black .price-chart__fill {
-    stroke: #000000;
+    stroke: var(--chart-bg-black);
 }
 .price-chart--white .price-chart__fill {
-    stroke: #ffffff;
+    stroke: var(--chart-bg-white);
 }
 .price-chart__fill-count {
     font-family: var(--num);
     font-variant-numeric: tabular-nums;
-    font-size: 9px;
+    font-size: var(--fs-chart-xs);
 }
 .price-chart__fill-count--buy {
     fill: var(--quote-bid);
@@ -4525,8 +4354,8 @@ body {
 .price-chart__order-text {
     font-family: var(--num);
     font-variant-numeric: tabular-nums;
-    font-size: 10px;
-    fill: #0b0b0b;
+    font-size: var(--fs-chart);
+    fill: var(--chart-tag-ink);
 }
 /* Bid/ask lines (P18 D7): step lines in the bid blue and ask red at 70% so they sit
    behind the price; an empty side breaks its line. */
@@ -4543,7 +4372,7 @@ body {
    fill is set inline from the resolved up or down colour), and the open-close outline. */
 .price-chart__fp-text {
     font-family: var(--num);
-    font-size: 9px;
+    font-size: var(--fs-chart-xs);
     font-variant-numeric: tabular-nums;
     pointer-events: none;
 }
@@ -4558,13 +4387,13 @@ body {
     padding: 0 2px;
     border: 0;
     background: transparent;
-    color: var(--text-dim);
-    font-size: 10px;
+    color: var(--dim-chrome);
+    font-size: var(--fs-label);
     line-height: 1;
     cursor: pointer;
 }
-.settings-pop__disc:hover { color: var(--text); }
-.settings-pop__name--param { padding-left: 14px; color: var(--text-dim); }
+.settings-pop__disc:hover { color: var(--text-chrome); }
+.settings-pop__name--param { padding-left: 14px; color: var(--dim-chrome); }
 .settings-pop__param .field-menu { width: 76px; }
 
 /* A radio option that does not apply (5s and 15s in footprint, P19-6). */
@@ -4602,30 +4431,30 @@ body {
 .modify-order__note {
     margin: 10px 0 0;
     max-width: 300px;
-    font-size: 11px;
-    color: #ffffff;
+    font-size: var(--fs-label-md);
+    color: var(--label);
 }
 .modify-order__note--warn {
-    color: var(--warn, #e0a13c);
+    color: var(--warn);
 }
 
 /* Date tile on the time axis (Charts follow-up): the §2 head tile, --head ground,
-   --hair-strong border, white sans. */
+   --line-strong border, white sans. */
 .price-chart__datebg {
     fill: var(--head);
-    stroke: var(--hair-strong);
+    stroke: var(--line-strong);
     stroke-width: 1;
     shape-rendering: crispEdges;
 }
 .price-chart__date {
-    fill: #ffffff;
+    fill: var(--chart-label);
     font-family: var(--sans);
-    font-size: 10.5px;
+    font-size: var(--fs-chart-date);
 }
 /* The volume pane's axis word. */
 .price-chart__vol-word {
     font-family: var(--sans);
-    font-size: 9px;
+    font-size: var(--fs-chart-xs);
 }
 
 /* Zoom and pan: a grab cursor over the plot, grabbing while dragging. Vertical
@@ -4648,8 +4477,8 @@ body {
 .settings-pop__note {
     margin-left: 6px;
     font-family: var(--sans);
-    font-size: 10px;
-    color: var(--dim, #8f8f8f);
+    font-size: var(--fs-label);
+    color: var(--dim);
 }
 .settings-pop__note--line {
     display: block;
@@ -4672,9 +4501,9 @@ body {
     display: flex;
     flex-direction: column;
     background: var(--body);
-    border: 1px solid #808080;
+    border: 1px solid var(--pop-edge);
     border-radius: 4px;
-    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.6);
+    box-shadow: 0 12px 40px var(--drop-shade);
     overflow: hidden;
 }
 /* The chart fills the window; the frame supplies the edge, so drop the card's. */
@@ -4707,14 +4536,14 @@ body {
     border-radius: 0;
     background: var(--pop-head);
     color: var(--exit-x);
-    font-size: 17px;
+    font-size: var(--fs-exit-window);
     line-height: 1;
     cursor: pointer;
     display: flex;
     align-items: center;
     justify-content: center;
 }
-.price-chart__close:hover { color: #d40000; }
+.price-chart__close:hover { color: var(--exit-x-hover); }
 
 /* ==========================================================================
    Order notifications (UI polish D4, DESIGN_SYSTEM.md §12)
@@ -4740,11 +4569,11 @@ body {
 .order-toast {
     pointer-events: auto;
     background: var(--pop-body);
-    border: 1px solid #808080;
+    border: 1px solid var(--pop-edge);
     border-radius: 0;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
-    color: #ffffff;
-    font-weight: 400;
+    box-shadow: 0 8px 24px var(--sunk-shade);
+    color: var(--label);
+    font-weight: var(--fw-label-plain);
 }
 .order-toast__head {
     display: flex;
@@ -4752,13 +4581,13 @@ body {
     justify-content: space-between;
     padding: 4px 4px 3px 9px;
     background: var(--pop-head);
-    border-bottom: 1px solid #000000;
+    border-bottom: 1px solid var(--pop-divider);
 }
 .order-toast__title {
     font-family: var(--sans);
-    font-size: 11px;
-    font-weight: 400;
-    color: #ffffff;
+    font-size: var(--fs-label-md);
+    font-weight: var(--fw-label-plain);
+    color: var(--label);
 }
 .order-toast__x {
     appearance: none;
@@ -4769,20 +4598,20 @@ body {
     border-radius: 0;
     background: var(--pop-head);
     color: var(--exit-x);
-    font-size: 16px;
+    font-size: var(--fs-exit-toast);
     line-height: 1;
     cursor: pointer;
 }
-.order-toast__x:hover { color: #d40000; }
+.order-toast__x:hover { color: var(--exit-x-hover); }
 .order-toast__body {
     padding: 7px 9px 8px;
     font-family: var(--sans);
-    font-size: 12px;
-    color: #ffffff;
+    font-size: var(--fs-label-lg);
+    color: var(--label);
 }
 .order-toast__side {
     font-family: var(--sans);
-    font-weight: 600;
+    font-weight: var(--fw-data-key);
 }
 .order-toast__side--buy { color: var(--quote-bid); }
 .order-toast__side--sell { color: var(--quote-ask); }
@@ -4829,7 +4658,7 @@ body {
 }
 .floating-window__grip path {
     fill: none;
-    stroke: var(--hair-strong);
+    stroke: var(--line-strong);
     stroke-width: 1.2;
     stroke-linecap: square;
 }
@@ -4847,7 +4676,7 @@ body {
    window keeps the white title. Nothing else in the chrome changes. */
 .floating-window--inactive .depth-overlay__title,
 .floating-window--inactive .price-chart__title {
-    color: var(--dim, #8f8f8f);
+    color: var(--dim);
 }
 
 /* Fit mode: the chart fills the window and lays out at its size (no fixed aspect). */
@@ -4889,8 +4718,8 @@ body {
 .open-orders .open-orders__owner {
     text-align: left;
     font-family: var(--sans);
-    font-size: 11px;
-    color: #ffffff;
+    font-size: var(--fs-table);
+    color: var(--value);
 }
 
 /* Blotter view switch (P18 D10): the §11.3 two-state toggle in the panel header band,
@@ -4902,7 +4731,7 @@ body {
 /* Compact in the band: the switch is no taller than the compact filters beside it. */
 .open-orders__tab {
     font-family: var(--sans);
-    font-size: 11px;
+    font-size: var(--fs-label-md);
     padding: 2px 9px;
 }
 
@@ -4921,8 +4750,8 @@ body {
     position: sticky;
     bottom: 0;
     background: var(--body);
-    border-top: 1px solid var(--line);
-    font-weight: 600;
+    border-top: 1px solid var(--line-chrome);
+    font-weight: var(--fw-data-key);
 }
 .exec-q__summary-dash {
     color: var(--dim);
@@ -4945,11 +4774,11 @@ body {
    markers' triangles. The other chart types are unchanged. */
 .price-chart__casing {
     fill: none;
-    stroke: rgba(0, 0, 0, 0.7);
+    stroke: var(--chart-casing);
     stroke-width: 3;
 }
 .price-chart--heatmap .price-chart__fill {
-    stroke: rgba(0, 0, 0, 0.7);
+    stroke: var(--chart-casing);
     stroke-width: 3;
     paint-order: stroke;
 }
@@ -4980,22 +4809,17 @@ body {
    (12px; a small panel may set 11px). Placed last so it wins over the panel rules,
    which keep only their layout (padding, floors, flex fill, the tape's sunken well).
    ========================================================================== */
-:root {
-    --empty-size: 12px;
-    /* SVG empties sit on the chart grounds; a white ground darkens the ink below. */
-    --empty-ink: var(--dim, #8f8f8f);
-}
 /* td.term-empty ties the table-cell rules (.open-orders__table td) and wins by
    source order, so an empty line inside a table reads the same as one outside. */
 .term-empty,
 td.term-empty {
     font-family: var(--sans);
-    font-weight: 400;
+    font-weight: var(--fw-label-plain);
     font-size: var(--empty-size);
     font-style: normal;
     letter-spacing: normal;
     text-transform: none;
-    color: var(--dim, #8f8f8f);
+    color: var(--dim);
     text-align: center;
     justify-content: center;
 }
@@ -5004,17 +4828,17 @@ td.term-empty {
    the viewBox is scaled) so the text renders at --empty-size CSS pixels. */
 .term-empty-svg {
     font-family: var(--sans);
-    font-weight: 400;
-    font-size: calc(var(--empty-size) / var(--svg-scale, 1));
+    font-weight: var(--fw-label-plain);
+    font-size: calc(var(--fs-chart-empty) / var(--svg-scale, 1));
     fill: var(--empty-ink);
 }
 /* --dim on white is about 3.3:1; #6b6b6b is about 5.3:1. Same per-ground scoping as
    the chart tokens. */
 .price-chart--white,
 .depth-overlay__body--light {
-    --empty-ink: #6b6b6b;
+    --empty-ink: var(--empty-ink-light);
 }
 /* The FIX inspector's message list is the one small panel. */
 .fix-inspector__list {
-    --empty-size: 11px;
+    --empty-size: var(--fs-table);
 }

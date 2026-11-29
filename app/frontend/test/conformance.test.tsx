@@ -117,10 +117,11 @@ describe("Book Reader (P21-2, §9, §4)", () => {
     it("draws Back to mid as a small §4 raised control on the tokens, and keeps the header sticky", () => {
         const btn = rule(".depth-ladder__to-mid");
         expect(btn).toContain("linear-gradient(var(--raise-top), var(--raise-bot))");
-        expect(btn).toContain("border: 1px solid var(--hair-strong)");
-        expect(btn).toContain("inset 0 1px 0 rgba(255, 255, 255, 0.35)");
+        // P21-3: the charcoal --line-strong edge, the §4 glint and the 10px small table size on tokens.
+        expect(btn).toContain("border: 1px solid var(--line-strong)");
+        expect(btn).toContain("inset 0 1px 0 var(--glint)");
         expect(btn).toContain("height: 18px");
-        expect(btn).toContain("font-size: 10px");
+        expect(btn).toContain("font-size: var(--fs-table-sm)");
         expect(btn).toContain("font-family: var(--sans)");
         expect(btn).toContain("position: absolute");
         expect(rule(".depth-ladder__to-mid--down")).toContain("bottom: 4px");

@@ -14,7 +14,11 @@
 export const VIEW_W = 720;
 export const VIEW_H = 320;
 
-/** Rendered size of the depth chart mid label in CSS pixels, in every view. */
+/**
+ * Rendered size of the depth chart mid label in CSS pixels, in every view. It is the Chart
+ * text area's --fs-chart-mid step (D12, P21-3); a conformance test keeps the two equal. The
+ * size stays here because the tag box around the label is sized from it.
+ */
 export const MID_LABEL_PX = 13;
 
 /**

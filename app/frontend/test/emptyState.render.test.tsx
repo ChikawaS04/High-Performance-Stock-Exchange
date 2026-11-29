@@ -65,9 +65,10 @@ describe("the shared empty-state class", () => {
     it("is Plex Sans 400 in --dim at --empty-size, centred, with no per-panel ink left", () => {
         const r = block(".term-empty, td.term-empty");
         expect(r).toContain("font-family: var(--sans)");
-        expect(r).toContain("font-weight: 400");
+        // P21-3: weight 400 and the --dim ink through their tokens.
+        expect(r).toContain("font-weight: var(--fw-label-plain)");
         expect(r).toContain("font-size: var(--empty-size)");
-        expect(r).toContain("color: var(--dim, #8f8f8f)");
+        expect(r).toContain("color: var(--dim)");
         expect(r).toContain("text-align: center");
         for (const sel of [".fix-inspector__empty", ".open-orders__filter-empty"]) {
             expect(block(sel)).not.toMatch(/color|font-size|font-family/);
@@ -105,8 +106,9 @@ describe("the SVG empty states on both grounds", () => {
 
         const svg = block(".term-empty-svg");
         expect(svg).toContain("fill: var(--empty-ink)");
-        expect(svg).toContain("font-size: calc(var(--empty-size) / var(--svg-scale, 1))");
-        expect(block(".price-chart--white,\n.depth-overlay__body--light")).toContain("--empty-ink: #6b6b6b");
+        // P21-3: the SVG empties take the Chart text area's empty-state size (12px by default).
+        expect(svg).toContain("font-size: calc(var(--fs-chart-empty) / var(--svg-scale, 1))");
+        expect(block(".price-chart--white,\n.depth-overlay__body--light")).toContain("--empty-ink: var(--empty-ink-light)");
     });
 
     it("the white-ground ink passes AA contrast on white, where --dim does not", () => {

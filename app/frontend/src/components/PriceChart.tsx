@@ -213,13 +213,14 @@ export function priceChartLayout(w: number, h: number): PriceChartLayout {
     };
 }
 
-const WARN = "#e0a13c"; // Alpaca market-open reference line
+const WARN = "var(--warn)"; // Alpaca market-open reference line (the --warn token, P21-3)
 
 /**
- * The chart's ground-aware ink. The chart offers a black and a white ground, so its
- * neutrals are chosen per ground here rather than read from the charcoal tokens
- * (there is no global --dim, §2). dim and text serve the crosshair, the readout and
- * grey wicks.
+ * The chart's ground-aware ink. The chart offers a black and a white ground (its own
+ * Background setting, not the terminal theme), so its neutrals are chosen per ground
+ * here rather than read from the charcoal tokens. dim and text serve the crosshair, the
+ * readout and grey wicks. inkOn() needs these as hex for its luminance test, so the
+ * table stays in TS on the token conformance allow-list (P21-3).
  */
 interface Ink {
     readonly bg: string;

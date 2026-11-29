@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { RULES } from "./cssRules";
 
 // P21-1 quick fixes, checked against the stylesheet itself (pure, no DOM):
 // D1 one shared Side class on tokens, and nothing else colouring a Side cell or a
@@ -9,56 +8,6 @@ import { resolve } from "node:path";
 // F19 the tape's column priority (jsdom cannot evaluate container queries, so the
 // container rules are checked as CSS).
 
-const CSS = readFileSync(resolve(__dirname, "../src/styles/terminal.css"), "utf-8").replace(/\/\*[\s\S]*?\*\//g, "");
-
-interface Rule {
-    readonly selectors: readonly string[];
-    readonly decls: ReadonlyMap<string, string>;
-    /** The enclosing at-rule preludes, outermost first ("@container tape (width < 422px)"). */
-    readonly at: readonly string[];
-}
-
-/** Every style rule, at-rule blocks (@media, @container) flattened into their rules. */
-function parseRules(css: string): readonly Rule[] {
-    const rules: Rule[] = [];
-    let i = 0;
-    const walk = (end: number, at: readonly string[]): void => {
-        while (i < end) {
-            const open = css.indexOf("{", i);
-            if (open === -1 || open >= end) {
-                i = end;
-                return;
-            }
-            const prelude = css.slice(i, open).trim();
-            // Find the matching close brace.
-            let depth = 1;
-            let j = open + 1;
-            while (j < css.length && depth > 0) {
-                if (css[j] === "{") depth++;
-                else if (css[j] === "}") depth--;
-                j++;
-            }
-            const close = j - 1;
-            if (prelude.startsWith("@")) {
-                i = open + 1;
-                walk(close, [...at, prelude.replace(/\s+/g, " ")]);
-                i = close + 1;
-                continue;
-            }
-            const decls = new Map<string, string>();
-            for (const part of css.slice(open + 1, close).split(";")) {
-                const c = part.indexOf(":");
-                if (c > 0) decls.set(part.slice(0, c).trim(), part.slice(c + 1).trim());
-            }
-            rules.push({ selectors: prelude.split(",").map((s) => s.trim().replace(/\s+/g, " ")), decls, at });
-            i = close + 1;
-        }
-    };
-    walk(css.length, []);
-    return rules;
-}
-
-const RULES = parseRules(CSS);
 const COLOUR_LITERAL = /#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i;
 
 /** The declarations of the one rule whose selector list is exactly `selector`. */
@@ -86,8 +35,9 @@ describe("D1: one shared Side class, on tokens", () => {
     it("the Side type is sans ~11px at normal weight, and no .term-side rule holds a colour literal", () => {
         const base = only(".term-side");
         expect(base.get("font-family")).toBe("var(--sans)");
-        expect(base.get("font-size")).toBe("11px");
-        expect(base.get("font-weight")).toBe("400");
+        // P21-3: 11px and 400 through the Tables and lists base and the data weight.
+        expect(base.get("font-size")).toBe("var(--fs-table)");
+        expect(base.get("font-weight")).toBe("var(--fw-data)");
         for (const { selector, decls } of rulesWhere((s) => s.includes(".term-side"))) {
             for (const [prop, value] of decls) {
                 expect(COLOUR_LITERAL.test(value), `${selector} { ${prop}: ${value} }`).toBe(false);
