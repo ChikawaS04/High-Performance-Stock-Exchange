@@ -5,20 +5,24 @@ import { resolve } from "node:path";
 // P21-1 quick fixes, checked against the stylesheet itself (pure, no DOM):
 // D1 one shared Side class on tokens, and nothing else colouring a Side cell or a
 // blotter data cell; F2 the Executions colours on tokens; D2 the header change on the
-// tick tokens and BID / ASK on the quote tokens; D3 the tape's flexible track on TIME.
+// tick tokens and BID / ASK on the quote tokens; D3 the tape's flexible track on TIME;
+// F19 the tape's column priority (jsdom cannot evaluate container queries, so the
+// container rules are checked as CSS).
 
 const CSS = readFileSync(resolve(__dirname, "../src/styles/terminal.css"), "utf-8").replace(/\/\*[\s\S]*?\*\//g, "");
 
 interface Rule {
     readonly selectors: readonly string[];
     readonly decls: ReadonlyMap<string, string>;
+    /** The enclosing at-rule preludes, outermost first ("@container tape (width < 414px)"). */
+    readonly at: readonly string[];
 }
 
-/** Every style rule, at-rule blocks (@media, @supports) flattened into their rules. */
+/** Every style rule, at-rule blocks (@media, @container) flattened into their rules. */
 function parseRules(css: string): readonly Rule[] {
     const rules: Rule[] = [];
     let i = 0;
-    const walk = (end: number): void => {
+    const walk = (end: number, at: readonly string[]): void => {
         while (i < end) {
             const open = css.indexOf("{", i);
             if (open === -1 || open >= end) {
@@ -37,7 +41,7 @@ function parseRules(css: string): readonly Rule[] {
             const close = j - 1;
             if (prelude.startsWith("@")) {
                 i = open + 1;
-                walk(close);
+                walk(close, [...at, prelude.replace(/\s+/g, " ")]);
                 i = close + 1;
                 continue;
             }
@@ -46,11 +50,11 @@ function parseRules(css: string): readonly Rule[] {
                 const c = part.indexOf(":");
                 if (c > 0) decls.set(part.slice(0, c).trim(), part.slice(c + 1).trim());
             }
-            rules.push({ selectors: prelude.split(",").map((s) => s.trim().replace(/\s+/g, " ")), decls });
+            rules.push({ selectors: prelude.split(",").map((s) => s.trim().replace(/\s+/g, " ")), decls, at });
             i = close + 1;
         }
     };
-    walk(css.length);
+    walk(css.length, []);
     return rules;
 }
 
@@ -146,12 +150,69 @@ describe("D2: header change and quote colours", () => {
 });
 
 describe("D3: the tape's free width sits on TIME", () => {
-    it("the column template has one flexible track, the first (TIME)", () => {
-        // Media-query rules for the tape body exist (max-height); every one that sets a
-        // template must set this one, so no breakpoint moves the gap back.
-        const templates = rulesWhere((s) => s === ".trade-tape__rows")
-            .map(({ decls }) => decls.get("grid-template-columns"))
-            .filter((t) => t !== undefined);
-        expect(templates).toEqual(["1fr auto auto auto auto auto"]);
+    it("every column template has one flexible track, the first (TIME)", () => {
+        // The base template has six columns; the F19 container steps drop one column each.
+        // Every template, at any width, keeps the single 1fr on TIME.
+        const templates = RULES.filter((r) => r.selectors.includes(".trade-tape__rows"))
+            .map((r) => r.decls.get("grid-template-columns"))
+            .filter((t): t is string => t !== undefined);
+        expect(templates).toEqual(["1fr auto auto auto auto auto", "1fr auto auto auto auto", "1fr auto auto auto"]);
+        for (const t of templates) {
+            expect(t.split(" ").filter((x) => x.endsWith("fr"))).toEqual(["1fr"]);
+            expect(t.startsWith("1fr ")).toBe(true);
+        }
+    });
+});
+
+describe("F19: the tape drops CHANGE $ then CHANGE % instead of clipping", () => {
+    /** `@container tape (width < Npx)` to N; anything else is not a tape step. */
+    const tapeStep = (at: readonly string[]): number | null => {
+        for (const a of at) {
+            const m = /^@container tape \(width < (\d+(?:\.\d+)?)px\)$/.exec(a);
+            if (m !== null) return Number(m[1]);
+        }
+        return null;
+    };
+    const HIDES = (d: ReadonlyMap<string, string>): boolean =>
+        d.get("display") === "none" || d.get("visibility") === "hidden" || d.get("width") === "0" || d.get("max-width") === "0";
+
+    it("the tape shell is an inline-size container named tape", () => {
+        const shell = RULES.filter((r) => r.at.length === 0 && r.selectors.includes(".panel--tape") && r.decls.has("container"));
+        expect(shell.map((r) => r.decls.get("container"))).toEqual(["tape / inline-size"]);
+    });
+
+    it("CHANGE $ hides first (the wider threshold), then CHANGE %, header label and cells together", () => {
+        const hidden = RULES.filter((r) => HIDES(r.decls) && r.selectors.some((s) => s.startsWith(".trade-tape__")));
+        const steps = hidden.map((r) => ({ at: tapeStep(r.at), selectors: [...r.selectors].sort() }));
+        expect(steps).toEqual([
+            { at: 414, selectors: [".trade-tape__change--dollar", ".trade-tape__head-chg--dollar"] },
+            { at: 352, selectors: [".trade-tape__change--pct", ".trade-tape__head-chg--pct"] },
+        ]);
+        expect(steps[0].at!).toBeGreaterThan(steps[1].at!);
+    });
+
+    it("each step's template drops exactly the columns it hides", () => {
+        const templateAt = (n: number): string | undefined =>
+            RULES.find((r) => tapeStep(r.at) === n && r.selectors.includes(".trade-tape__rows"))?.decls.get("grid-template-columns");
+        expect(templateAt(414)?.split(" ")).toHaveLength(5);
+        expect(templateAt(352)?.split(" ")).toHaveLength(4);
+    });
+
+    it("no rule at any width hides TIME, PRICE, SIZE or SIDE", () => {
+        const KEPT = /\.trade-tape__(time|head-time|price|head-price|qty|head-qty|side|head-side)(?![\w-])/;
+        const offenders = RULES.filter((r) => HIDES(r.decls) && r.selectors.some((s) => KEPT.test(s))).map((r) => r.selectors.join(", "));
+        expect(offenders).toEqual([]);
+    });
+
+    it("below the narrowest step only the outer gutters narrow, and never to zero", () => {
+        const narrow = RULES.filter((r) => tapeStep(r.at) === 283);
+        expect(narrow.map((r) => [...r.selectors].sort())).toEqual([
+            [".trade-tape__head-time", ".trade-tape__time"],
+            [".trade-tape__head-side", ".trade-tape__side"],
+        ]);
+        for (const r of narrow) {
+            expect([...r.decls.keys()].every((k) => k.startsWith("padding"))).toBe(true);
+            expect([...r.decls.values()].every((v) => !/^0(px)?$/.test(v))).toBe(true);
+        }
     });
 });

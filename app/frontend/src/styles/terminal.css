@@ -1428,6 +1428,57 @@ body {
     border: none;
 }
 
+/* Tape column priority (P21-1 follow-up, F19). The tape shell is the size container
+   (not the card: containment makes an element a stacking context, and the card would
+   then paint over the shell's inset :focus-within outline). Below the width at which
+   every column fits, the tape drops CHANGE $ first, then CHANGE %, header label and
+   cells together, so nothing clips. TIME, PRICE, SIZE and SIDE are never hidden.
+
+   Thresholds are shell widths from the measured max-content columns with prints, in
+   ms time units, for the widest values the bots print: TIME 99.33, CHANGE $ 61.88,
+   CHANGE % 76.80, PRICE 78.23 (a four-digit price with its arrow), SIZE 47.20 (four
+   digits), SIDE 47.59. The rows are 2px narrower than the shell (the card border).
+     - all six columns: 411.02 + 2 = 413.02, so CHANGE $ goes below 414px;
+     - without CHANGE $: 349.15 + 2 = 351.15, so CHANGE % goes below 352px;
+     - the four kept columns: 272.35 + 2 = 274.35 with a four-digit size and 282.15
+       with a five-digit one, more than the 272px shell at the 901px layout, so below
+       283px the outer gutters narrow (TIME 12/6 to 8/4, SIDE 10/12 to 8/8, 12px in
+       all), which leaves 260.15 + 2 = 262.15 for the five-digit case. */
+.panel--tape {
+    container: tape / inline-size;
+}
+@container tape (width < 414px) {
+    .trade-tape__rows {
+        /* time | change % | price | size | side */
+        grid-template-columns: 1fr auto auto auto auto;
+    }
+    .trade-tape__head-chg--dollar,
+    .trade-tape__change--dollar {
+        display: none;
+    }
+}
+@container tape (width < 352px) {
+    .trade-tape__rows {
+        /* time | price | size | side */
+        grid-template-columns: 1fr auto auto auto;
+    }
+    .trade-tape__head-chg--pct,
+    .trade-tape__change--pct {
+        display: none;
+    }
+}
+@container tape (width < 283px) {
+    .trade-tape__head-time,
+    .trade-tape__time {
+        padding-left: 8px;
+        padding-right: 4px;
+    }
+    .trade-tape__head-side,
+    .trade-tape__side {
+        padding: 0 8px;
+    }
+}
+
 /* ---- order entry (TWS charcoal rework) ------------------------------------
    The ticket is a self-contained card: a dark-grey header band over a near-black
    charcoal body (the two-tone TWS panel). Sunken wells for the price / qty /

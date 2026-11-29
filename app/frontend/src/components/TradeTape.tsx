@@ -298,8 +298,8 @@ export function TradeTape({ tape }: TradeTapeProps) {
             <div className="trade-tape__rows term-scroll">
                 <div className="trade-tape__head" aria-hidden="true">
                     <span className="trade-tape__head-time">Time</span>
-                    <span className="trade-tape__head-chg">Change $</span>
-                    <span className="trade-tape__head-chg">Change %</span>
+                    <span className="trade-tape__head-chg trade-tape__head-chg--dollar">Change $</span>
+                    <span className="trade-tape__head-chg trade-tape__head-chg--pct">Change %</span>
                     <span className="trade-tape__head-price">Price</span>
                     <span className="trade-tape__head-qty">Size</span>
                     <span className="trade-tape__head-side" title="Aggressor side, shown for your own trades only">
@@ -330,7 +330,7 @@ export function TradeTape({ tape }: TradeTapeProps) {
                   {formatClockNanos(entry.timestamp, precision)}
                 </span>
                                 <span
-                                    className={`trade-tape__change trade-tape__change--${dir}`}
+                                    className={`trade-tape__change trade-tape__change--dollar trade-tape__change--${dir}`}
                                     data-testid="tape-change-dollar"
                                 >
                   {changes[i].dollar}
