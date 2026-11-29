@@ -24,9 +24,9 @@ import type { SettingDef } from "../src/settings/registry";
 const KEYS = Object.values(SETTING_KEYS);
 
 describe("the registry holds every persisted key exactly once", () => {
-    it("has 29 entries, one per SETTING_KEYS member, and no other key", () => {
-        expect(KEYS).toHaveLength(29);
-        expect(SETTINGS).toHaveLength(29);
+    it("has 30 entries, one per SETTING_KEYS member, and no other key", () => {
+        expect(KEYS).toHaveLength(30);
+        expect(SETTINGS).toHaveLength(30);
         for (const k of KEYS) expect(SETTINGS.filter((d) => d.key === k)).toHaveLength(1);
         for (const d of SETTINGS) expect(KEYS).toContain(d.key);
     });
@@ -65,8 +65,15 @@ describe("defaults and values", () => {
         expect(settingDef("tapeLevels").default).toBe("all");
         expect(settingDef("tapeTimeUnits").default).toBe("ms");
         expect(settingDef("blotterTab").default).toBe("orders");
-        expect(settingDef("depthChartBackground").default).toBe("dark");
-        expect(settingDef("priceChartBackground").default).toBe("black");
+        // P21-5: the chart backgrounds default to Match theme; the stored values stay valid.
+        expect(settingDef("depthChartBackground").default).toBe("theme");
+        expect(settingDef("priceChartBackground").default).toBe("theme");
+        for (const v of ["theme", "dark", "light"]) expect(settingDef("depthChartBackground").validate(v)).toBe(true);
+        for (const v of ["theme", "black", "white"]) expect(settingDef("priceChartBackground").validate(v)).toBe(true);
+        expect(settingDef("priceChartBackground").validate("dark")).toBe(false);
+        expect(settingDef("depthChartBackground").validate("black")).toBe(false);
+        expect(settingDef("appearanceTheme").default).toBe("charbon");
+        expect(settingDef("appearanceTheme").key).toBe("hpse.v1.appearance.theme");
         expect(settingDef("priceChartGradient").default).toBe(true);
         expect(settingDef("priceWindowGeometry").default).toBeNull();
         expect(settingDef("depthWindowGeometry").default).toBeNull();
@@ -93,10 +100,10 @@ describe("internal and rowless entries", () => {
         }
     });
 
-    it("rowless entries never render a row; 24 entries do", () => {
+    it("rowless entries never render a row; 25 entries do", () => {
         const all = FOLDERS.flatMap((f) => rowsIn(f.path));
         expect(all.some(isRowless)).toBe(false);
-        expect(all).toHaveLength(24);
+        expect(all).toHaveLength(25);
     });
 
     it("only recent colours and the two window geometries reset with their own folder alone", () => {
@@ -130,12 +137,14 @@ describe("folders", () => {
         }
     });
 
-    it("the main tree hides folders with no rows: Appearance (until P21-5) and the Book Reader", () => {
+    it("the main tree hides folders with no rows: Fonts and Colours (until P21-6) and the Book Reader", () => {
         const shown = flatten(mainTree()).map((x) => x.folder.path);
-        expect(shown).not.toContain("appearance");
-        expect(shown).not.toContain("appearance/theme");
+        expect(shown).not.toContain("appearance/fonts");
+        expect(shown).not.toContain("appearance/colours");
         expect(shown).not.toContain("trading/bookReader");
         expect(shown).toEqual([
+            "appearance",
+            "appearance/theme",
             "trading",
             "trading/header",
             "trading/blotter",
@@ -161,6 +170,7 @@ describe("folders", () => {
 
     it("rows per folder", () => {
         const count = (p: string): number => rowsIn(p).length;
+        expect(count("appearance/theme")).toBe(1);
         expect(count("trading/header")).toBe(1);
         expect(count("trading/blotter")).toBe(3);
         expect(count("trading/tape")).toBe(2);

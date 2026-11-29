@@ -92,7 +92,7 @@ describe("persisted panel settings survive a page switch (D10)", () => {
         render(ui());
         fireEvent.click(screen.getByTestId("pc-settings-gear"));
         openFolder("display/chart");
-        expect(screen.getByTestId("pc-bg-white").getAttribute("aria-pressed")).toBe("true");
+        expect((screen.getByTestId("pc-bg-white") as HTMLInputElement).checked).toBe(true);
         openFolder("display/line");
         fireEvent.click(screen.getByTestId("pc-line-chip"));
         expect(screen.getByTestId("pc-line-#3b93ff").getAttribute("aria-checked")).toBe("true");

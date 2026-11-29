@@ -11,8 +11,8 @@ import { MID_LABEL_PX } from "../src/depthChartLayout";
 // only in :root and the named per-ground token scopes. Font sizes form five D12 areas, each
 // derived from one base. TS keeps literals only on the named allow-list below.
 
-/** Rules that may define colour literals: :root and the per-ground token scopes. */
-const TOKEN_SCOPES = new Set([":root", ".depth-overlay__body--light", ".price-chart--white"]);
+/** Rules that may define colour literals: :root, the two theme blocks (P21-5) and the per-ground token scopes. */
+const TOKEN_SCOPES = new Set([":root", '[data-theme="charbon"]', '[data-theme="classic-white"]', ".depth-overlay__body--light", ".price-chart--white"]);
 
 /** CSS named colours worth catching (transparent and currentColor are keywords, allowed). */
 const NAMED = /(?<![-\w])(white|black|red|green|blue|gray|grey|silver|yellow|orange|purple|navy|maroon|teal|olive|lime|aqua|fuchsia|pink|brown|gold|cyan|magenta)(?![-\w])/i;
@@ -20,7 +20,8 @@ const COLOUR = /#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i;
 
 const isTokenScope = (r: Rule): boolean => r.at.length === 0 && r.selectors.every((s) => TOKEN_SCOPES.has(s));
 const root: ReadonlyMap<string, string> = new Map(
-    RULES.filter((r) => r.at.length === 0 && r.selectors.length === 1 && r.selectors[0] === ":root").flatMap((r) => [...r.decls]),
+    // The Charbon colour block (":root, [data-theme=charbon]") and the theme-independent :root block.
+    RULES.filter((r) => r.at.length === 0 && r.selectors.includes(":root")).flatMap((r) => [...r.decls]),
 );
 
 /** Resolve var() chains against :root and one scope (no fallbacks exist to follow). */
@@ -128,6 +129,8 @@ describe("retired names (P21-3)", () => {
         "--bg", "--surface", "--surface-2", "--text-dim", "--text-faint", "--bid", "--bid-bar", "--ask", "--ask-bar",
         "--bid-tint", "--ask-tint", "--accent", "--nav-active-bg", "--action-blue", "--chrome-h", "--hair", "--hair-strong",
         "--row-line",
+        // Folded into the charcoal roles in P21-5; --text-chrome-hover became --text-hover.
+        "--text-chrome", "--text-chrome-hover", "--dim-chrome", "--line-chrome", "--line-chrome-strong",
     ];
     const SRC = resolve(__dirname, "../src");
     const files = (dir: string): string[] =>

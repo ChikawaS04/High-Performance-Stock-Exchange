@@ -44,11 +44,15 @@ export const BLOTTER_TAB_OPTIONS: readonly { readonly value: BlotterTab; readonl
     { value: "executions", label: "Executions" },
 ];
 
-/** Depth chart window background (its own vocabulary, P21-0 F11). */
-export type DepthChartBg = "dark" | "light";
-export const DEFAULT_DEPTH_BG: DepthChartBg = "dark";
-export const isDepthChartBg = oneOf<DepthChartBg>(["dark", "light"]);
+/**
+ * Depth chart window background (its own vocabulary, P21-0 F11), plus Match theme
+ * (P21-5, D11), the default: no stored key reads as "theme".
+ */
+export type DepthChartBg = "theme" | "dark" | "light";
+export const DEFAULT_DEPTH_BG: DepthChartBg = "theme";
+export const isDepthChartBg = oneOf<DepthChartBg>(["theme", "dark", "light"]);
 export const DEPTH_BG_OPTIONS: readonly { readonly value: DepthChartBg; readonly label: string }[] = [
+    { value: "theme", label: "Match theme" },
     { value: "dark", label: "Black" },
     { value: "light", label: "White" },
 ];

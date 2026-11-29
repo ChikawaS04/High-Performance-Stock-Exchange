@@ -158,6 +158,7 @@ import type { BubbleMark } from "../heatmap/overlay";
 import { useHeatmapSettings } from "../heatmap/heatmapSettings";
 import { recordPaint } from "../heatmap/perfStats";
 import { lockSelection } from "../selectionLock";
+import { THEME_ATTR, islandFor, useTheme } from "../settings/theme";
 
 /** The nominal drawing size, used until the plot is measured. */
 const NOMINAL_W = 720;
@@ -406,6 +407,10 @@ export function PriceChart({
     // The heatmap (P20-5) always draws on black (P20-0 F6), whatever the Background setting.
     const heatMode = chartType === "heatmap";
     const bg = heatMode ? "black" : colors.bg;
+    // A black plot under Classic White is a Charbon island: its markers, lines and text
+    // take the Charbon colours on black (P21-5). The band stays in the theme.
+    const [theme] = useTheme();
+    const plotTheme = { [THEME_ATTR]: islandFor(bg === "black", theme) };
     const heatSettings = useHeatmapSettings();
     const depthVersion = useSyncExternalStore(depth.subscribe, depth.getVersion);
 
@@ -1127,7 +1132,7 @@ export function PriceChart({
         return (
             <div className={rootClass} style={rootStyle as CSSProperties} data-menu-boundary="">
                 {band}
-                <div className="price-chart__plot" ref={setPlotEl}>
+                <div className="price-chart__plot" ref={setPlotEl} {...plotTheme}>
                     <svg
                         className="price-chart__svg"
                         viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
@@ -1356,7 +1361,7 @@ export function PriceChart({
     return (
         <div className={rootClass} style={rootStyle as CSSProperties} data-menu-boundary="">
             {band}
-            <div className="price-chart__plot" ref={setPlotEl}>
+            <div className="price-chart__plot" ref={setPlotEl} {...plotTheme}>
                 {heat !== null ? (
                     <HeatmapLayer
                         ring={heat.ring}

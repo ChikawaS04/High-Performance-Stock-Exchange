@@ -23,8 +23,12 @@ import { useMemo } from "react";
 import { SETTING_KEYS, isBoolean, oneOf } from "./settings/persist";
 import type { Validator } from "./settings/persist";
 import { usePersistentSetting } from "./settings/usePersistentSetting";
+import { resolveChartBg, useTheme } from "./settings/theme";
+import type { ChartBgSetting } from "./settings/theme";
 
+/** The ground a chart draws on. The stored setting adds Match theme (ChartBgSetting, P21-5). */
 export type ChartBg = "black" | "white";
+export type { ChartBgSetting } from "./settings/theme";
 /** "line" matches the price line; any other value is a #rrggbb fill. */
 export type FillChoice = "line" | string;
 /** "default" is the ground's direction colour; any other value is a #rrggbb pick. */
@@ -42,7 +46,8 @@ export const PALETTE: readonly string[] = [
 ];
 export const PALETTE_COLUMNS = 6;
 
-export const DEFAULT_BG: ChartBg = "black";
+/** No stored key means "never chosen": Match theme (P21-5, D11). */
+export const DEFAULT_BG: ChartBgSetting = "theme";
 export const DEFAULT_LINE_COLOR = "#ffb01f";
 export const DEFAULT_FILL: FillChoice = "line";
 export const DEFAULT_CANDLE: CandleColor = "default";
@@ -66,7 +71,7 @@ export function parseHexInput(text: string): string | null {
     return HEX.test(t) ? t : null;
 }
 
-export const isChartBg: Validator<ChartBg> = oneOf<ChartBg>(["black", "white"]);
+export const isChartBg: Validator<ChartBgSetting> = oneOf<ChartBgSetting>(["theme", "black", "white"]);
 export const isFillChoice: Validator<FillChoice> = (v: unknown): v is FillChoice => v === "line" || isHexColor(v);
 export const isCandleColor: Validator<CandleColor> = (v: unknown): v is CandleColor =>
     v === "default" || isHexColor(v);
@@ -118,8 +123,11 @@ export function inkOn(hex: string): string {
 export type ColorSetting = "up" | "down" | "line" | "fill";
 
 export interface ChartColors {
+    /** The ground drawn on: the stored Background resolved against the theme. */
     readonly bg: ChartBg;
-    readonly setBg: (next: ChartBg) => void;
+    /** The stored Background (Match theme, Black or White). */
+    readonly bgSetting: ChartBgSetting;
+    readonly setBg: (next: ChartBgSetting) => void;
     readonly lineColor: string;
     readonly gradientOn: boolean;
     readonly setGradientOn: (next: boolean) => void;
@@ -137,7 +145,9 @@ export interface ChartColors {
 
 /** Every display setting of the price chart, persisted and shared by both surfaces. */
 export function useChartColors(): ChartColors {
-    const [bg, setBg] = usePersistentSetting<ChartBg>(SETTING_KEYS.priceChartBackground, DEFAULT_BG, isChartBg);
+    const [bgSetting, setBg] = usePersistentSetting<ChartBgSetting>(SETTING_KEYS.priceChartBackground, DEFAULT_BG, isChartBg);
+    const [theme] = useTheme();
+    const bg = resolveChartBg(bgSetting, theme);
     const [lineColor, setLineColor] = usePersistentSetting<string>(
         SETTING_KEYS.priceChartLineColor,
         DEFAULT_LINE_COLOR,
@@ -186,6 +196,7 @@ export function useChartColors(): ChartColors {
 
     return {
         bg,
+        bgSetting,
         setBg,
         lineColor,
         gradientOn,

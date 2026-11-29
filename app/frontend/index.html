@@ -6,6 +6,14 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
     <title>directROUTE</title>
+    <script>
+        // P21-5: the stored theme on <html> before anything paints (main.tsx applies it again).
+        (function () {
+            var t = "charbon";
+            try { var v = JSON.parse(localStorage.getItem("hpse.v1.appearance.theme")); if (v === "classic-white") t = v; } catch (e) {}
+            document.documentElement.setAttribute("data-theme", t);
+        })();
+    </script>
 </head>
 <body>
 <div id="root"></div>

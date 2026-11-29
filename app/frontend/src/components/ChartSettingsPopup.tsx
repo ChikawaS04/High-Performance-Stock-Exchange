@@ -32,7 +32,7 @@ import { useMemo, useState } from "react";
 import { hasFootprint } from "../bars";
 import type { BarSizeId } from "../bars";
 import { effectiveCandleColors } from "../chartColors";
-import type { ChartColors, ColorSetting } from "../chartColors";
+import type { ChartBgSetting, ChartColors, ColorSetting } from "../chartColors";
 import { chartTypesFor } from "../chartSettings";
 import type { ChartSurface, ChartType } from "../chartSettings";
 import { INDICATORS } from "../indicators/registry";
@@ -107,7 +107,7 @@ export function ChartSettingsPopup({
     const off = (id: SettingId): boolean => !isAvailable(settingDef(id), { surface, chartType });
     const prefix = surface === "page" ? "priceChart" : "priceWindow";
 
-    const { bg, setBg, lineColor, gradientOn, setGradientOn, fill, wicks, setWicks, recent, pick } = colors;
+    const { bg, bgSetting, setBg, lineColor, gradientOn, setGradientOn, fill, wicks, setWicks, recent, pick } = colors;
     const footprint = chartType === "footprint";
     const heatmapMode = chartType === "heatmap";
     const lineOff = off("priceChartLineColor");
@@ -133,7 +133,7 @@ export function ChartSettingsPopup({
     const bgOff = off("priceChartBackground");
     const chartRows = (
         <>
-            <ToggleRow
+            <RadioRow<ChartBgSetting>
                 rowTestId="pc-bg-row"
                 label="Background"
                 note={
@@ -145,11 +145,13 @@ export function ChartSettingsPopup({
                 }
                 ariaLabel="Chart background"
                 disabled={bgOff}
+                name={`pc-bg-${surface}`}
                 options={[
+                    { value: "theme", label: "Match theme", testId: "pc-bg-theme" },
                     { value: "black", label: "Black", testId: "pc-bg-black" },
                     { value: "white", label: "White", testId: "pc-bg-white" },
                 ]}
-                value={bg}
+                value={bgSetting}
                 onChange={setBg}
             />
 

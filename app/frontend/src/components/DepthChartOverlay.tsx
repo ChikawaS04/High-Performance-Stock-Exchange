@@ -16,11 +16,12 @@
  *
  * Settings gear (THIS window only, not the inline panel): the standard §11.1 gear
  * opens the standard §11.4 settings popup with a Display category holding a
- * Background two-state toggle (§11.3). "White" flips the chart canvas to a light
- * theme by re-scoping the chart's colour tokens on the body (see terminal.css
- * .depth-overlay__body--light); the chart's own text/line/axis colours follow,
- * since DepthCurve draws everything through those tokens. The window chrome (frame,
- * header, gear, close) stays charcoal regardless — only the chart canvas flips.
+ * Background radio set (§11.2): Match theme (the default, P21-5), Black or White.
+ * "White" flips the chart canvas to a light ground by re-scoping the chart's colour
+ * tokens on the body (see terminal.css .depth-overlay__body--light); "Black" under
+ * Classic White makes the body a Charbon island. The chart's own text/line/axis
+ * colours follow, since DepthCurve draws everything through those tokens. The window
+ * chrome (frame, header, gear, close) follows the theme; only the chart canvas flips.
  *
  * Presentational: it forwards book + onPriceSelect straight to DepthCurve, so a
  * click on a level in the big chart populates the ticket exactly as the inline one
@@ -33,7 +34,9 @@ import { useEffect, useState } from "react";
 import { DepthCurve } from "./DepthCurve";
 import { FloatingWindow } from "./FloatingWindow";
 import { SETTING_KEYS } from "../settings/persist";
-import { DEFAULT_DEPTH_BG, isDepthChartBg } from "../settings/panelSettings";
+import { DEFAULT_DEPTH_BG, DEPTH_BG_OPTIONS, isDepthChartBg } from "../settings/panelSettings";
+import { THEME_ATTR, islandFor, resolveDepthBg, useTheme } from "../settings/theme";
+import { RadioRow } from "./settingsRows";
 import type { DepthChartBg } from "../settings/panelSettings";
 import { usePersistentSetting } from "../settings/usePersistentSetting";
 import type { BookState } from "../state/reducer";
@@ -72,6 +75,11 @@ export function DepthChartOverlay({
     const [displayOpen, setDisplayOpen] = useState(true);
     // The chart background persists across page switches and restarts (UI polish D10).
     const [bg, setBg] = usePersistentSetting<ChartBg>(SETTING_KEYS.depthChartBackground, DEFAULT_DEPTH_BG, isChartBg);
+    // Match theme resolves to the existing grounds; a dark ground under Classic White is a
+    // Charbon island, so it keeps the Charbon well and inks (P21-5).
+    const [theme] = useTheme();
+    const ground = resolveDepthBg(bg, theme);
+    const bodyTheme = { [THEME_ATTR]: islandFor(ground === "dark", theme) };
 
     // Escape closes, matching the FIX inspector.
     useEffect(() => {
@@ -180,33 +188,16 @@ export function DepthChartOverlay({
                                         className="settings-pop__panel"
                                         id="depth-overlay-settings-display"
                                     >
-                                        <div className="settings-pop__row">
-                                            <span className="settings-pop__name">Background</span>
-                                            <span
-                                                className="settings-toggle"
-                                                role="group"
-                                                aria-label="Chart background"
-                                            >
-                                                <button
-                                                    type="button"
-                                                    className="settings-toggle__opt"
-                                                    aria-pressed={bg === "dark"}
-                                                    onClick={() => setBg("dark")}
-                                                    data-testid="depth-overlay-bg-dark"
-                                                >
-                                                    Black
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    className="settings-toggle__opt"
-                                                    aria-pressed={bg === "light"}
-                                                    onClick={() => setBg("light")}
-                                                    data-testid="depth-overlay-bg-light"
-                                                >
-                                                    White
-                                                </button>
-                                            </span>
-                                        </div>
+                                        <RadioRow<ChartBg>
+                                            rowTestId="depth-overlay-bg-row"
+                                            label="Background"
+                                            ariaLabel="Chart background"
+                                            disabled={false}
+                                            name="depth-overlay-bg"
+                                            options={DEPTH_BG_OPTIONS.map((o) => ({ ...o, testId: `depth-overlay-bg-${o.value}` }))}
+                                            value={bg}
+                                            onChange={setBg}
+                                        />
                                     </div>
                                 )}
                             </div>
@@ -227,7 +218,8 @@ export function DepthChartOverlay({
             </div>
 
             <div
-                className={`depth-overlay__body${bg === "light" ? " depth-overlay__body--light" : ""}`}
+                className={`depth-overlay__body${ground === "light" ? " depth-overlay__body--light" : ""}`}
+                {...bodyTheme}
             >
                 <DepthCurve
                     book={book}

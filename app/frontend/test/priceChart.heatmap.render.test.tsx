@@ -161,6 +161,14 @@ describe("heatmap chart type (P20-5)", () => {
         expect(document.querySelector(".price-chart--white")).toBeNull();
     });
 
+    it("keeps its black ground under Classic White, as a Charbon island (P21-5)", () => {
+        setPage("heatmap");
+        localStorage.setItem(SETTING_KEYS.appearanceTheme, JSON.stringify("classic-white"));
+        chart(session());
+        expect(document.querySelector(".price-chart--heatmap.price-chart--black")).not.toBeNull();
+        expect(document.querySelector(".price-chart__plot")?.getAttribute("data-theme")).toBe("charbon");
+    });
+
     it("shows a quiet frame before any depth", () => {
         setPage("heatmap");
         chart(session(), { depth: new DepthRecorder() });

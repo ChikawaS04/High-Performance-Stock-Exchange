@@ -26,6 +26,8 @@ export function settingKey(panel: string, setting: string): string {
 
 /** Every persisted setting, in one place (the DESIGN_SYSTEM.md §13 inventory). */
 export const SETTING_KEYS = {
+    // The terminal theme (P21-5, D11), read before the first render (settings/theme.ts).
+    appearanceTheme: settingKey("appearance", "theme"),
     headerLabelMode: settingKey("header", "labelMode"),
     tapeLevels: settingKey("tape", "levels"),
     tapeTimeUnits: settingKey("tape", "timeUnits"),

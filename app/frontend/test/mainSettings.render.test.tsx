@@ -79,16 +79,17 @@ describe("the footer entry (F6)", () => {
 });
 
 describe("folders and breadcrumbs", () => {
-    it("opens at the root listing Trading, Charts and Windows; Appearance and the Book Reader are hidden", () => {
+    it("opens at the root listing Appearance, Trading, Charts and Windows; Fonts, Colours and the Book Reader are hidden", () => {
         renderApp();
         openMain();
         expect(shown()).toBe("");
         expect(crumbText()).toBe("Settings");
         const entries = Array.from(screen.getByTestId("sv-settings-content").querySelectorAll(".settings-view__entry-name")).map((e) => e.textContent);
-        expect(entries).toEqual(["Trading", "Charts", "Windows"]);
-        expect(screen.queryByTestId("sv-folder-appearance")).toBeNull();
+        expect(entries).toEqual(["Appearance", "Trading", "Charts", "Windows"]);
+        expect(screen.getByTestId("sv-folder-appearance-theme")).not.toBeNull();
+        expect(screen.queryByTestId("sv-folder-appearance-fonts")).toBeNull();
+        expect(screen.queryByTestId("sv-folder-appearance-colours")).toBeNull();
         expect(screen.queryByTestId("sv-folder-trading-bookReader")).toBeNull();
-        expect(screen.getByTestId("sv-settings-tree").textContent).not.toContain("Appearance");
     });
 
     it("entries and crumbs navigate, and the last folder is remembered for the session", () => {
@@ -196,14 +197,14 @@ describe("live in step with the panels", () => {
         fireEvent.click(screen.getByTestId("sv-priceChartChartType-line"));
         fireEvent.click(screen.getByTestId("sv-settings-done"));
         fireEvent.click(screen.getByTestId("pc-settings-gear"));
-        expect(pressed("pc-bg-white")).toBe("true");
+        expect(checked("pc-bg-white")).toBe(true);
         expect(checked("pc-type-line")).toBe(true);
         // And the reverse: the chart view's change shows when the main view opens.
         fireEvent.click(screen.getByTestId("pc-bg-black"));
         fireEvent.click(screen.getByTestId("pc-settings-done"));
         openMain();
         folder("charts/display/chart");
-        expect(pressed("sv-priceChartBackground-black")).toBe("true");
+        expect(checked("sv-priceChartBackground-black")).toBe(true);
     });
 
     it("a blotter filter set in the main view drives the blotter's own picker", () => {

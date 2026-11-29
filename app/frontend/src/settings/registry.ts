@@ -83,6 +83,7 @@ import {
     isTapeTimeUnits,
 } from "./panelSettings";
 import { SETTING_KEYS, isBoolean } from "./persist";
+import { DEFAULT_THEME, THEME_OPTIONS, isTheme } from "./theme";
 import type { Validator } from "./persist";
 
 export type SettingId = keyof typeof SETTING_KEYS;
@@ -156,7 +157,7 @@ const ON_OFF: readonly SettingOption[] = [
 
 /** The folders of the main Settings view, in tree order (parents before children). */
 export const FOLDERS: readonly { readonly path: string; readonly label: string }[] = [
-    // Appearance gets its rows in P21-5 (Theme) and P21-6 (Fonts, Colours); hidden until then.
+    // Appearance: Theme since P21-5; Fonts and Colours get their rows in P21-6 (hidden until then).
     { path: "appearance", label: "Appearance" },
     { path: "appearance/theme", label: "Theme" },
     { path: "appearance/fonts", label: "Fonts" },
@@ -241,6 +242,14 @@ function surfaceDefs(surface: ChartSurface, prefix: "priceChart" | "priceWindow"
 /** Every persisted setting, in tree order. */
 export const SETTINGS: readonly SettingDef[] = [
     def({
+        id: "appearanceTheme",
+        label: "Theme",
+        folder: "appearance/theme",
+        control: { kind: "toggle", options: THEME_OPTIONS },
+        default: DEFAULT_THEME,
+        validate: isTheme,
+    }),
+    def({
         id: "headerLabelMode",
         label: "Header labels",
         folder: "trading/header",
@@ -293,8 +302,9 @@ export const SETTINGS: readonly SettingDef[] = [
         label: "Background",
         folder: "charts/display/chart",
         control: {
-            kind: "toggle",
+            kind: "radio",
             options: [
+                { value: "theme", label: "Match theme" },
                 { value: "black", label: "Black" },
                 { value: "white", label: "White" },
             ],
@@ -397,7 +407,7 @@ export const SETTINGS: readonly SettingDef[] = [
         id: "depthChartBackground",
         label: "Background",
         folder: "charts/depth",
-        control: { kind: "toggle", options: DEPTH_BG_OPTIONS },
+        control: { kind: "radio", options: DEPTH_BG_OPTIONS },
         default: DEFAULT_DEPTH_BG,
         validate: isDepthChartBg,
     }),
@@ -465,7 +475,7 @@ export const MAIN_ROOT_LABEL = "Settings";
 
 /**
  * The main Settings view's tree: FOLDERS nested by path, with every folder that has no
- * rows and no visible subfolder left out (Appearance until P21-5, the Book Reader).
+ * rows and no visible subfolder left out (Fonts and Colours until P21-6, the Book Reader).
  * Nothing is dim in the main view.
  */
 export function mainTree(): ViewFolder {

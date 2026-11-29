@@ -15,8 +15,8 @@ afterEach(() => localStorage.clear());
 const ids = (path: string): SettingId[] => resetScope(path).map((d) => d.id);
 
 describe("resetScope", () => {
-    it("the root resets all 29", () => {
-        expect(resetScope("")).toHaveLength(29);
+    it("the root resets all 30", () => {
+        expect(resetScope("")).toHaveLength(30);
         expect(new Set(ids(""))).toEqual(new Set(SETTINGS.map((d) => d.id)));
     });
 
@@ -65,9 +65,13 @@ describe("resetScope", () => {
         expect(ids("")).toContain("depthWindowGeometry");
     });
 
-    it("an empty folder (Appearance until P21-5) resets nothing", () => {
-        expect(ids("appearance")).toEqual([]);
+    it("an empty folder (Fonts and Colours until P21-6) resets nothing; Appearance resets the theme", () => {
+        expect(ids("appearance/fonts")).toEqual([]);
+        expect(ids("appearance/colours")).toEqual([]);
         expect(ids("trading/bookReader")).toEqual([]);
+        expect(ids("appearance")).toEqual(["appearanceTheme"]);
+        expect(ids("appearance/theme")).toEqual(["appearanceTheme"]);
+        expect(ids("")).toContain("appearanceTheme");
     });
 });
 
@@ -78,9 +82,9 @@ describe("resetSettings removes exactly its scope's keys", () => {
         localStorage.setItem("someone-else", "keep too");
     };
 
-    it("a root reset removes the 29 registry keys and no other entry", () => {
+    it("a root reset removes the 30 registry keys and no other entry", () => {
         seedAll();
-        expect(localStorage.length).toBe(31);
+        expect(localStorage.length).toBe(32);
         resetSettings(resetScope(""));
         for (const k of Object.values(SETTING_KEYS)) expect(localStorage.getItem(k), k).toBeNull();
         expect(localStorage.length).toBe(2);
@@ -96,7 +100,7 @@ describe("resetSettings removes exactly its scope's keys", () => {
         for (const k of [SETTING_KEYS.headerLabelMode, SETTING_KEYS.blotterTab, SETTING_KEYS.blotterStatusFilter, SETTING_KEYS.blotterOwnerFilter]) {
             expect(localStorage.getItem(k), k).not.toBeNull();
         }
-        expect(localStorage.length).toBe(31 - 2);
+        expect(localStorage.length).toBe(32 - 2);
     });
 });
 
