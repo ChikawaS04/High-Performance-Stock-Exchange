@@ -205,11 +205,18 @@ body {
    further down first set by repeating these selectors; its no-gutter rule stays
    down there, after the regions' own rules.
    Users: the Book Reader's one scroll, the trade tape rows, the FIX inspector's
-   list and detail, and the blotter and executions bodies (.open-orders__scroll). */
+   list and detail, and the blotter and executions bodies (.open-orders__scroll).
 
-.term-scroll {
-    scrollbar-width: thin;
-    scrollbar-color: var(--scroll-thumb) var(--scroll-track);
+   P21-3a: Chromium 121+ ignores every ::-webkit-scrollbar rule once scrollbar-width or
+   scrollbar-color is set on the element, which brought back the OS arrow buttons. The
+   standard properties are therefore given only to browsers without the webkit
+   pseudo-elements (Firefox); Chromium and Safari draw the webkit bar below. */
+
+@supports not selector(::-webkit-scrollbar) {
+    .term-scroll {
+        scrollbar-width: thin;
+        scrollbar-color: var(--scroll-thumb) var(--scroll-track);
+    }
 }
 .term-scroll::-webkit-scrollbar {
     width: 8px;
@@ -1475,17 +1482,20 @@ body {
    Thresholds are shell widths from the measured max-content columns with prints, in
    ms time units, for the widest values the bots print: TIME 99.33, CHANGE $ 61.88,
    CHANGE % 76.80, PRICE 78.23 (a four-digit price with its arrow), SIZE 47.20 (four
-   digits), SIDE 47.59. The rows are 2px narrower than the shell (the card border).
-     - all six columns: 411.02 + 2 = 413.02, so CHANGE $ goes below 414px;
-     - without CHANGE $: 349.15 + 2 = 351.15, so CHANGE % goes below 352px;
-     - the four kept columns: 272.35 + 2 = 274.35 with a four-digit size and 282.15
+   digits), SIDE 47.59. The rows are 10px narrower than the shell: the 2px card border
+   and the 8px themed scrollbar, which the full tape always shows (P21-3a remeasure: the
+   first thresholds were measured with the bar hidden).
+     - all six columns: 411.02 + 10 = 421.02, so CHANGE $ goes below 422px;
+     - without CHANGE $: 349.15 + 10 = 359.15, so CHANGE % goes below 360px;
+     - the four kept columns: 272.35 + 10 = 282.35 with a four-digit size and 290.15
        with a five-digit one, more than the 272px shell at the 901px layout, so below
-       283px the outer gutters narrow (TIME 12/6 to 8/4, SIDE 10/12 to 8/8, 12px in
-       all), which leaves 260.15 + 2 = 262.15 for the five-digit case. */
+       291px the outer gutters narrow (TIME 12/6 to 8/4, SIDE 10/12 to 8/8, 12px in
+       all). A five-digit size still overhangs by about 6px at the 901px layout
+       (measured live in P21-3a; 8px with the old native bar). */
 .panel--tape {
     container: tape / inline-size;
 }
-@container tape (width < 414px) {
+@container tape (width < 422px) {
     .trade-tape__rows {
         /* time | change % | price | size | side */
         grid-template-columns: 1fr auto auto auto auto;
@@ -1495,7 +1505,7 @@ body {
         display: none;
     }
 }
-@container tape (width < 352px) {
+@container tape (width < 360px) {
     .trade-tape__rows {
         /* time | price | size | side */
         grid-template-columns: 1fr auto auto auto;
@@ -1505,7 +1515,7 @@ body {
         display: none;
     }
 }
-@container tape (width < 283px) {
+@container tape (width < 291px) {
     .trade-tape__head-time,
     .trade-tape__time {
         padding-left: 8px;
@@ -3117,9 +3127,13 @@ body {
    themed scroll regions carry the same values on .term-scroll (top of file).
    ========================================================================== */
 
-* {
-    scrollbar-width: thin;
-    scrollbar-color: var(--scroll-thumb) transparent;
+/* Standard properties for Firefox only: in Chromium they would switch off the webkit
+   rules below and bring back the arrow buttons (P21-3a, see .term-scroll above). */
+@supports not selector(::-webkit-scrollbar) {
+    * {
+        scrollbar-width: thin;
+        scrollbar-color: var(--scroll-thumb) transparent;
+    }
 }
 
 *::-webkit-scrollbar {

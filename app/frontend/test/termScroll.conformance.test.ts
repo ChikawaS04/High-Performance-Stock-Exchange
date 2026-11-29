@@ -86,6 +86,38 @@ describe(".term-scroll conformance (P8-3 shared scrollbar)", () => {
         }
     });
 
+    // P21-3a: Chromium 121+ ignores ::-webkit-scrollbar once scrollbar-width or
+    // scrollbar-color is set, so the standard properties are gated to browsers without the
+    // webkit pseudo-elements (Firefox) and the arrow buttons stay hidden in Chromium.
+    it("gives the standard scrollbar properties only to browsers without ::-webkit-scrollbar", () => {
+        const GATE = "@supports not selector(::-webkit-scrollbar)";
+        // Strip every gated block; nothing outside one may set a visible standard scrollbar.
+        let outside = CSS;
+        let gated = "";
+        for (let at = outside.indexOf(GATE); at !== -1; at = outside.indexOf(GATE)) {
+            const open = outside.indexOf("{", at);
+            let depth = 1;
+            let j = open + 1;
+            while (depth > 0) {
+                if (outside[j] === "{") depth++;
+                else if (outside[j] === "}") depth--;
+                j++;
+            }
+            gated += outside.slice(open + 1, j - 1);
+            outside = outside.slice(0, at) + outside.slice(j);
+        }
+        expect(outside).not.toMatch(/scrollbar-color\s*:/);
+        // Only the deliberately hidden lists set scrollbar-width outside the gate, and only to none.
+        for (const m of outside.matchAll(/scrollbar-width\s*:\s*([a-z]+)/g)) expect(m[1]).toBe("none");
+        expect(gated).toMatch(/\.term-scroll\s*\{[^}]*scrollbar-width:\s*thin/);
+        expect(gated).toMatch(/\*\s*\{[^}]*scrollbar-width:\s*thin/);
+    });
+
+    it("hides the webkit arrow buttons on .term-scroll and site-wide", () => {
+        expect(CSS).toMatch(/\.term-scroll::-webkit-scrollbar-button\s*\{\s*display:\s*none;\s*\}/);
+        expect(CSS).toMatch(/\*::-webkit-scrollbar-button\s*\{\s*display:\s*none;\s*\}/);
+    });
+
     it("finds no other component using a scroll region class without term-scroll", () => {
         for (const [file, src] of sources) {
             for (const c of classNames(src)) {

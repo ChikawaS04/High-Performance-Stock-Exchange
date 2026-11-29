@@ -14,7 +14,7 @@ const CSS = readFileSync(resolve(__dirname, "../src/styles/terminal.css"), "utf-
 interface Rule {
     readonly selectors: readonly string[];
     readonly decls: ReadonlyMap<string, string>;
-    /** The enclosing at-rule preludes, outermost first ("@container tape (width < 414px)"). */
+    /** The enclosing at-rule preludes, outermost first ("@container tape (width < 422px)"). */
     readonly at: readonly string[];
 }
 
@@ -185,8 +185,8 @@ describe("F19: the tape drops CHANGE $ then CHANGE % instead of clipping", () =>
         const hidden = RULES.filter((r) => HIDES(r.decls) && r.selectors.some((s) => s.startsWith(".trade-tape__")));
         const steps = hidden.map((r) => ({ at: tapeStep(r.at), selectors: [...r.selectors].sort() }));
         expect(steps).toEqual([
-            { at: 414, selectors: [".trade-tape__change--dollar", ".trade-tape__head-chg--dollar"] },
-            { at: 352, selectors: [".trade-tape__change--pct", ".trade-tape__head-chg--pct"] },
+            { at: 422, selectors: [".trade-tape__change--dollar", ".trade-tape__head-chg--dollar"] },
+            { at: 360, selectors: [".trade-tape__change--pct", ".trade-tape__head-chg--pct"] },
         ]);
         expect(steps[0].at!).toBeGreaterThan(steps[1].at!);
     });
@@ -194,8 +194,8 @@ describe("F19: the tape drops CHANGE $ then CHANGE % instead of clipping", () =>
     it("each step's template drops exactly the columns it hides", () => {
         const templateAt = (n: number): string | undefined =>
             RULES.find((r) => tapeStep(r.at) === n && r.selectors.includes(".trade-tape__rows"))?.decls.get("grid-template-columns");
-        expect(templateAt(414)?.split(" ")).toHaveLength(5);
-        expect(templateAt(352)?.split(" ")).toHaveLength(4);
+        expect(templateAt(422)?.split(" ")).toHaveLength(5);
+        expect(templateAt(360)?.split(" ")).toHaveLength(4);
     });
 
     it("no rule at any width hides TIME, PRICE, SIZE or SIDE", () => {
@@ -205,7 +205,7 @@ describe("F19: the tape drops CHANGE $ then CHANGE % instead of clipping", () =>
     });
 
     it("below the narrowest step only the outer gutters narrow, and never to zero", () => {
-        const narrow = RULES.filter((r) => tapeStep(r.at) === 283);
+        const narrow = RULES.filter((r) => tapeStep(r.at) === 291);
         expect(narrow.map((r) => [...r.selectors].sort())).toEqual([
             [".trade-tape__head-time", ".trade-tape__time"],
             [".trade-tape__head-side", ".trade-tape__side"],
