@@ -106,7 +106,8 @@ export function DepthChartOverlay({
                 <button
                     type="button"
                     className="term-gear"
-                    aria-label="Chart settings"
+                    aria-label="Panel settings"
+                    title="Panel settings"
                     aria-haspopup="dialog"
                     aria-expanded={settingsOpen}
                     data-testid="depth-overlay-gear"
@@ -140,11 +141,11 @@ export function DepthChartOverlay({
                         <div
                             className="settings-pop"
                             role="dialog"
-                            aria-label="Chart settings"
+                            aria-label="Panel settings"
                             data-testid="depth-overlay-settings"
                         >
                             <div className="settings-pop__head">
-                                <span className="settings-pop__title">Settings</span>
+                                <span className="settings-pop__title">Panel settings</span>
                                 <button
                                     type="button"
                                     className="settings-pop__x"

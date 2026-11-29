@@ -242,7 +242,8 @@ export function ChartBand({
                     ref={gearRef}
                     type="button"
                     className="term-gear"
-                    aria-label="Chart settings"
+                    aria-label="Panel settings"
+                    title="Panel settings"
                     aria-haspopup="dialog"
                     aria-expanded={open === "settings"}
                     data-testid="pc-settings-gear"

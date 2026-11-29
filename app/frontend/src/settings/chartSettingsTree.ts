@@ -3,7 +3,7 @@
  * React. The popup renders it as a tree on the left and the selected folder's rows
  * (or, for a parent, its subfolders as entries) on the right, under breadcrumbs.
  *
- *   Settings
+ *   Panel settings
  *   ├── Display
  *   │   ├── Chart      Background, Chart type, Bar size
  *   │   ├── Candles    Up candle, Down candle, Wicks
@@ -107,7 +107,7 @@ export function settingsTree({ surface, chartType, registry, heatmapOffered }: T
             ),
         );
 
-    return folder(ROOT_PATH, "Settings", [parent("display", "Display", display), parent("indicators", "Indicators", indicators)]);
+    return folder(ROOT_PATH, "Panel settings", [parent("display", "Display", display), parent("indicators", "Indicators", indicators)]);
 }
 
 /** The folder at a path, or null when it is not in the tree (hidden or unknown). */

@@ -124,7 +124,7 @@ describe("dim folders by chart type", () => {
 describe("paths and breadcrumbs", () => {
     it("finds folders and returns null for hidden or unknown ones", () => {
         const p = tree("page", "candles");
-        expect(findFolder(p, "")!.label).toBe("Settings");
+        expect(findFolder(p, "")!.label).toBe("Panel settings");
         expect(findFolder(p, "display/candles")!.label).toBe("Candles");
         expect(findFolder(p, "display/nope")).toBeNull();
     });
@@ -138,9 +138,9 @@ describe("paths and breadcrumbs", () => {
 
     it("builds the trail from Settings to the folder", () => {
         const p = tree("page", "candles");
-        expect(crumbs(p, "display/candles").map((f) => f.label)).toEqual(["Settings", "Display", "Candles"]);
-        expect(crumbs(p, "indicators").map((f) => f.label)).toEqual(["Settings", "Indicators"]);
-        expect(crumbs(p, "").map((f) => f.label)).toEqual(["Settings"]);
+        expect(crumbs(p, "display/candles").map((f) => f.label)).toEqual(["Panel settings", "Display", "Candles"]);
+        expect(crumbs(p, "indicators").map((f) => f.label)).toEqual(["Panel settings", "Indicators"]);
+        expect(crumbs(p, "").map((f) => f.label)).toEqual(["Panel settings"]);
         expect(crumbs(tree("window", "candles"), "display/heatmap").map((f) => f.path)).toEqual(["", "display"]);
     });
 

@@ -78,7 +78,7 @@ export function ExecutionsTable({ rows }: ExecutionsTableProps) {
                             data-testid="executions-row"
                         >
                             <td className="open-orders__id">{r.clOrdId}</td>
-                            <td className="open-orders__side">{r.side}</td>
+                            <td className={`open-orders__side term-side term-side--${r.side.toLowerCase()}`}>{r.side}</td>
                             <td className="open-orders__qty" data-testid={`exq-qty-${r.clOrdId}`}>
                                 {formatFilled(r)}
                             </td>

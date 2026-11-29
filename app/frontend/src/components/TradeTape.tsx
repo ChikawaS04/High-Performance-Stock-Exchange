@@ -168,7 +168,8 @@ export function TradeTape({ tape }: TradeTapeProps) {
                 <button
                     type="button"
                     className="term-gear"
-                    aria-label="Tape settings"
+                    aria-label="Panel settings"
+                    title="Panel settings"
                     aria-haspopup="dialog"
                     aria-expanded={settingsOpen}
                     data-testid="tape-settings-gear"
@@ -192,11 +193,11 @@ export function TradeTape({ tape }: TradeTapeProps) {
                         <div
                             className="settings-pop"
                             role="dialog"
-                            aria-label="Tape settings"
+                            aria-label="Panel settings"
                             data-testid="tape-settings"
                         >
                             <div className="settings-pop__head">
-                                <span className="settings-pop__title">Settings</span>
+                                <span className="settings-pop__title">Panel settings</span>
                                 <button
                                     type="button"
                                     className="settings-pop__x"
@@ -316,12 +317,13 @@ export function TradeTape({ tape }: TradeTapeProps) {
                         const rowClass = entry.mine
                             ? "trade-tape__row trade-tape__row--mine"
                             : "trade-tape__row";
+                        // The shared Side class (P21-1 D1), the same one the blotter uses.
                         const sideClass =
                             entry.aggressorSide === "BUY"
-                                ? "trade-tape__side trade-tape__side--buy"
+                                ? "trade-tape__side term-side term-side--buy"
                                 : entry.aggressorSide === "SELL"
-                                ? "trade-tape__side trade-tape__side--sell"
-                                : "trade-tape__side";
+                                ? "trade-tape__side term-side term-side--sell"
+                                : "trade-tape__side term-side";
                         return (
                             <div key={entry.tradeId} className={rowClass} data-testid="tape-row">
                 <span className="trade-tape__time">

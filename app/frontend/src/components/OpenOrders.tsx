@@ -373,7 +373,7 @@ export function OpenOrders({
                                     <td className="open-orders__time" data-testid={`sent-${order.clOrdId}`}>
                                         {formatClockNanos(order.timeNanos ?? 0)}
                                     </td>
-                                    <td className="open-orders__side">{order.side}</td>
+                                    <td className={`open-orders__side term-side term-side--${order.side.toLowerCase()}`}>{order.side}</td>
                                     <td className="open-orders__type" data-testid={`type-${order.clOrdId}`}>
                                         {orderTypeLabel(order)}
                                     </td>

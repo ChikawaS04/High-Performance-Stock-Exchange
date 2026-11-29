@@ -120,6 +120,9 @@
     --silver-bot: #9e9e9e;
     --silver-edge: #7d7d7d;
     --faint: #5e5e5e;                        /* placeholders / muted labels */
+    /* Secondary / inactive ink (DESIGN_SYSTEM.md §2). Defined globally in P21-1 at the
+       value every var(--dim, #8f8f8f) fallback already used, so nothing changes. */
+    --dim: #8f8f8f;
     /* Legible bid/ask quote variants (DESIGN_SYSTEM.md §2) — distinct from the
        slate --bid/--ask above, which stay green/red for not-yet-reworked panels.
        The washes are translucent so a zebra stripe shows through a tinted cell. */
@@ -474,12 +477,13 @@ body {
     gap: 4px;
 }
 
-/* Green/red change switchers are left untouched. The BID value is the terminal-wide
-   bid blue (UI polish D2, DESIGN_SYSTEM.md §2): --quote-bid, never the legacy green. */
-.header__value--up { color: var(--bid); }
-.header__value--down { color: var(--ask); }
+/* The change takes the trade tape's direction colours (P21-1 D2, DESIGN_SYSTEM.md §2):
+   up --tick-up, down --tick-down. BID and ASK are the terminal-wide quote colours
+   (--quote-bid / --quote-ask), never the legacy slate --bid / --ask. */
+.header__value--up { color: var(--tick-up); }
+.header__value--down { color: var(--tick-down); }
 .header__metric--bid .header__value { color: var(--quote-bid); }
-.header__metric--ask .header__value { color: var(--ask); }
+.header__metric--ask .header__value { color: var(--quote-ask); }
 
 .header__value-sub {
     font-size: 9px;
@@ -1206,7 +1210,9 @@ body {
    subgrids spanning all of it. Because the columns are defined ONCE, the header can
    never drift out of alignment with the body at any panel width (two independent
    grids used to resolve `auto` / `1fr` differently and misalign). Columns are `auto`
-   (compact, sized to their caption/value) except price, which flexes with `1fr`.
+   (compact, sized to their caption/value) except time, which flexes with `1fr`
+   (P21-1 D3): the free width sits between TIME and CHANGE $, and the five value
+   columns pack to the right, so the price wash hugs its value.
    Horizontal gutters live on the edge cells (time padding-left, side padding-right),
    not on a container padding, so the header band's fill and hairline bleed to the
    card edges while the content stays inset. */
@@ -1272,7 +1278,7 @@ body {
 .trade-tape__rows {
     display: grid;
     /* time | change $ | change % | price | size | side */
-    grid-template-columns: auto auto auto 1fr auto auto;
+    grid-template-columns: 1fr auto auto auto auto auto;
     column-gap: 0;
     /* The columns are sized to fit the panel on a laptop; never scroll sideways. */
     overflow-x: hidden;
@@ -1380,10 +1386,9 @@ body {
     color: #ffffff;
 }
 
-/* Side cell (BUY / SELL), own trades only. Exactly the open-orders Side cell
-   (§9): sans ~11px NORMAL weight on a translucent wash of the hue, legible
-   quote colour. BUY blue, SELL red. The wash fills the cell to its edges so it
-   reads as an enclosure, like the blotter. */
+/* Side cell (BUY / SELL), own trades only. Layout only: the type, colour and wash
+   come from the shared .term-side (§9, P21-1 D1), the one Side class the blotter
+   uses too. The wash fills the cell to its edges so it reads as an enclosure. */
 .trade-tape__side {
     justify-self: stretch;
     height: 100%;
@@ -1394,18 +1399,6 @@ body {
        the card edge, so its wash bleeds to the edge on its own; the 12px right padding
        is the right gutter that insets the BUY/SELL text (matched by the SIDE caption). */
     padding: 0 12px 0 10px;
-    font-family: var(--sans);
-    font-size: 11px;
-    font-weight: 400;
-    letter-spacing: 0.04em;
-}
-.trade-tape__side--buy {
-    background: var(--quote-bid-wash);
-    color: var(--quote-bid);
-}
-.trade-tape__side--sell {
-    background: var(--quote-ask-wash);
-    color: var(--quote-ask);
 }
 
 /* Own trades: the --mine class hook is kept (markup + tests) but carries NO blue
@@ -2121,14 +2114,6 @@ body {
     color: var(--text-dim);
     font-variant-numeric: tabular-nums;
     font-size: 11px;
-}
-
-.open-orders__row--buy .open-orders__side {
-    color: var(--bid);
-}
-
-.open-orders__row--sell .open-orders__side {
-    color: var(--ask);
 }
 
 .open-orders__status {
@@ -3313,17 +3298,20 @@ body {
     padding: 6px 12px;
     border-bottom: none;
 }
+/* No colour here: data cells inherit the card's bright white (.open-orders), so any
+   rule that colours a cell directly (the shared .term-side, the Executions metrics)
+   wins on its own. Setting white on the td at this specificity is what turned the
+   Side cells and the Executions colours white (P21-0 F1, F2). */
 .open-orders .open-orders__table td:not(.term-empty) {
     text-align: left;
-    color: #ffffff;
 }
 .open-orders .open-orders__time,
 .open-orders .open-orders__price,
 .open-orders .open-orders__qty {
     text-align: right;
 }
-/* Short status codes stay sans; every cell keeps the bright-white data colour. */
-.open-orders .open-orders__side,
+/* Short status codes stay sans; every cell keeps the bright-white data colour. The
+   Side cell takes its type and colour from the shared .term-side (P21-1 D1). */
 .open-orders .open-orders__type,
 .open-orders .open-orders__tif,
 .open-orders .open-orders__status {
@@ -3335,13 +3323,21 @@ body {
     color: #ffffff;
     font-size: 11px;
 }
-/* Side cell: tinted per the bid/ask convention (DESIGN_SYSTEM.md §2) with a
-   translucent wash, so the zebra stripe shows through and modulates the cell. */
-.open-orders .open-orders__row--buy .open-orders__side {
+/* Shared Side cell (BUY / SELL), the one Side treatment for the blotter, its
+   Executions view and the trade tape (DESIGN_SYSTEM.md §9, P21-1 D1): sans ~11px
+   normal weight, the quote colour on a translucent wash of the same hue, so the
+   zebra stripe and row hover show through the tinted cell. Colours are tokens only. */
+.term-side {
+    font-family: var(--sans);
+    font-size: 11px;
+    font-weight: 400;
+    letter-spacing: 0.04em;
+}
+.term-side--buy {
     background: var(--quote-bid-wash);
     color: var(--quote-bid);
 }
-.open-orders .open-orders__row--sell .open-orders__side {
+.term-side--sell {
     background: var(--quote-ask-wash);
     color: var(--quote-ask);
 }
@@ -4820,7 +4816,7 @@ body {
     font-weight: 600;
 }
 .exec-q__summary-dash {
-    color: var(--dim, #8f8f8f);
+    color: var(--dim);
 }
 
 /* Liquidity heatmap (P20-5, DESIGN_SYSTEM.md §16.14). The canvas sits under the SVG at

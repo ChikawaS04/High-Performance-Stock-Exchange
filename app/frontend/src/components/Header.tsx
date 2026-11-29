@@ -317,7 +317,8 @@ export function Header({
                     <button
                         type="button"
                         className="header__gear"
-                        aria-label="Settings"
+                        aria-label="Panel settings"
+                        title="Panel settings"
                         aria-haspopup="dialog"
                         aria-expanded={settingsOpen}
                         onClick={() => setSettingsOpen((open) => !open)}
@@ -343,11 +344,11 @@ export function Header({
                     <div
                         className="header-settings"
                         role="dialog"
-                        aria-label="Terminal settings"
+                        aria-label="Panel settings"
                         data-testid="header-settings"
                     >
                         <div className="header-settings__head">
-                            <span className="header-settings__title">Settings</span>
+                            <span className="header-settings__title">Panel settings</span>
                             <button
                                 type="button"
                                 className="header-settings__x"

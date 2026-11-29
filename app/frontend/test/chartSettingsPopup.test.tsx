@@ -333,7 +333,7 @@ describe("the settings view: folders and breadcrumbs", () => {
         open();
         openFolder("display/candles");
         expect(shownFolder()).toBe("display/candles");
-        expect(crumbLabels()).toEqual(["Settings", "Display", "Candles"]);
+        expect(crumbLabels()).toEqual(["Panel settings", "Display", "Candles"]);
         expect(folderButton("display/candles").getAttribute("aria-current")).toBe("true");
         expect(screen.getByTestId("pc-crumb-2").getAttribute("aria-current")).toBe("page");
         expect(screen.getByTestId("pc-up-row")).not.toBeNull();
@@ -344,7 +344,7 @@ describe("the settings view: folders and breadcrumbs", () => {
         openFolder("display/candles");
         fireEvent.click(screen.getByTestId("pc-crumb-1"));
         expect(shownFolder()).toBe("display");
-        expect(crumbLabels()).toEqual(["Settings", "Display"]);
+        expect(crumbLabels()).toEqual(["Panel settings", "Display"]);
         for (const e of ["display-chart", "display-candles", "display-line", "display-heatmap"]) {
             expect(screen.getByTestId(`pc-entry-${e}`)).not.toBeNull();
         }

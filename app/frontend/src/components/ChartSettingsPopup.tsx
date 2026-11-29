@@ -507,7 +507,7 @@ export function ChartSettingsPopup({
             <div
                 className="settings-pop settings-pop--chart settings-pop--view"
                 role="dialog"
-                aria-label="Chart settings"
+                aria-label="Panel settings"
                 data-testid="pc-settings"
                 data-surface={surface}
                 ref={dialogRef}
@@ -521,7 +521,7 @@ export function ChartSettingsPopup({
                     onPointerUp={onHeadUp}
                     onPointerCancel={onHeadUp}
                 >
-                    <span className="settings-pop__title">Settings</span>
+                    <span className="settings-pop__title">Panel settings</span>
                     <button type="button" className="settings-pop__x" aria-label="Close" data-testid="pc-settings-close" onClick={onClose}>
                         {"×"}
                     </button>
