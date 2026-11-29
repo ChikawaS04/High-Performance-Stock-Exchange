@@ -204,7 +204,7 @@ body {
    translucent treatment (transparent track, square thumb) that the site-wide block
    further down first set by repeating these selectors; its no-gutter rule stays
    down there, after the regions' own rules.
-   Users: the depth ladder's two halves, the trade tape rows, the FIX inspector's
+   Users: the Book Reader's one scroll, the trade tape rows, the FIX inspector's
    list and detail, and the blotter and executions bodies (.open-orders__scroll). */
 
 .term-scroll {
@@ -831,18 +831,18 @@ body {
 .depth-ladder {
     display: flex;
     flex-direction: column;
-    /* P8-4: sized to its own content, not a flex share of the panel, so the two
-       fixed-height panes below stay symmetric and the divider stays pinned
-       between them with the depth curve directly beneath (no floating gap). */
-    flex: 0 0 auto;
+    /* P21-2: fills the panel; the one scroll below takes every px the title band
+       leaves. */
+    flex: 1 1 auto;
+    min-height: 0;
     font-size: 13px;
-    /* Single source for the pane/row height the two panes size against. */
+    /* Single source for the row height. */
     --depth-row-h: 22px;
 }
 
-/* Order Book header band: the ORDER BOOK title plus the Depth selector, bled to
-   the panel's top and side edges (the panel keeps its 12px padding). Mirrors the
-   blotter's header band (DESIGN_SYSTEM.md §9). */
+/* Book Reader header band: the title only (P21-2 removed the depth selector; no
+   counters or badges, §9), bled to the panel's top and side edges (the panel keeps
+   its 12px padding). Mirrors the blotter's header band. */
 .depth-ladder__controls {
     display: flex;
     align-items: center;
@@ -863,29 +863,17 @@ body {
     color: #ffffff;
 }
 
-/* "Depth" label — identical to the order-entry TIF / TYPE labels (.order-entry__label).
-   margin-left:auto pushes the label + selector to the right end of the band. */
-.depth-ladder__depth-label {
-    margin-left: auto;
-    font-family: var(--sans);
-    font-size: 9px;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: #ffffff;
-}
-
-/* Depth selector: the shared FieldMenu (compact), right-aligned in the band. */
-.depth-ladder__depth {
-    margin-left: auto;
-    min-width: 52px;
-}
-
-/* Column captions for Price / Size / Total; same three-track grid as a row. */
+/* Column captions for Price / Size / Total; same three-track grid as a row. Inside
+   the one scroll and sticky at its top (the §9 thead pattern), so it shares the
+   rows' width and stays aligned whether or not the scrollbar shows. z-index keeps
+   it over the rows' depth bars. */
 .depth-ladder__head {
+    position: sticky;
+    top: 0;
+    z-index: 1;
     display: grid;
     grid-template-columns: 1fr auto auto;
     column-gap: 12px;
-    margin: 0 -12px;
     padding: 5px 8px;
     font-family: var(--sans);
     font-size: 9px;
@@ -903,41 +891,93 @@ body {
     min-width: 48px;
 }
 
-.depth-ladder__asks,
-.depth-ladder__bids {
+/* P21-2 (D5): one scroll for the whole book. The viewport is the positioning box
+   for Back to mid, so the button floats over the rows without scrolling with them;
+   it bleeds to the panel edges like the old panes. The component sets two
+   variables on it each pass: --ladder-half (each side block's minimum height, so
+   the spread bar can always be centred) and --ladder-head-h (the sticky header's
+   height, so the top-edge button sits just under it). */
+.depth-ladder__viewport {
+    position: relative;
     display: flex;
     flex-direction: column;
-    /* P9-2: Depth is now a true scrolling VIEWPORT, not a cap. buildLadder renders
-       the full server book (up to MAX_DEPTH_LEVELS = 20 per side, P9-1), so a side
-       deeper than the selected Depth overflows this pane and finally engages the
-       P8-3 shared scrollbar; a shallower side still sizes to its own rows with no
-       empty gap. Height is the selected Depth expressed in rows: --depth-rows is set
-       inline by the component (8 / 10 / 14), the fallback 10 matches DEFAULT_DEPTH,
-       multiplied by the single row-height source --depth-row-h. scrollbar-gutter:
-       stable reserves the 8px bar on BOTH panes whether or not each one overflows, so
-       the asks and bids price columns stay aligned and do not jitter as the live book
-       crosses the viewport height. Both panes reuse the P8-3 shared scrollbar by
-       class, unchanged. */
-    flex: 0 0 auto;
-    max-height: calc(var(--depth-rows, 10) * var(--depth-row-h));
-    overflow-y: auto;
-    scrollbar-gutter: stable;
+    flex: 1 1 auto;
+    min-height: 0;
     margin: 0 -12px;
+}
+
+/* The one scroll container (.term-scroll beside it). Vertical only: a horizontal
+   bar would eat the bottom of the band. Browser scroll anchoring is off: the
+   component corrects the offset explicitly (D6), and the two must not fight. */
+.depth-ladder__scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overflow-anchor: none;
     background: var(--bg);
 }
 
-.depth-ladder__asks {
-    /* P9-2: asks fill from the divider upward. column-reverse (over the touch-first
-       DOM order buildLadder now emits) paints the best ask at the bottom and deeper
-       asks above it, so the visual is unchanged from P8-4. It also does the two things
-       plain flex-end could not once the pane overflows: it defaults the scroll to the
-       bottom so the touch stays in view, and it sticks to the bottom as the live book
-       updates while scroll-up stays reachable (the flex-end + overflow trap the Phase
-       9 kickoff flagged). Underfull asks still pack against the divider, since the
-       reversed main-start is the bottom edge. The bids pane needs none of this: its
-       touch is the top row, so the default column with its scroll at the top already
-       keeps the best bid in view. */
-    flex-direction: column-reverse;
+/* Focus moves here after Back to mid. A mouse click does not match :focus-visible,
+   so no ring wraps the book; keyboard use keeps the standard ring. */
+.depth-ladder__scroll:focus {
+    outline: none;
+}
+.depth-ladder__scroll:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+}
+
+/* Each side block is at least half the band tall. Asks pack against the spread bar
+   (deepest on top, rendered in that order), bids hang from it; any spare height is
+   the well colour above the asks or below the bids. */
+.depth-ladder__side {
+    display: flex;
+    flex-direction: column;
+    min-height: var(--ladder-half, 0px);
+}
+.depth-ladder__side--ask {
+    justify-content: flex-end;
+}
+
+/* Back to mid (D7): the §16.10 Latest pattern, smaller. A §4 raised charcoal control
+   (the per-row action style) with a faint drop shadow so it reads over the rows. 18px
+   tall against 22px rows, so it covers at most the middle of one row. Centred, so it
+   never reaches the scrollbar at the right edge; the top variant sits just under the
+   sticky header and never covers it. */
+.depth-ladder__to-mid {
+    position: absolute;
+    left: 50%;
+    z-index: 2;
+    transform: translateX(-50%);
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    height: 18px;
+    padding: 0 6px;
+    border: 1px solid var(--hair-strong);
+    border-radius: 3px;
+    background: linear-gradient(var(--raise-top), var(--raise-bot));
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 1px 3px rgba(0, 0, 0, 0.6);
+    color: #ffffff;
+    font-family: var(--sans);
+    font-size: 10px;
+    font-weight: 400;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+}
+.depth-ladder__to-mid:hover {
+    filter: brightness(1.12);
+}
+.depth-ladder__to-mid:active {
+    background: linear-gradient(var(--raise-bot), var(--raise-top));
+}
+.depth-ladder__to-mid--down {
+    bottom: 4px;
+}
+.depth-ladder__to-mid--up {
+    top: calc(var(--ladder-head-h, 0px) + 2px);
 }
 
 /* Three tracks: price (grows), size, cumulative total (both right-aligned). The
@@ -948,8 +988,8 @@ body {
     grid-template-columns: 1fr auto auto;
     column-gap: 12px;
     align-items: center;
-    /* One source with the pane height so a pane holds exactly --depth-rows rows;
-       fixed basis so rows never shrink under the pane's fixed height. */
+    /* One source for the row height (bookScroll.ts measures it); fixed basis so
+       rows never shrink inside their side block. */
     height: var(--depth-row-h);
     flex: 0 0 auto;
     padding: 0 8px;
@@ -1006,14 +1046,12 @@ body {
 /* Spread / mid / last strip between the two sides. */
 .depth-ladder__divider {
     display: flex;
-    /* P8-4: a block sibling of the two panes, never inside a scroll container,
-       so this spread / mid / last bar stays pinned and scrolls with neither. */
+    /* P21-2: a row in the scrolling content between the two sides, not pinned. */
     flex: 0 0 auto;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
     padding: 6px 8px;
-    margin: 0 -12px;
     border-top: 1px solid var(--hair);
     border-bottom: 1px solid var(--hair);
     background: var(--head);
@@ -2730,6 +2768,12 @@ body {
     .panel--tape .trade-tape {
         min-height: 480px;
     }
+    /* The page scrolls here, so the Book Reader's one scroll needs a definite
+       height: about the old default of 10 + 10 rows plus the header and spread bar. */
+    .depth-ladder__viewport {
+        flex: 0 0 auto;
+        height: calc(20 * var(--depth-row-h) + 52px);
+    }
     .panel--tape .trade-tape__empty {
         flex: 1;
         background: var(--well);
@@ -3105,7 +3149,7 @@ body {
 }
 
 /* No permanently reserved gutter: the themed regions keep their full width. This
-   sits after the regions' own rules (the depth ladder and blotter set stable
+   sits after the regions' own rules (the tape and blotter set stable
    gutters) so it wins by order, as the class-level repeats here used to. */
 .term-scroll {
     scrollbar-gutter: auto;

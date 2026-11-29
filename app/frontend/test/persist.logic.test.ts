@@ -2,10 +2,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
     LEGACY_HEADER_LABEL_KEY,
+    RETIRED_KEYS,
     SETTING_KEYS,
+    initSettings,
     isBoolean,
     migrateLegacySettings,
     oneOf,
+    purgeRetiredSettings,
     purgeStaleSettings,
     readSetting,
     removeSetting,
@@ -102,6 +105,43 @@ describe("purgeStaleSettings (D10 unknown version)", () => {
         });
         localStorage.setItem("hpse.v0.a.b", "1");
         expect(purgeStaleSettings()).toBe(0);
+    });
+});
+
+describe("purgeRetiredSettings (P21-2, F8)", () => {
+    const DEPTH = "hpse.v1.bookReader.depth";
+
+    it("retires the Book Reader depth key and no live key", () => {
+        expect(RETIRED_KEYS).toEqual([DEPTH]);
+        const live = new Set<string>(Object.values(SETTING_KEYS));
+        for (const k of RETIRED_KEYS) expect(live.has(k), k).toBe(false);
+    });
+
+    it("removes exactly the retired keys and keeps every other v1 key", () => {
+        localStorage.setItem(DEPTH, "14");
+        localStorage.setItem(KEY, '"gt500"');
+        localStorage.setItem(SETTING_KEYS.blotterTab, '"orders"');
+
+        expect(purgeRetiredSettings()).toBe(1);
+        expect(localStorage.getItem(DEPTH)).toBeNull();
+        expect(localStorage.getItem(KEY)).toBe('"gt500"');
+        expect(localStorage.getItem(SETTING_KEYS.blotterTab)).toBe('"orders"');
+        expect(purgeRetiredSettings()).toBe(0); // nothing left to remove
+    });
+
+    it("returns 0 when storage is unavailable", () => {
+        vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+            throw new Error("SecurityError");
+        });
+        expect(purgeRetiredSettings()).toBe(0);
+    });
+
+    it("runs as part of initSettings", () => {
+        localStorage.setItem(DEPTH, "10");
+        localStorage.setItem(KEY, '"gt200"');
+        initSettings();
+        expect(localStorage.getItem(DEPTH)).toBeNull();
+        expect(localStorage.getItem(KEY)).toBe('"gt200"');
     });
 });
 

@@ -78,8 +78,8 @@ function stepCorners(cum: readonly CumLevel[]): CurvePoint[] {
  *
  * Each side is optionally capped to `depth` levels nearest the touch (omitting it
  * plots every level the server sent, its own trimmed prefix), cumulated outward,
- * then expanded to step corners. The curve is intentionally NOT coupled to the
- * DepthLadder depth selector: it owns its optional cap and defaults to all levels.
+ * then expanded to step corners. The curve owns its optional cap and defaults to
+ * all levels (the Book Reader has no cap since P21-2).
  * The mid marker and the two axes are the component's job; this helper is domain
  * only, so empty and one-sided books yield empty point arrays with no NaN.
  */

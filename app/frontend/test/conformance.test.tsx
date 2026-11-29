@@ -66,18 +66,6 @@ describe("§11.5 dropdown lists escape their card", () => {
         expect(list.querySelectorAll('[role="option"]')).toHaveLength(5);
     });
 
-    it("renders the book reader depth list outside its clipped panel", () => {
-        render(
-            <section data-testid="clip" style={{ overflow: "hidden", height: "20px" }}>
-                <DepthLadder book={BOOK} />
-            </section>,
-        );
-        fireEvent.click(screen.getByTestId("depth-select-trigger"));
-        const list = screen.getByRole("listbox", { name: "Depth levels options" });
-        expect(screen.getByTestId("clip").contains(list)).toBe(false);
-        expect(list.querySelectorAll('[role="option"]')).toHaveLength(3);
-    });
-
     it("follows its trigger on scroll and closes on Escape and outside click", () => {
         let bottom = 100;
         vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
@@ -112,16 +100,45 @@ describe("§11.5 dropdown lists escape their card", () => {
         expect(screen.queryByRole("listbox")).toBeNull();
     });
 
-    it("styles the book reader depth options as numbers (§11.5)", () => {
-        render(<DepthLadder book={BOOK} />);
-        fireEvent.click(screen.getByTestId("depth-select-trigger"));
-        for (const v of ["8", "10", "14"]) {
-            expect(screen.getByTestId(`depth-select-opt-${v}`).classList.contains("field-menu__opt--num")).toBe(true);
+});
+
+describe("Book Reader (P21-2, §9, §4)", () => {
+    it("holds only its title in the header band: no picker, list, select or counter", () => {
+        const { container } = render(<DepthLadder book={BOOK} />);
+        const band = container.querySelector(".depth-ladder__controls") as HTMLElement;
+        expect(band.children).toHaveLength(1);
+        expect(band.textContent).toBe("Book Reader");
+        expect(container.querySelector(".field-menu")).toBeNull();
+        expect(container.querySelector("select")).toBeNull();
+        expect(screen.queryByRole("listbox")).toBeNull();
+        expect(screen.queryByTestId("depth-select-trigger")).toBeNull();
+    });
+
+    it("draws Back to mid as a small §4 raised control on the tokens, and keeps the header sticky", () => {
+        const btn = rule(".depth-ladder__to-mid");
+        expect(btn).toContain("linear-gradient(var(--raise-top), var(--raise-bot))");
+        expect(btn).toContain("border: 1px solid var(--hair-strong)");
+        expect(btn).toContain("inset 0 1px 0 rgba(255, 255, 255, 0.35)");
+        expect(btn).toContain("height: 18px");
+        expect(btn).toContain("font-size: 10px");
+        expect(btn).toContain("font-family: var(--sans)");
+        expect(btn).toContain("position: absolute");
+        expect(rule(".depth-ladder__to-mid--down")).toContain("bottom: 4px");
+        expect(rule(".depth-ladder__to-mid--up")).toContain("var(--ladder-head-h");
+        const head = rule(".depth-ladder__head");
+        expect(head).toContain("position: sticky");
+        expect(head).toContain("top: 0");
+    });
+
+    it("shows no focus ring on the scroll after a click, only under :focus-visible", () => {
+        expect(rule(".depth-ladder__scroll:focus")).toContain("outline: none");
+        expect(rule(".depth-ladder__scroll:focus-visible")).toContain("outline: 2px solid var(--focus)");
+        expect(rule(".depth-ladder__scroll")).toContain("overflow-anchor: none");
+        // one vertical scroll: no horizontal bar, and nothing inside bleeds past its edges
+        expect(rule(".depth-ladder__scroll")).toContain("overflow-x: hidden");
+        for (const sel of [".depth-ladder__head", ".depth-ladder__divider", ".depth-ladder__row", ".depth-ladder__side"]) {
+            expect(rule(sel), sel).not.toMatch(/margin:[^;]*-/);
         }
-        const num = rule(".field-menu__opt--num");
-        expect(num).toContain("var(--num)");
-        expect(num).toContain("tabular-nums");
-        expect(num).toContain("text-align: right");
     });
 });
 

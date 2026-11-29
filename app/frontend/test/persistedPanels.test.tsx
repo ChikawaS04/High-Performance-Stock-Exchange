@@ -11,7 +11,7 @@ import { OrderEntry } from "../src/components/OrderEntry";
 import { EMPTY_BOOK } from "../src/state/reducer";
 import type { BookState, MyOrder, TapeEntry } from "../src/state/reducer";
 import { emptyBars } from "../src/bars";
-import { SETTING_KEYS } from "../src/settings/persist";
+import { SETTING_KEYS, initSettings } from "../src/settings/persist";
 import { resetLastFolders } from "../src/settings/chartSettingsTree";
 import { openFolder } from "./settingsFolders";
 
@@ -112,16 +112,15 @@ describe("persisted panel settings survive a page switch (D10)", () => {
         expect(again.container.querySelector(".depth-overlay__body--light")).not.toBeNull();
     });
 
-    it("book reader depth", () => {
-        const { unmount } = render(<DepthLadder book={BOOK} />);
-        fireEvent.click(screen.getByTestId("depth-select-trigger"));
-        fireEvent.mouseDown(screen.getByTestId("depth-select-opt-14"));
-        unmount();
+    it("book reader: no persisted setting, and the retired depth key goes at start-up", () => {
+        localStorage.setItem("hpse.v1.bookReader.depth", "14");
+        initSettings();
+        expect(localStorage.getItem("hpse.v1.bookReader.depth")).toBeNull();
 
-        const again = render(<DepthLadder book={BOOK} />);
-        expect(screen.getByTestId("depth-select-trigger").textContent).toBe("14");
-        const asks = again.container.querySelector(".depth-ladder__asks") as HTMLElement;
-        expect(asks.style.getPropertyValue("--depth-rows")).toBe("14");
+        const { unmount } = render(<DepthLadder book={BOOK} />);
+        unmount();
+        render(<DepthLadder book={BOOK} />);
+        expect(Object.keys(localStorage).filter((k) => k.startsWith("hpse.v1.bookReader"))).toEqual([]);
     });
 
     it("blotter status filter", () => {

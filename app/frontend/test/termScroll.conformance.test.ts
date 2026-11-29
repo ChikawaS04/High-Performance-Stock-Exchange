@@ -12,8 +12,7 @@ const COMPONENTS = resolve(__dirname, "../src/components");
 
 /** Each scroll region's class, and how many elements in which component carry it. */
 const REGIONS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
-    "depth-ladder__asks": { "DepthLadder.tsx": 1 },
-    "depth-ladder__bids": { "DepthLadder.tsx": 1 },
+    "depth-ladder__scroll": { "DepthLadder.tsx": 1 },
     "trade-tape__rows": { "TradeTape.tsx": 1 },
     "fix-inspector__list": { "FixInspector.tsx": 1 },
     "fix-inspector__detail": { "FixInspector.tsx": 1 },
@@ -65,7 +64,7 @@ describe(".term-scroll conformance (P8-3 shared scrollbar)", () => {
     it("keeps the no-gutter rule after the regions' own stable gutters, so it still wins", () => {
         const gutterAuto = CSS.lastIndexOf(".term-scroll {\n    scrollbar-gutter: auto;");
         expect(gutterAuto).toBeGreaterThan(-1);
-        for (const cls of ["depth-ladder__asks", "trade-tape__rows", "open-orders__scroll"]) {
+        for (const cls of ["trade-tape__rows", "open-orders__scroll"]) {
             expect(gutterAuto, cls).toBeGreaterThan(CSS.indexOf(`.${cls} {`));
         }
     });

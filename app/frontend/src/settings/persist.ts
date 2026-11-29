@@ -59,7 +59,6 @@ export const SETTING_KEYS = {
     priceChartHeatmapTrades: settingKey("priceChart", "heatmapTrades"),
     priceWindowIndicatorParams: settingKey("priceWindow", "indicatorParams"),
     depthChartBackground: settingKey("depthChart", "background"),
-    bookReaderDepth: settingKey("bookReader", "depth"),
     blotterStatusFilter: settingKey("blotter", "statusFilter"),
     blotterOwnerFilter: settingKey("blotter", "ownerFilter"),
     // Orders or Executions (P18-10).
@@ -67,6 +66,12 @@ export const SETTING_KEYS = {
     priceWindowGeometry: settingKey("priceWindow", "geometry"),
     depthWindowGeometry: settingKey("depthWindow", "geometry"),
 } as const;
+
+/**
+ * v1 keys a later step retired. Each is removed at start-up so a stale value never
+ * lingers in storage. The Book Reader depth went with the level selector (P21-2, D5).
+ */
+export const RETIRED_KEYS: readonly string[] = [settingKey("bookReader", "depth")];
 
 /** The pre-pass header key (Header.tsx stored the label mode here, un-namespaced). */
 export const LEGACY_HEADER_LABEL_KEY = "header.labelMode";
@@ -177,8 +182,30 @@ export function migrateLegacySettings(): void {
     }
 }
 
+/**
+ * Remove every retired v1 key (RETIRED_KEYS). Returns how many were present and
+ * removed (0 when storage is unavailable).
+ */
+export function purgeRetiredSettings(): number {
+    try {
+        const s = store();
+        if (s === null) return 0;
+        let removed = 0;
+        for (const k of RETIRED_KEYS) {
+            if (s.getItem(k) !== null) {
+                s.removeItem(k);
+                removed++;
+            }
+        }
+        return removed;
+    } catch {
+        return 0;
+    }
+}
+
 /** Start-up housekeeping, run once before the first render (main.tsx). */
 export function initSettings(): void {
     migrateLegacySettings();
     purgeStaleSettings();
+    purgeRetiredSettings();
 }

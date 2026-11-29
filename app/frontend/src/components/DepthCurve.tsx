@@ -63,8 +63,8 @@ export interface DepthCurveProps {
     readonly onPriceSelect?: (pricePx: number) => void;
     /**
      * Optional cap on visible levels per side; omitted plots the whole book. Held
-     * here, deliberately independent of the DepthLadder selector so the two panels
-     * never share depth state.
+     * here; the Book Reader has no cap (P21-2), so the two panels share no depth
+     * state.
      */
     readonly depth?: number;
     /** Visual density; see the file header. Defaults to the full walls chart. */

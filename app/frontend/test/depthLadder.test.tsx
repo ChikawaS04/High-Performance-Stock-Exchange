@@ -1,5 +1,5 @@
 import { afterEach, describe, it, expect } from "vitest";
-import { render, screen, cleanup, fireEvent } from "@testing-library/react";
+import { render, screen, cleanup } from "@testing-library/react";
 
 import { DepthLadder, buildLadder, spreadLabel } from "../src/components/DepthLadder";
 import { EMPTY_PRICE } from "../src/format";
@@ -228,17 +228,10 @@ describe("DepthLadder (render)", () => {
         expect(screen.queryByText("150.00")).not.toBeNull();
     });
 
-    it("emits asks touch-first and bids touch-first in the DOM (CSS paints asks bottom-up)", () => {
+    it("emits bids best-first in the DOM, best bid nearest the spread bar", () => {
         render(
             <DepthLadder book={book({ bestBid: 1500000, bestAsk: 1502500, bids: BIDS, asks: ASKS })} />,
         );
-        // P9-2: DOM order is best-first on both sides. The asks pane's CSS
-        // column-reverse paints the best ask at the bottom near the divider; jsdom
-        // applies no layout, so we assert DOM order and verify the visual live (P9-3).
-        const askRows = screen.getAllByTestId("ask-row");
-        expect(askRows[0].textContent).toContain("150.25"); // best ask, first in DOM
-        expect(askRows[askRows.length - 1].textContent).toContain("150.50"); // deepest ask
-
         const bidRows = screen.getAllByTestId("bid-row");
         expect(bidRows[0].textContent).toContain("150.00"); // best bid nearest mid
         expect(bidRows[bidRows.length - 1].textContent).toContain("149.90");
@@ -283,7 +276,7 @@ describe("DepthLadder (render)", () => {
     });
 });
 
-describe("DepthLadder (cumulative column, divider, depth viewport)", () => {
+describe("DepthLadder (cumulative column, spread bar)", () => {
     it("renders the cumulative-quantity column alongside per-level size", () => {
         render(
             <DepthLadder book={book({ bestBid: 1500000, bestAsk: 1502500, bids: BIDS, asks: ASKS })} />,
@@ -320,39 +313,6 @@ describe("DepthLadder (cumulative column, divider, depth viewport)", () => {
         expect(screen.getByTestId("mid-value").textContent).toBe("150.125"); // mid still live from the book
     });
 
-    it("sizes the viewport to the selected depth without changing how many rows render (P9-2)", () => {
-        const wideBook = book({
-            bestBid: 1500000,
-            bestAsk: 1502500,
-            bids: [
-                [1500000, 1],
-                [1499000, 1],
-                [1498000, 1],
-                [1497000, 1],
-                [1496000, 1],
-                [1495000, 1],
-                [1494000, 1],
-                [1493000, 1],
-                [1492000, 1],
-                [1491000, 1],
-                [1490000, 1],
-                [1489000, 1],
-            ],
-            asks: [[1502500, 1]],
-        });
-        const { container } = render(<DepthLadder book={wideBook} />);
-        const bidsPane = () => container.querySelector(".depth-ladder__bids") as HTMLElement;
-
-        // the full book renders regardless of the selector; the selector sizes the pane
-        expect(screen.getAllByTestId("bid-row")).toHaveLength(12);
-        expect(bidsPane().style.getPropertyValue("--depth-rows")).toBe("10"); // default depth
-
-        fireEvent.click(screen.getByTestId("depth-select-trigger"));
-        fireEvent.mouseDown(screen.getByTestId("depth-select-opt-8"));
-        expect(screen.getAllByTestId("bid-row")).toHaveLength(12); // same rows, deeper than the viewport
-        expect(bidsPane().style.getPropertyValue("--depth-rows")).toBe("8"); // viewport shrank
-    });
-
     it("never shows a stale tail when the book shrinks", () => {
         const { rerender } = render(
             <DepthLadder
@@ -368,86 +328,48 @@ describe("DepthLadder (cumulative column, divider, depth viewport)", () => {
     });
 });
 
-describe("DepthLadder (P8-4 two-pane scroll layout)", () => {
-    it("splits asks and bids into two depth-sized scroll panes with the spread bar pinned between them", () => {
-        const { container } = render(
-            <DepthLadder
-                book={book({ bestBid: 1500000, bestAsk: 1502500, bids: BIDS, asks: ASKS })}
-                lastPx={1502500}
-            />,
-        );
-
-        const asksPane = container.querySelector(".depth-ladder__asks") as HTMLElement;
-        const bidsPane = container.querySelector(".depth-ladder__bids") as HTMLElement;
-        const divider = screen
-            .getByTestId("spread-value")
-            .closest(".depth-ladder__divider") as HTMLElement;
-
-        // two distinct pane elements plus the divider
-        expect(asksPane).not.toBeNull();
-        expect(bidsPane).not.toBeNull();
-        expect(divider).not.toBeNull();
-        expect(asksPane).not.toBe(bidsPane);
-
-        // each side's rows live only in their own pane -> independent scroll containers
-        for (const r of screen.getAllByTestId("ask-row")) {
-            expect(asksPane.contains(r)).toBe(true);
-        }
-        for (const r of screen.getAllByTestId("bid-row")) {
-            expect(bidsPane.contains(r)).toBe(true);
-        }
-        expect(asksPane.querySelectorAll('[data-testid="bid-row"]')).toHaveLength(0);
-        expect(bidsPane.querySelectorAll('[data-testid="ask-row"]')).toHaveLength(0);
-
-        // the spread bar is pinned between the panes and scrolls with neither side
-        expect(asksPane.contains(divider)).toBe(false);
-        expect(bidsPane.contains(divider)).toBe(false);
-        expect(
-            asksPane.compareDocumentPosition(divider) & Node.DOCUMENT_POSITION_FOLLOWING,
-        ).toBeTruthy();
-        expect(
-            divider.compareDocumentPosition(bidsPane) & Node.DOCUMENT_POSITION_FOLLOWING,
-        ).toBeTruthy();
-
-        // each pane is sized to the selected Depth window (Q8-5); default depth is 10
-        expect(asksPane.style.getPropertyValue("--depth-rows")).toBe("10");
-        expect(bidsPane.style.getPropertyValue("--depth-rows")).toBe("10");
-
-        // the sizing hook tracks the selector, symmetrically across both panes
-        fireEvent.click(screen.getByTestId("depth-select-trigger"));
-        fireEvent.mouseDown(screen.getByTestId("depth-select-opt-14"));
-        expect(
-            (container.querySelector(".depth-ladder__asks") as HTMLElement).style.getPropertyValue(
-                "--depth-rows",
-            ),
-        ).toBe("14");
-        expect(
-            (container.querySelector(".depth-ladder__bids") as HTMLElement).style.getPropertyValue(
-                "--depth-rows",
-            ),
-        ).toBe("14");
+describe("DepthLadder (P21-2 one scroll, no level cap)", () => {
+    it("renders every level of a 20-per-side book with no cap", () => {
+        const bids: Level[] = Array.from({ length: 20 }, (_, i): Level => [1500000 - i * 100, 1]);
+        const asks: Level[] = Array.from({ length: 20 }, (_, i): Level => [1500100 + i * 100, 1]);
+        render(<DepthLadder book={book({ bestBid: 1500000, bestAsk: 1500100, bids, asks })} />);
+        expect(screen.getAllByTestId("bid-row")).toHaveLength(20);
+        expect(screen.getAllByTestId("ask-row")).toHaveLength(20);
     });
-});
 
-describe("DepthLadder (UI polish: shared dropdown)", () => {
-    it("uses the shared FieldMenu listbox, never a native select, and a pick drives the panes", () => {
+    it("puts the header, the asks, the spread bar and the bids in one scroll, in that order", () => {
         const { container } = render(
             <DepthLadder book={book({ bestBid: 1500000, bestAsk: 1502500, bids: BIDS, asks: ASKS })} />,
         );
-        expect(container.querySelector("select")).toBeNull();
+        const scrolls = container.querySelectorAll(".term-scroll");
+        expect(scrolls).toHaveLength(1);
+        const scroll = scrolls[0] as HTMLElement;
+        expect(scroll.classList.contains("depth-ladder__scroll")).toBe(true);
 
-        const trigger = screen.getByTestId("depth-select-trigger");
-        expect(trigger.closest(".field-menu")).not.toBeNull();
-        expect(trigger.textContent).toBe("10");
+        const head = container.querySelector(".depth-ladder__head") as HTMLElement;
+        const askSide = container.querySelector(".depth-ladder__side--ask") as HTMLElement;
+        const divider = screen.getByTestId("spread-value").closest(".depth-ladder__divider") as HTMLElement;
+        const bidSide = container.querySelector(".depth-ladder__side--bid") as HTMLElement;
+        const order = [head, askSide, divider, bidSide];
+        for (const el of order) expect(scroll.contains(el)).toBe(true);
+        for (let i = 1; i < order.length; i++) {
+            expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        }
+        for (const r of screen.getAllByTestId("ask-row")) expect(askSide.contains(r)).toBe(true);
+        for (const r of screen.getAllByTestId("bid-row")) expect(bidSide.contains(r)).toBe(true);
+    });
 
-        fireEvent.click(trigger);
-        const list = screen.getByRole("listbox", { name: "Depth levels options" });
-        expect(list.classList.contains("field-menu__menu")).toBe(true);
-        expect(screen.getByTestId("depth-select-opt-10").getAttribute("aria-selected")).toBe("true");
+    it("renders asks deepest first so the best ask touches the spread bar", () => {
+        render(<DepthLadder book={book({ bestBid: 1500000, bestAsk: 1502500, bids: BIDS, asks: ASKS })} />);
+        const askRows = screen.getAllByTestId("ask-row");
+        expect(askRows[0].textContent).toContain("150.50"); // deepest ask on top
+        expect(askRows[askRows.length - 1].textContent).toContain("150.25"); // best ask last, at the bar
+    });
 
-        fireEvent.mouseDown(screen.getByTestId("depth-select-opt-14"));
-        expect(screen.getByTestId("depth-select-trigger").textContent).toBe("14");
-        const asks = container.querySelector(".depth-ladder__asks") as HTMLElement;
-        expect(asks.style.getPropertyValue("--depth-rows")).toBe("14");
+    it("sets no inline depth-rows sizing on any element", () => {
+        const { container } = render(<DepthLadder book={book({ bids: BIDS, asks: ASKS })} />);
+        for (const el of container.querySelectorAll<HTMLElement>("*")) {
+            expect(el.style.getPropertyValue("--depth-rows")).toBe("");
+        }
     });
 });
