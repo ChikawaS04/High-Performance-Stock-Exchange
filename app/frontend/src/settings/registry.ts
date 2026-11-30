@@ -83,13 +83,33 @@ import {
     isTapeTimeUnits,
 } from "./panelSettings";
 import { SETTING_KEYS, isBoolean } from "./persist";
+import {
+    DEFAULT_DATA_WEIGHT,
+    DEFAULT_LABEL_WEIGHT,
+    DEFAULT_NUM_FONT,
+    DEFAULT_UI_FONT,
+    FONT_LABEL,
+    NO_COLOURS,
+    NUM_FONTS,
+    SIZE_AREAS,
+    UI_FONTS,
+    WEIGHTS,
+    WEIGHT_LABEL,
+    isColourRecord,
+    isNumFont,
+    isUiFont,
+    isWeight,
+    sizeValidator,
+} from "./appearance";
+import type { SizeArea } from "./appearance";
 import { DEFAULT_THEME, THEME_OPTIONS, isTheme } from "./theme";
+import type { Theme } from "./theme";
 import type { Validator } from "./persist";
 
 export type SettingId = keyof typeof SETTING_KEYS;
 
 export interface SettingOption {
-    readonly value: string | boolean;
+    readonly value: string | boolean | number;
     readonly label: string;
 }
 
@@ -111,6 +131,8 @@ export type SettingControl =
     | { readonly kind: "indicators"; readonly surface: ChartSurface }
     /** Edited inside another entry's rows (the indicator parameters). */
     | { readonly kind: "embedded"; readonly within: SettingId }
+    /** One theme's text and market colours: seven §11.4 colour chips (P21-6, D13). */
+    | { readonly kind: "textColours"; readonly theme: Theme }
     /** A one-click action (a window's Reset size and position). */
     | { readonly kind: "action"; readonly label: string }
     /** State, not a user setting: no row. */
@@ -157,7 +179,7 @@ const ON_OFF: readonly SettingOption[] = [
 
 /** The folders of the main Settings view, in tree order (parents before children). */
 export const FOLDERS: readonly { readonly path: string; readonly label: string }[] = [
-    // Appearance: Theme since P21-5; Fonts and Colours get their rows in P21-6 (hidden until then).
+    // Appearance: Theme (P21-5), Fonts and Colours (P21-6).
     { path: "appearance", label: "Appearance" },
     { path: "appearance/theme", label: "Theme" },
     { path: "appearance/fonts", label: "Fonts" },
@@ -239,6 +261,64 @@ function surfaceDefs(surface: ChartSurface, prefix: "priceChart" | "priceWindow"
     ] as SettingDef[];
 }
 
+const SIZE_IDS: Readonly<Record<SizeArea, SettingId>> = {
+    table: "appearanceFontSizeTable",
+    entry: "appearanceFontSizeEntry",
+    label: "appearanceFontSizeLabel",
+    header: "appearanceFontSizeHeader",
+    chart: "appearanceFontSizeChart",
+};
+
+const WEIGHT_OPTIONS: readonly SettingOption[] = WEIGHTS.map((w) => ({ value: w, label: WEIGHT_LABEL[w] }));
+
+/** Appearance > Fonts (D12): families, the five area sizes, the two weights. */
+function fontDefs(): SettingDef[] {
+    return [
+        def({
+            id: "appearanceFontUi",
+            label: "UI font",
+            folder: "appearance/fonts",
+            control: { kind: "select", options: UI_FONTS.map((f) => ({ value: f, label: FONT_LABEL[f] })) },
+            default: DEFAULT_UI_FONT,
+            validate: isUiFont,
+        }),
+        def({
+            id: "appearanceFontNum",
+            label: "Numbers font",
+            folder: "appearance/fonts",
+            control: { kind: "select", options: NUM_FONTS.map((f) => ({ value: f, label: FONT_LABEL[f] })) },
+            default: DEFAULT_NUM_FONT,
+            validate: isNumFont,
+        }),
+        ...SIZE_AREAS.map((a) =>
+            def<number>({
+                id: SIZE_IDS[a.area],
+                label: a.label,
+                folder: "appearance/fonts",
+                control: { kind: "select", options: a.options.map((n) => ({ value: n, label: `${n}px` })) },
+                default: a.default,
+                validate: sizeValidator(a.area),
+            }),
+        ),
+        def({
+            id: "appearanceFontWeightData",
+            label: "Data weight",
+            folder: "appearance/fonts",
+            control: { kind: "radio", options: WEIGHT_OPTIONS },
+            default: DEFAULT_DATA_WEIGHT,
+            validate: isWeight,
+        }),
+        def({
+            id: "appearanceFontWeightLabel",
+            label: "Label weight",
+            folder: "appearance/fonts",
+            control: { kind: "radio", options: WEIGHT_OPTIONS },
+            default: DEFAULT_LABEL_WEIGHT,
+            validate: isWeight,
+        }),
+    ] as SettingDef[];
+}
+
 /** Every persisted setting, in tree order. */
 export const SETTINGS: readonly SettingDef[] = [
     def({
@@ -248,6 +328,24 @@ export const SETTINGS: readonly SettingDef[] = [
         control: { kind: "toggle", options: THEME_OPTIONS },
         default: DEFAULT_THEME,
         validate: isTheme,
+    }),
+    ...fontDefs(),
+    // Appearance > Colours (D13): one entry per theme key; the view shows the current theme's.
+    def({
+        id: "appearanceColorsCharbon",
+        label: "Charbon colours",
+        folder: "appearance/colours",
+        control: { kind: "textColours", theme: "charbon" },
+        default: NO_COLOURS,
+        validate: isColourRecord,
+    }),
+    def({
+        id: "appearanceColorsClassicWhite",
+        label: "Classic White colours",
+        folder: "appearance/colours",
+        control: { kind: "textColours", theme: "classic-white" },
+        default: NO_COLOURS,
+        validate: isColourRecord,
     }),
     def({
         id: "headerLabelMode",
@@ -475,7 +573,7 @@ export const MAIN_ROOT_LABEL = "Settings";
 
 /**
  * The main Settings view's tree: FOLDERS nested by path, with every folder that has no
- * rows and no visible subfolder left out (Fonts and Colours until P21-6, the Book Reader).
+ * rows and no visible subfolder left out (the Book Reader).
  * Nothing is dim in the main view.
  */
 export function mainTree(): ViewFolder {

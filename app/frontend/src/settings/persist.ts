@@ -28,6 +28,19 @@ export function settingKey(panel: string, setting: string): string {
 export const SETTING_KEYS = {
     // The terminal theme (P21-5, D11), read before the first render (settings/theme.ts).
     appearanceTheme: settingKey("appearance", "theme"),
+    // Fonts (P21-6, D12): families, the five area sizes and the two weights (settings/appearance.ts).
+    appearanceFontUi: settingKey("appearance", "font.ui"),
+    appearanceFontNum: settingKey("appearance", "font.num"),
+    appearanceFontSizeTable: settingKey("appearance", "font.sizeTable"),
+    appearanceFontSizeEntry: settingKey("appearance", "font.sizeEntry"),
+    appearanceFontSizeLabel: settingKey("appearance", "font.sizeLabel"),
+    appearanceFontSizeHeader: settingKey("appearance", "font.sizeHeader"),
+    appearanceFontSizeChart: settingKey("appearance", "font.sizeChart"),
+    appearanceFontWeightData: settingKey("appearance", "font.weightData"),
+    appearanceFontWeightLabel: settingKey("appearance", "font.weightLabel"),
+    // Text and market colours per theme (P21-6, D13): one object of role to #rrggbb each.
+    appearanceColorsCharbon: settingKey("appearance", "colors.charbon"),
+    appearanceColorsClassicWhite: settingKey("appearance", "colors.classic-white"),
     headerLabelMode: settingKey("header", "labelMode"),
     tapeLevels: settingKey("tape", "levels"),
     tapeTimeUnits: settingKey("tape", "timeUnits"),

@@ -15,8 +15,8 @@ afterEach(() => localStorage.clear());
 const ids = (path: string): SettingId[] => resetScope(path).map((d) => d.id);
 
 describe("resetScope", () => {
-    it("the root resets all 30", () => {
-        expect(resetScope("")).toHaveLength(30);
+    it("the root resets all 41", () => {
+        expect(resetScope("")).toHaveLength(41);
         expect(new Set(ids(""))).toEqual(new Set(SETTINGS.map((d) => d.id)));
     });
 
@@ -65,11 +65,22 @@ describe("resetScope", () => {
         expect(ids("")).toContain("depthWindowGeometry");
     });
 
-    it("an empty folder (Fonts and Colours until P21-6) resets nothing; Appearance resets the theme", () => {
-        expect(ids("appearance/fonts")).toEqual([]);
-        expect(ids("appearance/colours")).toEqual([]);
+    it("Fonts resets its nine keys, Colours both themes' sets, Appearance all three folders; an empty folder nothing", () => {
+        expect(ids("appearance/fonts")).toEqual([
+            "appearanceFontUi",
+            "appearanceFontNum",
+            "appearanceFontSizeTable",
+            "appearanceFontSizeEntry",
+            "appearanceFontSizeLabel",
+            "appearanceFontSizeHeader",
+            "appearanceFontSizeChart",
+            "appearanceFontWeightData",
+            "appearanceFontWeightLabel",
+        ]);
+        expect(ids("appearance/colours")).toEqual(["appearanceColorsCharbon", "appearanceColorsClassicWhite"]);
         expect(ids("trading/bookReader")).toEqual([]);
-        expect(ids("appearance")).toEqual(["appearanceTheme"]);
+        expect(ids("appearance")).toHaveLength(12);
+        expect(ids("appearance")[0]).toBe("appearanceTheme");
         expect(ids("appearance/theme")).toEqual(["appearanceTheme"]);
         expect(ids("")).toContain("appearanceTheme");
     });
@@ -82,9 +93,9 @@ describe("resetSettings removes exactly its scope's keys", () => {
         localStorage.setItem("someone-else", "keep too");
     };
 
-    it("a root reset removes the 30 registry keys and no other entry", () => {
+    it("a root reset removes the 41 registry keys and no other entry", () => {
         seedAll();
-        expect(localStorage.length).toBe(32);
+        expect(localStorage.length).toBe(43);
         resetSettings(resetScope(""));
         for (const k of Object.values(SETTING_KEYS)) expect(localStorage.getItem(k), k).toBeNull();
         expect(localStorage.length).toBe(2);
@@ -100,7 +111,7 @@ describe("resetSettings removes exactly its scope's keys", () => {
         for (const k of [SETTING_KEYS.headerLabelMode, SETTING_KEYS.blotterTab, SETTING_KEYS.blotterStatusFilter, SETTING_KEYS.blotterOwnerFilter]) {
             expect(localStorage.getItem(k), k).not.toBeNull();
         }
-        expect(localStorage.length).toBe(32 - 2);
+        expect(localStorage.length).toBe(43 - 2);
     });
 });
 

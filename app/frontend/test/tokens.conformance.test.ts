@@ -166,6 +166,7 @@ describe("TS literals (F12): only the named allow-list", () => {
         "chartColors.ts": "the user-selectable palette, the per-ground candle defaults and inkOn's contrast ink",
         "heatmap/ramp.ts": "the heatmap ramp, interpolated numerically and drawn on a canvas",
         "heatmap/overlay.ts": "the order-flow overlay, drawn on a canvas",
+        "settings/appearance.ts": "each theme's colour defaults as the Colours chips show them, pinned to the theme blocks by a test",
     };
     /** Allowed inside an otherwise checked file: the named function and why. */
     const ALLOW_FN: Readonly<Record<string, { readonly fn: string; readonly why: string }>> = {

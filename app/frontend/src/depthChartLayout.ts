@@ -17,7 +17,8 @@ export const VIEW_H = 320;
 /**
  * Rendered size of the depth chart mid label in CSS pixels, in every view. It is the Chart
  * text area's --fs-chart-mid step (D12, P21-3); a conformance test keeps the two equal. The
- * size stays here because the tag box around the label is sized from it.
+ * size stays here because the tag box around the label is sized from it. It is the default;
+ * the Chart text setting feeds midLabelPx (settings/appearance.ts) to both this and the CSS.
  */
 export const MID_LABEL_PX = 13;
 
@@ -52,9 +53,13 @@ export interface MidLabelLayout {
     readonly bottom: number;
 }
 
-/** Tag geometry for a mid label of `chars` characters at the given render scale. */
-export function midLabelLayout(scale: number, chars: number): MidLabelLayout {
-    const fontSize = MID_LABEL_PX / (scale > 0 ? scale : 1);
+/**
+ * Tag geometry for a mid label of `chars` characters at the given render scale, drawn at
+ * `labelPx` CSS pixels: settings/appearance.midLabelPx of the Chart text size, which is
+ * MID_LABEL_PX at the default (P21-6).
+ */
+export function midLabelLayout(scale: number, chars: number, labelPx: number = MID_LABEL_PX): MidLabelLayout {
+    const fontSize = labelPx / (scale > 0 ? scale : 1);
     const boxH = fontSize * 1.5;
     const boxW = Math.max(1, chars) * fontSize * NUM_ADVANCE + fontSize;
     const boxY = TAG_TOP;

@@ -120,7 +120,8 @@ describe("Book Reader (P21-2, §9, §4)", () => {
         // P21-3: the charcoal --line-strong edge, the §4 glint and the 10px small table size on tokens.
         expect(btn).toContain("border: 1px solid var(--line-strong)");
         expect(btn).toContain("inset 0 1px 0 var(--glint)");
-        expect(btn).toContain("height: 18px");
+        // 18px at the default Tables size, derived from it (P21-6).
+        expect(btn).toContain("height: round(calc(var(--fs-table) * 18 / 11), 1px)");
         expect(btn).toContain("font-size: var(--fs-table-sm)");
         expect(btn).toContain("font-family: var(--sans)");
         expect(btn).toContain("position: absolute");

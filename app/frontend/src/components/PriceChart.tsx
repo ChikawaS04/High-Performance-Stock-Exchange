@@ -134,7 +134,7 @@ import type { MaLine } from "./MovingAverageLayer";
 import { movingAverage } from "../indicators/movingAverages";
 import type { MaKind } from "../indicators/movingAverages";
 import { paramValue } from "../indicatorParams";
-import { FOOTPRINT_SLOT, footprintBar, footprintRowStep, rowAt } from "../footprint";
+import { FOOTPRINT_ROW_MIN_PX, FOOTPRINT_SLOT, footprintBar, footprintRowStep, rowAt } from "../footprint";
 import { TICK_PX } from "../prices";
 import { profileStats } from "../indicators/volumeProfile";
 import { HeatmapLayer } from "./HeatmapLayer";
@@ -153,12 +153,13 @@ import {
     yOfPx,
 } from "../heatmap/layout";
 import type { HeatView, PriceDomain, RowGrid } from "../heatmap/layout";
-import { bubbleMarks, drawOverlay, hitBubble, quotePaths } from "../heatmap/overlay";
+import { bubbleMarks, drawOverlay, hitBubble, quotePaths, readHeatColours } from "../heatmap/overlay";
 import type { BubbleMark } from "../heatmap/overlay";
 import { useHeatmapSettings } from "../heatmap/heatmapSettings";
 import { recordPaint } from "../heatmap/perfStats";
 import { lockSelection } from "../selectionLock";
 import { THEME_ATTR, islandFor, useTheme } from "../settings/theme";
+import { appearanceCss, chartTextScale, useAppearance, useChartTextPx } from "../settings/appearance";
 
 /** The nominal drawing size, used until the plot is measured. */
 const NOMINAL_W = 720;
@@ -168,8 +169,6 @@ const PAD_R = 64; // room for the right-hand price axis labels and the last tag
 // The readout strip sits above the plot, in the top padding, so no bar, footprint cell,
 // price level or indicator line can ever run under it (P19-10 follow-up).
 const PAD_T = 24;
-/** The readout's vertical centre: the middle of the strip above the plot. */
-const READOUT_Y = PAD_T / 2;
 const PAD_B = 26; // room for the x time labels
 const TAG_H = 18;
 const TAG_W = 58;
@@ -191,15 +190,49 @@ export interface PriceChartLayout {
 }
 
 /**
+ * The text-bearing geometry at a Chart text scale `k` (settings/appearance.chartTextScale,
+ * 1 at the default 10px): the strips and tags that hold chart text grow with it, so no
+ * label clips (P21-6). Exact at k = 1.
+ */
+export interface ChartTextGeometry {
+    readonly padR: number;
+    readonly padT: number;
+    readonly padB: number;
+    readonly readoutY: number;
+    readonly tagH: number;
+    readonly tagW: number;
+    readonly dateH: number;
+    readonly orderTagH: number;
+    /** Approximate px advance of one character of order-tag text. */
+    readonly orderCharW: number;
+}
+
+export function chartTextGeometry(k: number): ChartTextGeometry {
+    const padT = PAD_T * k;
+    return {
+        padR: PAD_R * k,
+        padT,
+        padB: PAD_B * k,
+        readoutY: padT / 2,
+        tagH: TAG_H * k,
+        tagW: TAG_W * k,
+        dateH: DATE_H * k,
+        orderTagH: ORDER_TAG_H * k,
+        orderCharW: ORDER_CHAR_W * k,
+    };
+}
+
+/**
  * The plot rectangle and axis densities for a drawing of `w` x `h` units. At the
  * nominal 720 x 300 this is exactly the pre-resize layout; a larger box gets more
- * gridlines, a smaller one fewer.
+ * gridlines, a smaller one fewer. `k` is the Chart text scale (1 by default).
  */
-export function priceChartLayout(w: number, h: number): PriceChartLayout {
-    const VIEW_W = Math.max(w, PAD_L + PAD_R + 40);
-    const VIEW_H = Math.max(h, PAD_T + PAD_B + 40);
-    const PLOT_W = VIEW_W - PAD_L - PAD_R;
-    const PLOT_H = VIEW_H - PAD_T - PAD_B;
+export function priceChartLayout(w: number, h: number, k = 1): PriceChartLayout {
+    const g = chartTextGeometry(k);
+    const VIEW_W = Math.max(w, PAD_L + g.padR + 40);
+    const VIEW_H = Math.max(h, g.padT + g.padB + 40);
+    const PLOT_W = VIEW_W - PAD_L - g.padR;
+    const PLOT_H = VIEW_H - g.padT - g.padB;
     return {
         VIEW_W,
         VIEW_H,
@@ -207,8 +240,8 @@ export function priceChartLayout(w: number, h: number): PriceChartLayout {
         PLOT_H,
         PLOT_LEFT: PAD_L,
         PLOT_RIGHT: PAD_L + PLOT_W,
-        PLOT_TOP: PAD_T,
-        PLOT_BOTTOM: PAD_T + PLOT_H,
+        PLOT_TOP: g.padT,
+        PLOT_BOTTOM: g.padT + PLOT_H,
         yTarget: Math.min(12, Math.max(3, Math.round(PLOT_H / 43))),
         xTarget: Math.min(12, Math.max(2, Math.round(PLOT_W / 130))),
     };
@@ -338,10 +371,11 @@ const NO_TRADES: readonly TapeEntry[] = [];
 const NO_DEPTH = new DepthRecorder();
 /** Order tag height, and the gap kept between a tag and the price axis. */
 const ORDER_TAG_H = 14;
+const ORDER_CHAR_W = 6.1;
 
-/** Approximate width of an order tag: 10px --num label plus padding and an arrow when pinned. */
-function orderTagWidth(label: string, pinned: boolean): number {
-    return (label.length + (pinned ? 2 : 0)) * 6.1 + 10;
+/** Approximate width of an order tag: its --num label plus padding and an arrow when pinned. */
+function orderTagWidth(label: string, pinned: boolean, charW = ORDER_CHAR_W): number {
+    return (label.length + (pinned ? 2 : 0)) * charW + 10;
 }
 
 /** One placed fill marker: its point in drawing units (the triangle's centre). */
@@ -460,9 +494,13 @@ export function PriceChart({
     const [plotEl, setPlotEl] = useState<HTMLDivElement | null>(null);
     const box = useBoxSize(plotEl, fit);
     const measured = fit && box.w > 0 && box.h > 0;
+    // Chart text (P21-6): the text-bearing strips and tags scale with the size setting.
+    const textK = chartTextScale(useChartTextPx());
+    const { tagH, tagW, dateH, orderTagH, orderCharW, readoutY } = chartTextGeometry(textK);
     const { VIEW_W, VIEW_H, PLOT_W, PLOT_H, PLOT_LEFT, PLOT_RIGHT, PLOT_TOP, PLOT_BOTTOM } = priceChartLayout(
         measured ? box.w : NOMINAL_W,
         measured ? box.h : NOMINAL_H,
+        textK,
     );
 
     const ink = inkFor(bg);
@@ -620,11 +658,17 @@ export function PriceChart({
         () => (heat !== null && heatSettings.trades ? bubbleMarks(heatTrades, heat.view, heat.grid) : []),
         [heat, heatSettings.trades, heatTrades],
     );
+    // The overlay's colours are the market tokens on the plot (the Charbon island under
+    // Classic White), read at paint time; a theme or colour change makes a new overlay,
+    // which repaints the canvas (P21-6).
+    const appearanceKey = appearanceCss(useAppearance());
     const heatOverlay = useMemo(() => {
         if (heat === null) return undefined;
         const paths = quotePaths(quotes, heat.view, heat.grid);
-        return (ctx: CanvasRenderingContext2D): void => drawOverlay(ctx, heat.view, paths, heatBubbles);
-    }, [heat, quotes, heatBubbles]);
+        return (ctx: CanvasRenderingContext2D): void => drawOverlay(ctx, heat.view, paths, heatBubbles, readHeatColours(plotEl));
+        // theme and appearanceKey stand in for the computed tokens the overlay reads.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [heat, quotes, heatBubbles, plotEl, theme, appearanceKey]);
 
     // ---- Candle geometry: the selected series inside the zoom and pan window. ----
     const sizeNs = barSizeNs(barSize);
@@ -635,7 +679,7 @@ export function PriceChart({
         if (view === null) return null;
         const { dMin, dMax } = view;
         // Footprint rows: ticks per row so a row is tall enough for its text (P19-5).
-        const fpStep = footprintMode ? footprintRowStep(dMax > dMin ? (priceH * TICK_PX) / (dMax - dMin) : 0) : 1;
+        const fpStep = footprintMode ? footprintRowStep(dMax > dMin ? (priceH * TICK_PX) / (dMax - dMin) : 0, FOOTPRINT_ROW_MIN_PX * textK) : 1;
         const yOf = (px: number): number => priceBottom - ((px - dMin) / (dMax - dMin)) * priceH;
         const xOfSlot = (slot: number): number => PLOT_LEFT + slotCentre(view, slot);
         const bw = bodyWidth(view);
@@ -1191,7 +1235,7 @@ export function PriceChart({
         candle !== null ? candle.newest.close : line !== null ? line.newest.px : tape.length > 0 ? tape[0].pricePx : null;
     const lastY = lastPx !== null ? yOf(lastPx) : priceTop;
     const lastDir = candle !== null ? dirOf(candle.newest) : null;
-    const tagY = Math.max(priceTop + TAG_H / 2, Math.min(priceBottom - TAG_H / 2, lastY));
+    const tagY = Math.max(priceTop + tagH / 2, Math.min(priceBottom - tagH / 2, lastY));
     const lastHex = lastDir === null ? lineColor : candleInk[lastDir];
 
     // Price labels clear of the volume pane's separator and labels (decision 3).
@@ -1221,17 +1265,17 @@ export function PriceChart({
             vwapPts = ps.length > 1 ? ps.join(" ") : null;
         }
     }
-    const vwapTagY = vwapPts !== null ? placeVwapTag(tagY, yOf(vwapNow), priceTop, priceBottom, TAG_H) : null;
+    const vwapTagY = vwapPts !== null ? placeVwapTag(tagY, yOf(vwapNow), priceTop, priceBottom, tagH) : null;
 
     // Working order lines (P18-3): a limit dashed at its price, a peg dotted at the mid,
     // an off-domain order pinned to the edge as a tag with an arrow. Never widen the domain.
     const orderLines = ordersOn ? placeOrderLines(working, venueMid(bestBid, bestAsk), dMin, dMax) : [];
-    const orderYs = orderTagYs(orderLines, yOf, priceTop, priceBottom, ORDER_TAG_H);
+    const orderYs = orderTagYs(orderLines, yOf, priceTop, priceBottom, orderTagH);
     const canDrag = (o: OrderLine): boolean => o.draggable && onReprice !== undefined && !repricing.includes(o.clOrdId);
     // The ghost line of a drag in progress, at its snapped price, clamped to the price area.
     const ghostY = orderDrag !== null ? Math.max(priceTop, Math.min(priceBottom, yOf(orderDrag.ghostPx))) : null;
     const ghostLabel = orderDrag !== null ? formatPrice(orderDrag.ghostPx) : "";
-    const ghostW = orderTagWidth(ghostLabel, false);
+    const ghostW = orderTagWidth(ghostLabel, false, orderCharW);
     // The popup reads the live book and working list, so a crossing or a fill while it is open shows at once.
     const modifyView: ModifyRequest | null =
         modify !== null ? { ...modify, marketable: isMarketable(modify.side, modify.newPx, bestBid, bestAsk) } : null;
@@ -1448,14 +1492,14 @@ export function PriceChart({
                                         x={l.left}
                                         y={PLOT_BOTTOM + 4}
                                         width={l.w}
-                                        height={DATE_H}
+                                        height={dateH}
                                     />
                                     <text
                                         className="price-chart__date"
                                         data-testid="price-chart-x-label"
                                         data-date="true"
                                         x={l.left + l.w / 2}
-                                        y={PLOT_BOTTOM + 4 + DATE_H / 2}
+                                        y={PLOT_BOTTOM + 4 + dateH / 2}
                                         dominantBaseline="middle"
                                         textAnchor="middle"
                                     >
@@ -1602,7 +1646,7 @@ export function PriceChart({
                                 const side = o.side === "BUY" ? "buy" : "sell";
                                 const y = orderYs[i];
                                 const text = o.pin === null ? o.label : `${o.pin === "top" ? "▲" : "▼"} ${o.label}`;
-                                const w = orderTagWidth(o.label, o.pin !== null);
+                                const w = orderTagWidth(o.label, o.pin !== null, orderCharW);
                                 const x = PLOT_RIGHT - 2 - w;
                                 return (
                                     <g key={o.clOrdId} data-order-id={o.clOrdId}>
@@ -1642,9 +1686,9 @@ export function PriceChart({
                                             <rect
                                                 className={`price-chart__order-tagbg price-chart__order-tagbg--${side}`}
                                                 x={x}
-                                                y={y - ORDER_TAG_H / 2}
+                                                y={y - orderTagH / 2}
                                                 width={w}
-                                                height={ORDER_TAG_H}
+                                                height={orderTagH}
                                                 rx="2"
                                             />
                                             <text
@@ -1670,9 +1714,9 @@ export function PriceChart({
                             <rect
                                 className={`price-chart__tagbg price-chart__tagbg--${lastDir}`}
                                 x={PLOT_RIGHT + 1}
-                                y={tagY - TAG_H / 2}
-                                width={TAG_W}
-                                height={TAG_H}
+                                y={tagY - tagH / 2}
+                                width={tagW}
+                                height={tagH}
                                 rx="2"
                             />
                             <text
@@ -1689,7 +1733,7 @@ export function PriceChart({
                         </g>
                     ) : (
                         <g data-testid="price-chart-tag">
-                            <rect x={PLOT_RIGHT + 1} y={tagY - TAG_H / 2} width={TAG_W} height={TAG_H} rx="2" fill={lineColor} />
+                            <rect x={PLOT_RIGHT + 1} y={tagY - tagH / 2} width={tagW} height={tagH} rx="2" fill={lineColor} />
                             <text
                                 className="price-chart__tag"
                                 data-testid="price-chart-tag-text"
@@ -1709,9 +1753,9 @@ export function PriceChart({
                             <rect
                                 className="price-chart__tagbg price-chart__tagbg--vwap"
                                 x={PLOT_RIGHT + 1}
-                                y={vwapTagY - TAG_H / 2}
-                                width={TAG_W}
-                                height={TAG_H}
+                                y={vwapTagY - tagH / 2}
+                                width={tagW}
+                                height={tagH}
                                 rx="2"
                             />
                             <text
@@ -1738,9 +1782,9 @@ export function PriceChart({
                             <rect
                                 className={`price-chart__order-tagbg price-chart__order-tagbg--${orderDrag.side === "BUY" ? "buy" : "sell"}`}
                                 x={PLOT_RIGHT - 2 - ghostW}
-                                y={ghostY - ORDER_TAG_H / 2}
+                                y={ghostY - orderTagH / 2}
                                 width={ghostW}
-                                height={ORDER_TAG_H}
+                                height={orderTagH}
                                 rx="2"
                             />
                             <text
@@ -1761,7 +1805,7 @@ export function PriceChart({
                         className="price-chart__readout"
                         data-testid="price-chart-readout"
                         x={PLOT_LEFT}
-                        y={READOUT_Y}
+                        y={readoutY}
                         dominantBaseline="middle"
                         pointerEvents="none"
                     >
@@ -1816,9 +1860,9 @@ export function PriceChart({
                                     />
                                     <rect
                                         x={PLOT_RIGHT + 1}
-                                        y={cross.py - TAG_H / 2}
-                                        width={TAG_W}
-                                        height={TAG_H}
+                                        y={cross.py - tagH / 2}
+                                        width={tagW}
+                                        height={tagH}
                                         rx="2"
                                         fill={crossTagFill}
                                     />

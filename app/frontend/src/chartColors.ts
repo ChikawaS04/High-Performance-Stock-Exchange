@@ -139,6 +139,8 @@ export interface ChartColors {
     readonly recent: readonly string[];
     /** Set one colour; a hex pick also goes to the front of Recent. "line" only for fill. */
     readonly pick: (setting: ColorSetting, value: string) => void;
+    /** Put a hex at the front of the one shared Recent list (the Appearance colours use it too). */
+    readonly addRecent: (hex: string) => void;
     /** Reset colors: up, down, line, fill and wicks back to their defaults. Recent stays. */
     readonly resetColors: () => void;
 }
@@ -186,6 +188,10 @@ export function useChartColors(): ChartColors {
         setRecent(pushRecent(recent, value));
     };
 
+    const addRecent = (hex: string): void => {
+        if (isHexColor(hex)) setRecent(pushRecent(recent, hex));
+    };
+
     const resetColors = (): void => {
         setCandleUp(DEFAULT_CANDLE);
         setCandleDown(DEFAULT_CANDLE);
@@ -208,6 +214,7 @@ export function useChartColors(): ChartColors {
         setWicks,
         recent,
         pick,
+        addRecent,
         resetColors,
     };
 }

@@ -79,6 +79,7 @@ import { Header } from "./components/Header";
 import { Navbar } from "./components/Navbar";
 import { OrderToasts } from "./components/OrderToasts";
 import { MainSettingsView } from "./components/MainSettingsView";
+import { useAppearanceSync } from "./settings/appearance";
 import { useThemeSync } from "./settings/theme";
 import { TradingPage } from "./pages/TradingPage";
 import { ChartsPage } from "./pages/ChartsPage";
@@ -88,6 +89,8 @@ import "./styles/terminal.css";
 export default function App() {
     // The terminal theme on <html>, following the setting live (P21-5, D11).
     useThemeSync();
+    // Fonts, sizes and text and market colours, live (P21-6, D12 and D13).
+    useAppearanceSync();
     const { state, send, dispatchLocal, depth } = useOrderBook();
     const { openPx } = useIgnitionPrice();
     const navigate = useNavigate();

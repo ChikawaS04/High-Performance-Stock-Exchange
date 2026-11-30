@@ -24,9 +24,10 @@ import type { SettingDef } from "../src/settings/registry";
 const KEYS = Object.values(SETTING_KEYS);
 
 describe("the registry holds every persisted key exactly once", () => {
-    it("has 30 entries, one per SETTING_KEYS member, and no other key", () => {
-        expect(KEYS).toHaveLength(30);
-        expect(SETTINGS).toHaveLength(30);
+    it("has 41 entries, one per SETTING_KEYS member, and no other key", () => {
+        // 30 to P21-5, plus nine font keys and two per-theme colour keys (P21-6).
+        expect(KEYS).toHaveLength(41);
+        expect(SETTINGS).toHaveLength(41);
         for (const k of KEYS) expect(SETTINGS.filter((d) => d.key === k)).toHaveLength(1);
         for (const d of SETTINGS) expect(KEYS).toContain(d.key);
     });
@@ -100,10 +101,11 @@ describe("internal and rowless entries", () => {
         }
     });
 
-    it("rowless entries never render a row; 25 entries do", () => {
+    it("rowless entries never render a row; 36 entries do", () => {
+        // 25 to P21-5, plus nine font rows and the two colour sets (one shows per theme).
         const all = FOLDERS.flatMap((f) => rowsIn(f.path));
         expect(all.some(isRowless)).toBe(false);
-        expect(all).toHaveLength(25);
+        expect(all).toHaveLength(36);
     });
 
     it("only recent colours and the two window geometries reset with their own folder alone", () => {
@@ -137,14 +139,14 @@ describe("folders", () => {
         }
     });
 
-    it("the main tree hides folders with no rows: Fonts and Colours (until P21-6) and the Book Reader", () => {
+    it("the main tree hides folders with no rows: the Book Reader (Fonts and Colours show from P21-6)", () => {
         const shown = flatten(mainTree()).map((x) => x.folder.path);
-        expect(shown).not.toContain("appearance/fonts");
-        expect(shown).not.toContain("appearance/colours");
         expect(shown).not.toContain("trading/bookReader");
         expect(shown).toEqual([
             "appearance",
             "appearance/theme",
+            "appearance/fonts",
+            "appearance/colours",
             "trading",
             "trading/header",
             "trading/blotter",

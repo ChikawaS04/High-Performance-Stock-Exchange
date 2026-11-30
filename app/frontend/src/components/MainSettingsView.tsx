@@ -47,6 +47,8 @@ import {
     scopeLabel,
 } from "../settings/registry";
 import type { SettingDef } from "../settings/registry";
+import { COLOUR_ROLES, effectiveColour, useThemeColours } from "../settings/appearance";
+import { useTheme } from "../settings/theme";
 import { resetSetting, usePersistentSetting } from "../settings/usePersistentSetting";
 import { ColorRow } from "./ColorPalette";
 import { IndicatorRows, settingsRowClass } from "./IndicatorRows";
@@ -66,6 +68,16 @@ export function resetMainSettingsFolder(): void {
 /** Reset every setting in a scope to its default (pure order: registry order). */
 export function resetSettings(defs: readonly SettingDef[]): void {
     for (const d of defs) resetSetting(d.key, d.default);
+}
+
+/**
+ * The scope a Reset to defaults names. The Colours folder holds both themes' colour keys
+ * and resets both, so it says so; so does Appearance, which contains it (P21-6).
+ */
+export function resetScopeText(path: string, label: string): string {
+    if (path === "appearance/colours") return `${label} (both themes)`;
+    if (path === "appearance") return `${label} (colours of both themes)`;
+    return label;
 }
 
 /** A toggle, radio set or single-select row, bound to its own key. */
@@ -102,7 +114,11 @@ function SimpleRow({ def }: { readonly def: SettingDef }) {
                 menuTestId={`${P}-${def.id}`}
                 options={c.options.map((o) => ({ value: String(o.value), label: o.label }))}
                 value={String(value)}
-                onChange={setValue}
+                // Map the trigger's string back to the option's own value (the sizes are numbers).
+                onChange={(s) => {
+                    const o = c.options.find((x) => String(x.value) === s);
+                    if (o !== undefined) setValue(o.value);
+                }}
             />
         );
     }
@@ -115,7 +131,8 @@ export interface MainSettingsViewProps {
 
 export function MainSettingsView({ onClose }: MainSettingsViewProps) {
     const [path, setPath] = useState<string>(() => lastPath);
-    const [palette, setPalette] = useState<ColorSetting | null>(null);
+    // The open colour palette: a chart role, or "appearance-<role>" for a Colours row.
+    const [palette, setPalette] = useState<string | null>(null);
     const [confirming, setConfirming] = useState(false);
     const resetRef = useRef<HTMLButtonElement>(null);
 
@@ -126,6 +143,11 @@ export function MainSettingsView({ onClose }: MainSettingsViewProps) {
     // Mounted so its keys have a live instance here; its rows are SimpleRows.
     useHeatmapSettings();
     const surfaceSettings = (s: "page" | "window"): ChartSettings => (s === "page" ? page : win);
+    const [theme] = useTheme();
+    // Both sets stay live (a hook keyed by the theme would keep the first theme's value).
+    const charbonColours = useThemeColours("charbon");
+    const whiteColours = useThemeColours("classic-white");
+    const themeColours = theme === "charbon" ? charbonColours : whiteColours;
 
     const go = (to: string): void => {
         setPalette(null);
@@ -134,7 +156,7 @@ export function MainSettingsView({ onClose }: MainSettingsViewProps) {
     };
 
     const current = resolveFolder(tree, path);
-    const scope = current.path === "" ? "all settings" : scopeLabel(crumbs(tree, current.path));
+    const scope = resetScopeText(current.path, current.path === "" ? "all settings" : scopeLabel(crumbs(tree, current.path)));
 
     const closeConfirm = (): void => {
         setConfirming(false);
@@ -238,6 +260,36 @@ export function MainSettingsView({ onClose }: MainSettingsViewProps) {
                     </div>
                 );
             }
+            case "textColours":
+                // Only the current theme's set shows; switching theme swaps it (D13).
+                if (c.theme !== theme) return null;
+                return (
+                    <div key={def.id} data-testid={`${P}-colours-${theme}`}>
+                        {COLOUR_ROLES.map(({ role, label }) => {
+                            const id = `appearance-${role}`;
+                            const hex = effectiveColour(themeColours.colours, role, theme);
+                            return (
+                                <ColorRow
+                                    key={role}
+                                    label={label}
+                                    prefix={`${P}-colour-${role}`}
+                                    hex={hex}
+                                    value={hex}
+                                    disabled={false}
+                                    open={palette === id}
+                                    onToggle={() => setPalette((q) => (q === id ? null : id))}
+                                    onClose={() => setPalette(null)}
+                                    recent={colors.recent}
+                                    onPick={(v) => {
+                                        themeColours.setColour(role, v);
+                                        colors.addRecent(v);
+                                    }}
+                                    rowClass={settingsRowClass(false)}
+                                />
+                            );
+                        })}
+                    </div>
+                );
             case "action":
                 return (
                     <div key={def.id} className={settingsRowClass(false)} data-testid={`${P}-${def.id}-row`}>

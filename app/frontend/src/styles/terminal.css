@@ -159,8 +159,8 @@
     /* ---- brand (§15) --------------------------------------------------------- */
     --brand-amber: #ffa028;
     --brand-amber-light: #c87a14;
-    --brand-direct: var(--text);        /* the title bar lockup (§15.2, §15.7) */
-    --brand-route: var(--label);
+    --brand-direct: #d8d8d8;            /* the title bar lockup (§15.2, §15.7); literal so no user colour reaches it */
+    --brand-route: #ffffff;
     --brand-arrow: var(--brand-amber);
 
     /* ---- gridlines (Classic White's cell borders; none in Charbon) ----------- */
@@ -387,7 +387,7 @@
     --fs-chart-mid: calc(var(--fs-chart) * 13 / 10);   /* depthChartLayout MID_LABEL_PX mirrors it */
 
     /* ---- metrics ------------------------------------------------------------- */
-    --titlebar-h: 24px;
+    --titlebar-h: round(calc(var(--fs-header) * 24 / 11), 1px);
     --gap: 8px;
     --radius: 0;
     --radius-control: 3px;              /* controls (§4) */
@@ -506,7 +506,7 @@ body {
     display: flex;
     align-items: stretch;
     flex: 0 0 auto;
-    height: 18px;
+    height: round(calc(var(--fs-label) * 18 / 10), 1px);
     background: var(--head);
     border-top: 1px solid var(--line);
     box-shadow: inset 0 1px 0 var(--footer-glint);
@@ -590,7 +590,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    height: 22px;
+    height: round(calc(var(--fs-label) * 22 / 10), 1px);
     padding: 0 10px;
     border: 1px solid var(--line-strong);
     border-radius: 3px;
@@ -629,7 +629,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
     position: relative;
     width: 100%;
     min-width: 0;
-    height: 30px;
+    height: round(calc(var(--fs-header) * 30 / 11), 1px);
     background: var(--head);
     border-bottom: 1px solid var(--line);
 }
@@ -685,6 +685,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
 /* Values: white, normal weight, --num tabular, the blotter row-data treatment. */
 .header__value {
     font-family: var(--num);
+    font-variant-numeric: tabular-nums;
     font-size: var(--fs-header);
     font-weight: var(--fw-data);
     color: var(--value);
@@ -764,7 +765,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
 }
 
 .header-settings__head {
-    height: 26px;
+    height: round(calc(var(--fs-label) * 26 / 10), 1px);
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -786,7 +787,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
     background: var(--pop-head);
     cursor: pointer;
     width: 24px;
-    height: 24px;
+    height: round(calc(var(--fs-label) * 24 / 10), 1px);
     border-radius: 0;
     color: var(--exit-x);
     font-size: var(--fs-exit-pop);
@@ -1045,7 +1046,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
     min-height: 0;
     font-size: var(--fs-table-lg);
     /* Single source for the row height. */
-    --depth-row-h: 22px;
+    --depth-row-h: round(calc(var(--fs-table) * 22 / 11), 1px);
 }
 
 /* Book Reader header band: the title only (P21-2 removed the depth selector; no
@@ -1161,7 +1162,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
     appearance: none;
     display: inline-flex;
     align-items: center;
-    height: 18px;
+    height: round(calc(var(--fs-table) * 18 / 11), 1px);
     padding: 0 6px;
     border: 1px solid var(--line-strong);
     border-radius: 3px;
@@ -1438,8 +1439,15 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
     /* Single source for the tape's row height and the number of rows the scroll body
        shows before it scrolls: the 21st print is what engages the shared P8-3 scrollbar,
        mirroring the depth panes (--depth-row-h) and the blotter (--blotter-row-h). */
-    --tape-row-h: 26px;
+    --tape-row-h: round(calc(var(--fs-table) * 26 / 11), 1px);
     --tape-rows: 20;
+    /* Inside the tape the Tables size is the tape's unit (--tape-u, on .panel--tape), so the
+       shared Side class and the row height follow it; the tape's own sizes are steps of it. */
+    --fs-table: calc(var(--tape-u) * 11);
+    --fs-tape-2xs: calc(var(--tape-u) * 8);             /* 8px  arrow */
+    --fs-tape-xs: calc(var(--tape-u) * 9);              /* 9px  column heads */
+    --fs-tape-md: calc(var(--tape-u) * 12);             /* 12px change */
+    --fs-tape-lg: calc(var(--tape-u) * 13);             /* 13px rows */
 }
 
 /* Header band: TRADES title left, the standard settings gear pinned right.
@@ -1487,9 +1495,9 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
     position: sticky;
     top: 0;
     z-index: 2;
-    height: 24px;
+    height: round(calc(var(--fs-table) * 24 / 11), 1px);
     font-family: var(--sans);
-    font-size: var(--fs-table-xs);
+    font-size: var(--fs-tape-xs);
     font-weight: var(--fw-label);
     letter-spacing: 0.08em;
     text-transform: uppercase;
@@ -1518,19 +1526,19 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
    6, price 8, size 8, side 10/12), so caption and values line up and the auto columns
    size identically from either. */
 .trade-tape__head-time {
-    padding-right: 6px;
+    padding-right: calc(var(--tape-u) * 6);
 }
 .trade-tape__head-chg {
-    padding: 0 6px;
+    padding: 0 calc(var(--tape-u) * 6);
 }
 .trade-tape__head-price {
-    padding: 0 8px;
+    padding: 0 calc(var(--tape-u) * 8);
 }
 .trade-tape__head-qty {
-    padding: 0 8px;
+    padding: 0 calc(var(--tape-u) * 8);
 }
 .trade-tape__head-side {
-    padding: 0 12px 0 10px;
+    padding: 0 calc(var(--tape-u) * 12) 0 calc(var(--tape-u) * 10);
 }
 
 /* Scrolling body: the sunken well, and the grid that defines the shared columns. */
@@ -1559,7 +1567,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
     height: var(--tape-row-h);
     font-family: var(--num);
     font-variant-numeric: tabular-nums;
-    font-size: var(--fs-table-lg);
+    font-size: var(--fs-tape-lg);
 }
 
 /* Zebra striping (allowed here, §9): alternate rows take --zebra.
@@ -1573,11 +1581,11 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
    the counterpart to the side cell's right gutter. */
 .trade-tape__head-time,
 .trade-tape__time {
-    padding-left: 12px;
+    padding-left: calc(var(--tape-u) * 12);
 }
 
 .trade-tape__time {
-    padding-right: 6px;
+    padding-right: calc(var(--tape-u) * 6);
     color: var(--value);
 }
 
@@ -1598,23 +1606,23 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
     color: var(--value);
 }
 .trade-tape__price {
-    gap: 5px;
-    padding: 0 8px;
+    gap: calc(var(--tape-u) * 5);
+    padding: 0 calc(var(--tape-u) * 8);
 }
 .trade-tape__change {
-    padding: 0 6px;
-    font-size: var(--fs-table-md);
+    padding: 0 calc(var(--tape-u) * 6);
+    font-size: var(--fs-tape-md);
 }
 /* CHANGE % reserves the widest form ("-<0.0001%") so the column does not resize as
    prints step between two and four decimals (UI polish D1). */
 .trade-tape__change--pct {
-    min-width: calc(9ch + 12px);
+    min-width: calc(9ch + calc(var(--tape-u) * 12));
 }
 
 /* Direction arrow (▲ / ▼), coloured with the value; small so it doesn't crowd it.
    Price only — the change cells use a signed +/- in their text, not an arrow. */
 .trade-tape__arrow {
-    font-size: var(--fs-table-2xs);
+    font-size: var(--fs-tape-2xs);
     line-height: 1;
     display: inline-block;
 }
@@ -1640,7 +1648,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
 }
 
 .trade-tape__qty {
-    padding: 0 8px;
+    padding: 0 calc(var(--tape-u) * 8);
     text-align: right;
     color: var(--value);
 }
@@ -1657,7 +1665,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
     /* No negative margin now: the side column is the last subgrid track and reaches
        the card edge, so its wash bleeds to the edge on its own; the 12px right padding
        is the right gutter that insets the BUY/SELL text (matched by the SIDE caption). */
-    padding: 0 12px 0 10px;
+    padding: 0 calc(var(--tape-u) * 12) 0 calc(var(--tape-u) * 10);
 }
 
 /* Own trades: the --mine class hook is kept (markup + tests) but carries NO blue
@@ -1708,8 +1716,25 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
        (measured live in P21-3a; 8px with the old native bar). */
 .panel--tape {
     container: tape / inline-size;
+    /* The em in the steps below is this size (P21-6): each step is the 10px of border and
+       scrollbar plus the measured columns, which scale with the Tables size, so a step
+       at 11px reads calc(10px + Nem / 11) = the px value above. */
+    font-size: var(--fs-table);
+    /* The tape's unit (P21-6): one px at the default Tables size. Every tape type size and
+       gutter is a multiple of it, so the columns, their gutters and the steps scale together.
+       Where even the four kept columns are wider than the shell (a large Tables size in the
+       narrow layout) it is capped so they fit: --tape-fit is those four columns' width in
+       units with the narrow gutters, measured per font set with four-digit sizes and own
+       prints in ms units. The cap never engages at the default size from 901px up. */
+    --tape-fit: 261;
+    --tape-u: min(calc(var(--fs-table) / 11), calc((100cqw - 10px) / var(--tape-fit)));
 }
-@container tape (width < 422px) {
+/* The wide font set: a monospace Numbers font, or IBM Plex Mono as the UI font
+   (data-tape-fit on <html>, set by settings/appearance.ts only then). */
+[data-tape-fit="wide"] .panel--tape {
+    --tape-fit: 278;
+}
+@container tape (width < calc(10px + 412em / 11)) {
     .trade-tape__rows {
         /* time | change % | price | size | side */
         grid-template-columns: 1fr auto auto auto auto;
@@ -1719,7 +1744,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
         display: none;
     }
 }
-@container tape (width < 360px) {
+@container tape (width < calc(10px + 350em / 11)) {
     .trade-tape__rows {
         /* time | price | size | side */
         grid-template-columns: 1fr auto auto auto;
@@ -1729,15 +1754,47 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
         display: none;
     }
 }
-@container tape (width < 291px) {
+@container tape (width < calc(10px + 281em / 11)) {
     .trade-tape__head-time,
     .trade-tape__time {
-        padding-left: 8px;
-        padding-right: 4px;
+        padding-left: calc(var(--tape-u) * 8);
+        padding-right: calc(var(--tape-u) * 4);
     }
     .trade-tape__head-side,
     .trade-tape__side {
-        padding: 0 8px;
+        padding: 0 calc(var(--tape-u) * 8);
+    }
+}
+/* The wide font set's steps (P21-6), from its widest measured columns at 11px with the
+   default set's margins: all six 427.05 (CHANGE $ goes below 438px), without CHANGE $
+   366.08 (CHANGE % below 377px), the four kept columns 289.28 (gutters narrow below 308px). */
+@container tape (width < calc(10px + 428em / 11)) {
+    [data-tape-fit="wide"] .trade-tape__rows {
+        grid-template-columns: 1fr auto auto auto auto;
+    }
+    [data-tape-fit="wide"] .trade-tape__head-chg--dollar,
+    [data-tape-fit="wide"] .trade-tape__change--dollar {
+        display: none;
+    }
+}
+@container tape (width < calc(10px + 367em / 11)) {
+    [data-tape-fit="wide"] .trade-tape__rows {
+        grid-template-columns: 1fr auto auto auto;
+    }
+    [data-tape-fit="wide"] .trade-tape__head-chg--pct,
+    [data-tape-fit="wide"] .trade-tape__change--pct {
+        display: none;
+    }
+}
+@container tape (width < calc(10px + 298em / 11)) {
+    [data-tape-fit="wide"] .trade-tape__head-time,
+    [data-tape-fit="wide"] .trade-tape__time {
+        padding-left: calc(var(--tape-u) * 8);
+        padding-right: calc(var(--tape-u) * 4);
+    }
+    [data-tape-fit="wide"] .trade-tape__head-side,
+    [data-tape-fit="wide"] .trade-tape__side {
+        padding: 0 calc(var(--tape-u) * 8);
     }
 }
 
@@ -1760,6 +1817,8 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
     border-radius: 4px;
     overflow: visible;   /* let the Qty pick-list escape the card */
     color: var(--text);
+    /* The em of the ticket's container queries is this size (P21-6). */
+    font-size: var(--fs-entry);
 }
 
 /* Dark-grey header band (the panel title lives here now). */
@@ -1826,7 +1885,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
 /* BID / MID / ASK: centred, sunken well, hairline-split cells. */
 .order-entry__chips {
     align-self: flex-start;
-    width: 340px;
+    width: max(340px, calc(var(--fs-entry) * 340 / 12));
     max-width: 100%;    /* centred strip; shrinks on a narrow panel */
     display: grid;
     grid-template-columns: repeat(3, 1fr);
@@ -1889,9 +1948,19 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
     gap: 8px;
 }
 
-/* Keep TIF / Type / Price / Qty / Display on one line in the Trading ticket. */
-.panel--entry .order-entry__controls {
-    flex-wrap: nowrap;
+/* The Trading ticket keeps TIF / Type / Price / Qty / Display and Submit on one line on a
+   wide card, where the fields shrink a little to fit, as they always have. On a narrower
+   card, or at a larger Order entry size, the row wraps at the fields' full widths (Qty
+   and Display wrap together, Submit last) instead of squeezing Submit until its label
+   breaks or it runs out of the card (P21-6, §6). The step is 510px of card at the default
+   12px, in em of the card's --fs-entry so it moves with the size: measured on P21-5, the
+   squeezed row first broke Submit's label below a 509px card (a 1390px viewport). Below
+   the default size neither the step nor the field widths shrink, since the triggers'
+   caret padding does not. */
+@container (min-width: max(510px, calc(510em / 12))) {
+    .panel--entry .order-entry__controls {
+        flex-wrap: nowrap;
+    }
 }
 
 /* Centre the quote strip and the controls only when the ticket is wide enough
@@ -1939,7 +2008,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
 }
 
 /* Price field: well with a stacked up/down stepper on its right edge. */
-.order-entry__control--price { width: 116px; }
+.order-entry__control--price { width: max(116px, calc(var(--fs-entry) * 116 / 12)); }
 .order-entry__price-row {
     display: flex;
     align-items: stretch;
@@ -1988,9 +2057,9 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
 .order-entry__step:disabled { opacity: 0.45; cursor: not-allowed; }
 
 /* Quantity column: well, presets, optional Display beneath. */
-.order-entry__control--tif { width: 64px; }
-.order-entry__control--ordtype { width: 112px; }
-.order-entry__control--qty { width: 80px; }
+.order-entry__control--tif { width: max(64px, calc(var(--fs-entry) * 64 / 12)); }
+.order-entry__control--ordtype { width: max(112px, calc(var(--fs-entry) * 112 / 12)); }
+.order-entry__control--qty { width: max(80px, calc(var(--fs-entry) * 80 / 12)); }
 
 /* ---- standard dropdown / combobox (DESIGN_SYSTEM.md §11.5) ------------------
    The shared FieldMenu (src/components/FieldMenu.tsx): one white scroll pick-list,
@@ -2138,7 +2207,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
 /* Display sits as its own small control to the right of Qty (limit orders only);
    kept narrow so it fits the empty space without widening the panel. */
 .order-entry__control--display {
-    width: 60px;
+    width: max(60px, calc(var(--fs-entry) * 60 / 12));
 }
 
 /* Submit: short, bottom-left, carries the side colour with the glint. */
@@ -2146,7 +2215,8 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
     appearance: none;
     align-self: flex-end;
     margin-left: auto;
-    width: 100px;
+    width: max(100px, calc(var(--fs-entry) * 100 / 12));
+    white-space: nowrap;
     padding: 6px 0;
     text-align: center;
     border-radius: var(--radius-control);
@@ -2201,8 +2271,8 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
        single inner element owns both axes rather than nesting a vertical scroller
        inside a horizontal one. --blotter-row-h is the single source for the
        header, row, and scroll-track height (mirrors P8-4's --depth-row-h), so the
-       three step in one rhythm and the columns stay aligned. */
-    --blotter-row-h: 26px;
+       three step in one rhythm and the columns stay aligned. It is declared once,
+       on the card rule below (P21-6), and derives from --fs-table. */
 }
 
 /* The bounded vertical scroll body. A fixed min-height reserves ~4-5 rows so the
@@ -2361,7 +2431,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
 .fix-inspector__close {
     flex-shrink: 0;
     width: 28px;
-    height: 28px;
+    height: round(calc(var(--fs-label) * 28 / 10), 1px);
     border: 0;
     border-radius: 0;
     background: var(--pop-head);
@@ -2433,6 +2503,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
     background: transparent;
     color: var(--value);
     font-family: var(--num);
+    font-variant-numeric: tabular-nums;
     font-size: var(--fs-table);
     text-align: left;
     cursor: pointer;
@@ -2449,6 +2520,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
 
 .fix-inspector__row-dir {
     font-family: var(--num);
+    font-variant-numeric: tabular-nums;
     font-size: var(--fs-table-xs);
     font-weight: var(--fw-label);
     letter-spacing: 0.06em;
@@ -2463,6 +2535,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
 
 .fix-inspector__row-label {
     font-family: var(--num);
+    font-variant-numeric: tabular-nums;
     font-size: var(--fs-table);
     color: var(--value);
 }
@@ -2516,6 +2589,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
     width: 100%;
     border-collapse: collapse;
     font-family: var(--num);
+    font-variant-numeric: tabular-nums;
     font-size: var(--fs-table);
 }
 
@@ -2585,7 +2659,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
     align-items: stretch;
     gap: 0;
     padding: 0;
-    height: 32px;
+    height: round(calc(var(--fs-label) * 32 / 10), 1px);
     background: var(--body);
     border-bottom: 1px solid var(--line);
 }
@@ -2834,7 +2908,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
        height: about the old default of 10 + 10 rows plus the header and spread bar. */
     .depth-ladder__viewport {
         flex: 0 0 auto;
-        height: calc(20 * var(--depth-row-h) + 52px);
+        height: calc(20 * var(--depth-row-h) + round(calc(var(--fs-table) * 52 / 11), 1px));
     }
     .panel--tape .trade-tape__empty {
         flex: 1;
@@ -3053,7 +3127,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
     display: flex;
     align-items: center;
     gap: 2px;
-    height: 24px;
+    height: round(calc(var(--fs-label) * 24 / 10), 1px);
     padding: 0 2px 0 10px;
     background: var(--head);
     border-bottom: 1px solid var(--pop-divider);
@@ -3088,7 +3162,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
     appearance: none;
     flex-shrink: 0;
     width: 22px;
-    height: 20px;
+    height: round(calc(var(--fs-label) * 20 / 10), 1px);
     border: 0;
     border-radius: 0;
     background: var(--pop-head);
@@ -3285,7 +3359,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
 
 /* The card. */
 .open-orders {
-    --blotter-row-h: 26px;
+    --blotter-row-h: round(calc(var(--fs-table) * 26 / 11), 1px);
     display: flex;
     flex-direction: column;
     min-height: 0;
@@ -3541,7 +3615,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
     right: 8px;
     transform: translateY(-50%);
     width: 30px;
-    height: 30px;
+    height: round(calc(var(--fs-label) * 30 / 10), 1px);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -3679,7 +3753,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
     right: 8px;
     transform: translateY(-50%);
     width: 30px;
-    height: 30px;
+    height: round(calc(var(--fs-label) * 30 / 10), 1px);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -3825,7 +3899,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
     font-weight: var(--fw-label-plain);
 }
 .settings-pop__head {
-    height: 26px;
+    height: round(calc(var(--fs-label) * 26 / 10), 1px);
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -3847,7 +3921,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
     background: var(--pop-head);
     cursor: pointer;
     width: 24px;
-    height: 24px;
+    height: round(calc(var(--fs-label) * 24 / 10), 1px);
     border-radius: 0;
     color: var(--exit-x);
     font-size: var(--fs-exit-pop);
@@ -3892,7 +3966,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    min-height: 28px;
+    min-height: round(calc(var(--fs-label) * 28 / 10), 1px);
 }
 .settings-pop__name {
     font-family: var(--sans);
@@ -4039,7 +4113,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
     flex-wrap: nowrap;
     align-items: center;
     gap: 10px;
-    min-height: 30px;
+    min-height: round(calc(var(--fs-label) * 30 / 10), 1px);
     padding: 0 8px;
     background: var(--head);
     border-bottom: 1px solid var(--band-line);
@@ -4082,7 +4156,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    height: 22px;
+    height: round(calc(var(--fs-label) * 22 / 10), 1px);
     padding: 0 8px;
     border: 1px solid var(--line-strong);
     border-radius: 3px;
@@ -4211,7 +4285,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    min-height: 30px;
+    min-height: round(calc(var(--fs-label) * 30 / 10), 1px);
     padding: 0 12px;
     border-bottom: 1px solid var(--crumb-line);
 }
@@ -4244,7 +4318,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
     align-items: center;
     gap: 10px;
     width: 100%;
-    min-height: 30px;
+    min-height: round(calc(var(--fs-label) * 30 / 10), 1px);
     padding: 0 6px;
     border: 0;
     border-bottom: 1px solid var(--entry-line);
@@ -4312,7 +4386,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    height: 20px;
+    height: round(calc(var(--fs-label) * 20 / 10), 1px);
     padding: 0 5px 0 3px;
     border: 1px solid var(--line);
     border-radius: 3px;
@@ -4320,6 +4394,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
     box-shadow: inset 0 1px 2px var(--sunk-shade);
     color: var(--text);
     font-family: var(--num);
+    font-variant-numeric: tabular-nums;
     font-size: var(--fs-label);
     cursor: pointer;
 }
@@ -4343,7 +4418,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
     box-shadow: 0 10px 28px var(--drop-shade);
     color: var(--label);
 }
-.color-pop__head { height: 24px; }
+.color-pop__head { height: round(calc(var(--fs-label) * 24 / 10), 1px); }
 .color-pop__grid {
     display: grid;
     grid-template-columns: repeat(6, 22px);
@@ -4379,7 +4454,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
 .color-pop__hexrow .color-pop__label { padding: 0; }
 .color-pop__hex {
     width: 96px;
-    height: 20px;
+    height: round(calc(var(--fs-label) * 20 / 10), 1px);
     box-sizing: border-box;
     padding: 0 6px;
     border: 1px solid var(--line);
@@ -4388,6 +4463,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
     box-shadow: inset 0 1px 2px var(--sunk-shade);
     color: var(--value);
     font-family: var(--num);
+    font-variant-numeric: tabular-nums;
     font-size: var(--fs-label-md);
     outline: none;
 }
@@ -4707,7 +4783,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
     appearance: none;
     flex-shrink: 0;
     width: 22px;
-    height: 20px;
+    height: round(calc(var(--fs-label) * 20 / 10), 1px);
     border: 0;
     border-radius: 0;
     background: var(--pop-head);
@@ -4768,7 +4844,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
 .order-toast__x {
     appearance: none;
     width: 20px;
-    height: 18px;
+    height: round(calc(var(--fs-label) * 18 / 10), 1px);
     padding: 0;
     border: 0;
     border-radius: 0;

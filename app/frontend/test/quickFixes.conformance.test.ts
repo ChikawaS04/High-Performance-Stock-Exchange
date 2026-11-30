@@ -115,11 +115,17 @@ describe("D3: the tape's free width sits on TIME", () => {
 });
 
 describe("F19: the tape drops CHANGE $ then CHANGE % instead of clipping", () => {
-    /** `@container tape (width < Npx)` to N; anything else is not a tape step. */
+    /**
+     * A tape step's width at the default Tables size (11px): `@container tape (width < Npx)`
+     * to N, and the P21-6 form `(width < calc(10px + Nem / 11))`, which scales the columns
+     * with the Tables size, to 10 + N. Anything else is not a tape step.
+     */
     const tapeStep = (at: readonly string[]): number | null => {
         for (const a of at) {
-            const m = /^@container tape \(width < (\d+(?:\.\d+)?)px\)$/.exec(a);
-            if (m !== null) return Number(m[1]);
+            const px = /^@container tape \(width < (\d+(?:\.\d+)?)px\)$/.exec(a);
+            if (px !== null) return Number(px[1]);
+            const em = /^@container tape \(width < calc\(10px \+ (\d+(?:\.\d+)?)em \/ 11\)\)$/.exec(a);
+            if (em !== null) return 10 + Number(em[1]);
         }
         return null;
     };

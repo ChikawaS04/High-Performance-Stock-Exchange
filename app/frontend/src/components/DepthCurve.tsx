@@ -43,6 +43,7 @@ import { buildDepthCurve, cumulate, type CurvePoint, type CumLevel } from "../de
 import { midpointPx, midpointLabel, formatPrice } from "../format";
 import type { BookState } from "../state/reducer";
 import { VIEW_W, VIEW_H, svgScale, midLabelLayout, clampTagX } from "../depthChartLayout";
+import { chartTextScale, midLabelPx, useChartTextPx } from "../settings/appearance";
 import { useBoxSize } from "../useBoxSize";
 
 export type DepthCurveVariant = "compact" | "full";
@@ -149,20 +150,25 @@ export function DepthCurve({ book, onPriceSelect, depth, variant = "full", unitP
     // Mid label (UI polish D3): sized in CSS pixels through the one MID_LABEL_PX
     // constant, so the regular panel and the expanded window render it alike. The
     // top band grows with the tag so it never collides with the plot.
+    // Chart text (P21-6): the mid label is midLabelPx of the Chart text size (13px at the
+    // default, the --fs-chart-mid step), and the full chart's text bands, gutters and chips
+    // grow by the same scale `u` (1 at the default), so no label clips.
+    const chartPx = useChartTextPx();
+    const u = chartTextScale(chartPx);
     const midText = midpointLabel(book.bestBid, book.bestAsk);
-    const tag = midLabelLayout(scale, midText.length);
-    const sprY = tag.bottom + 13; // full only: the spread readout under the tag
+    const tag = midLabelLayout(scale, midText.length, midLabelPx(chartPx));
+    const sprY = tag.bottom + 13 * u; // full only: the spread readout under the tag
 
     // Plot rectangle inside the viewBox. The full chart reserves a left gutter for
     // the size axis and a top band for the chips + mid pill; the compact chart uses
     // almost the whole box, with only a thin top band for its mid pill.
-    const PLOT_LEFT = full ? 34 : 8;
+    const PLOT_LEFT = full ? 34 * u : 8;
     const PLOT_RIGHT = viewW - 8;
-    const PLOT_TOP = full ? Math.max(52, sprY + 15) : Math.max(28, Math.ceil(tag.bottom + 6));
-    const PLOT_BOTTOM = full ? viewH - 20 : viewH - 10;
+    const PLOT_TOP = full ? Math.max(52 * u, sprY + 15 * u) : Math.max(28, Math.ceil(tag.bottom + 6));
+    const PLOT_BOTTOM = full ? viewH - 20 * u : viewH - 10;
     const PLOT_W = PLOT_RIGHT - PLOT_LEFT;
     const PLOT_H = PLOT_BOTTOM - PLOT_TOP;
-    const PRICE_AXIS_Y = PLOT_BOTTOM + 13; // full only: price labels on the well floor
+    const PRICE_AXIS_Y = PLOT_BOTTOM + 13 * u; // full only: price labels on the well floor
 
     const limit = depth ?? Number.POSITIVE_INFINITY;
     const model = buildDepthCurve(book, depth);
@@ -306,12 +312,12 @@ export function DepthCurve({ book, onPriceSelect, depth, variant = "full", unitP
         if (mark === null) {
             return null;
         }
-        const textX = anchor === "start" ? x + 8 : x + 100;
+        const textX = anchor === "start" ? x + 8 * u : x + 100 * u;
         return (
             <g>
                 <line
                     x1={leaderFromX}
-                    y1={34}
+                    y1={34 * u}
                     x2={mark.edgeX}
                     y2={mark.edgeTop}
                     stroke="var(--faint)"
@@ -320,9 +326,9 @@ export function DepthCurve({ book, onPriceSelect, depth, variant = "full", unitP
                 />
                 <rect
                     x={x}
-                    y={8}
-                    width={108}
-                    height={26}
+                    y={8 * u}
+                    width={108 * u}
+                    height={26 * u}
                     rx={3}
                     fill="var(--well)"
                     stroke="var(--line)"
@@ -330,7 +336,7 @@ export function DepthCurve({ book, onPriceSelect, depth, variant = "full", unitP
                 />
                 <text
                     x={textX}
-                    y={20}
+                    y={20 * u}
                     textAnchor={anchor}
                     className="depth-curve__wall-label"
                     fill={colour}
@@ -340,7 +346,7 @@ export function DepthCurve({ book, onPriceSelect, depth, variant = "full", unitP
                 </text>
                 <text
                     x={textX}
-                    y={31}
+                    y={31 * u}
                     textAnchor={anchor}
                     className="depth-curve__wall-qty n"
                     fill="var(--chart-text)"
@@ -552,8 +558,8 @@ export function DepthCurve({ book, onPriceSelect, depth, variant = "full", unitP
                 {full && midX !== null ? (
                     <g>
                         <text
-                            x={midX - 8}
-                            y={PLOT_BOTTOM - 28}
+                            x={midX - 8 * u}
+                            y={PLOT_BOTTOM - 28 * u}
                             textAnchor="end"
                             className="depth-curve__touch-label"
                             fill="var(--faint)"
@@ -563,16 +569,16 @@ export function DepthCurve({ book, onPriceSelect, depth, variant = "full", unitP
                         </text>
                         <text
                             className="depth-curve__touch-value n"
-                            x={midX - 8}
-                            y={PLOT_BOTTOM - 16}
+                            x={midX - 8 * u}
+                            y={PLOT_BOTTOM - 16 * u}
                             textAnchor="end"
                             fill="var(--quote-bid)"
                         >
                             {formatPrice(book.bestBid)}
                         </text>
                         <text
-                            x={midX + 8}
-                            y={PLOT_BOTTOM - 28}
+                            x={midX + 8 * u}
+                            y={PLOT_BOTTOM - 28 * u}
                             textAnchor="start"
                             className="depth-curve__touch-label"
                             fill="var(--faint)"
@@ -582,8 +588,8 @@ export function DepthCurve({ book, onPriceSelect, depth, variant = "full", unitP
                         </text>
                         <text
                             className="depth-curve__touch-value n"
-                            x={midX + 8}
-                            y={PLOT_BOTTOM - 16}
+                            x={midX + 8 * u}
+                            y={PLOT_BOTTOM - 16 * u}
                             textAnchor="start"
                             fill="var(--quote-ask)"
                         >
@@ -593,14 +599,14 @@ export function DepthCurve({ book, onPriceSelect, depth, variant = "full", unitP
                 ) : null}
 
                 {/* wall chips + leaders (full) */}
-                {chip(bidMark, "BID WALL", "var(--quote-bid)", 36, "start", 128)}
+                {chip(bidMark, "BID WALL", "var(--quote-bid)", 36 * u, "start", 36 * u + 92 * u)}
                 {chip(
                     askMark,
                     "ASK WALL",
                     "var(--quote-ask)",
-                    PLOT_RIGHT - 108 - 2,
+                    PLOT_RIGHT - 108 * u - 2,
                     "end",
-                    PLOT_RIGHT - 108 - 2 - 8,
+                    PLOT_RIGHT - 108 * u - 2 - 8,
                 )}
 
                 {/* Transparent click bands, drawn last so they receive the clicks. */}

@@ -28,7 +28,8 @@ describe("settingKey (D10)", () => {
     it("namespaces and versions every key", () => {
         expect(KEY).toBe("hpse.v1.tape.levels");
         for (const k of Object.values(SETTING_KEYS)) {
-            expect(k).toMatch(/^hpse\.v1\.[A-Za-z]+\.[A-Za-z]+$/);
+            // Appearance keys carry one more dotted part (font.ui, colors.classic-white, P21-6).
+            expect(k).toMatch(/^hpse\.v1\.[A-Za-z]+\.[A-Za-z]+(\.[A-Za-z-]+)?$/);
         }
     });
 });
