@@ -235,3 +235,21 @@ describe("the order ticket wraps instead of clipping Submit (§6)", () => {
         }
     });
 });
+
+describe("the lockup size is locked at 12px (§15, P21-6 review)", () => {
+    it("reads --brand-size, which is 12px, while the title bar's height follows --fs-header", async () => {
+        const { appearanceCss, DEFAULT_APPEARANCE, sizeArea } = await import("../src/settings/appearance");
+        expect(decl(".titlebar__lockup", "font-size")).toBe("var(--brand-size)");
+        expect(plainRoot.get("--brand-size")).toBe("12px");
+        expect(plainRoot.get("--titlebar-h")).toBe("round(calc(var(--fs-header) * 24 / 11), 1px)");
+        // No lockup rule reads a Header strip size, and no Header size setting writes the lockup's.
+        const lockup = RULES.filter((r) => r.selectors.some((s) => /titlebar__(lockup|direct|route|arrow)/.test(s)));
+        for (const r of lockup) expect(r.decls.get("font-size") ?? "var(--brand-size)", r.selectors.join(", ")).toBe("var(--brand-size)");
+        const header = sizeArea("header");
+        for (const n of [header.options[0], header.options[header.options.length - 1]]) {
+            const css = appearanceCss({ ...DEFAULT_APPEARANCE, sizes: { ...DEFAULT_APPEARANCE.sizes, header: n } });
+            expect(css).toBe(`:root:root { --fs-header: ${n}px; }\n`);
+            expect(css).not.toContain("--brand-size");
+        }
+    });
+});

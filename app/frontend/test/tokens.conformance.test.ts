@@ -61,7 +61,8 @@ describe("stylesheet: every colour, size and weight reads a token", () => {
     });
 
     it("every font-size reads a size token", () => {
-        const allowed = /^(var\(--fs-[a-z0-9-]+\)|var\(--caret-size\)|var\(--empty-size\)|calc\(var\(--fs-chart-empty\) \/ var\(--svg-scale, 1\)\))$/;
+        // --brand-size is the §15 lockup's locked 12px (P21-6 review), never a setting.
+        const allowed = /^(var\(--fs-[a-z0-9-]+\)|var\(--brand-size\)|var\(--caret-size\)|var\(--empty-size\)|calc\(var\(--fs-chart-empty\) \/ var\(--svg-scale, 1\)\))$/;
         const offenders = RULES.flatMap((r) =>
             [...r.decls].filter(([p, v]) => p === "font-size" && !allowed.test(v)).map(([, v]) => `${r.selectors.join(", ")}: ${v}`),
         );

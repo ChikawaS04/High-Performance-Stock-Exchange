@@ -333,6 +333,7 @@
     --fw-action: 700;                   /* Submit, BUY / SELL, Done, Confirm, the ticker */
     --fw-brand-direct: 400;             /* the §15 lockup (locked, never a setting) */
     --fw-brand-route: 600;
+    --brand-size: 12px;                 /* the §15.2 lockup size (locked: not on the Header strip size) */
 
     /* ---- type: sizes (D12 areas) ------------------------------------------------- */
     /* Tables and lists: Book Reader, trade tape, blotter, Executions, FIX inspector lists,
@@ -919,7 +920,7 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
 /* §15.2 lockup at 12px: direct italic 400, ROUTE 600, one space, amber arrow. */
 .titlebar__lockup {
     font-family: var(--mono);
-    font-size: var(--fs-header-md);
+    font-size: var(--brand-size);
     line-height: 1;
     white-space: nowrap;
 }
