@@ -51,3 +51,6 @@ hs_err_pid*.log
 ### Phase 16 deploy: filled-in settings files never committed (only the example)
 deploy/*.env
 !deploy/credo.env.example
+
+### Bot soak harness output (P22-1): run folders, never committed
+/app/backend/soak-output/
