@@ -45,7 +45,9 @@ public record BotSettings(
         long makerSkewClip,
         int makerMaxSkewTicks,
         int makerAnchorMaxPullTicks,
-        int makerAnchorPullDivisor,
+        int makerFairAnchorWeightPct,    // P22-2: the fair value's weight on the anchor, percent
+        int makerSoftLimitPct,           // P22-2: soft limit, percent of the maker's limit; 100 = no size skew
+        int makerSizeSkewPct,            // P22-2: adding-side size shrink at the soft limit, percent
         long trendQty,
         long trendMinIntervalMillis,
         long trendMaxIntervalMillis,
@@ -165,7 +167,9 @@ public record BotSettings(
                 s.integer(null, "BOTS_MAKER_SKEW_CLIP", 1, Long.MAX_VALUE, 300),
                 (int) s.integer(null, "BOTS_MAKER_MAX_SKEW_TICKS", 0, 1_000, 10),
                 (int) s.integer(null, "BOTS_MAKER_ANCHOR_MAX_PULL_TICKS", 0, 1_000, 0),
-                (int) s.integer(null, "BOTS_MAKER_ANCHOR_PULL_DIVISOR", 1, 1_000_000, 20),
+                (int) s.integer(null, "BOTS_MAKER_FAIR_ANCHOR_WEIGHT_PCT", 0, 100, 25),
+                (int) s.integer(null, "BOTS_MAKER_SOFT_LIMIT_PCT", 1, 100, 60),
+                (int) s.integer(null, "BOTS_MAKER_SIZE_SKEW_PCT", 0, 100, 50),
                 s.integer(null, "BOTS_TREND_QTY", 1, Long.MAX_VALUE, 50),
                 trendMin, trendMax,
                 s.integer(null, "BOTS_TREND_MAX_POSITION", 1, Long.MAX_VALUE, 1_500),
@@ -188,7 +192,8 @@ public record BotSettings(
                 + ", moveTicks=" + makerRequoteMoveTicks + ", interval=" + makerRequoteIntervalMillis
                 + ", minGap=" + makerMinRequoteGapMillis + ", maxPos=" + makerMaxPositionResolved()
                 + ", skewClip=" + makerSkewClip + ", maxSkew=" + makerMaxSkewTicks
-                + ", pullMax=" + makerAnchorMaxPullTicks + ", pullDivisor=" + makerAnchorPullDivisor + "}"
+                + ", pullMax=" + makerAnchorMaxPullTicks + ", anchorWeight=" + makerFairAnchorWeightPct + "%"
+                + ", softLimit=" + makerSoftLimitPct + "%, sizeSkew=" + makerSizeSkewPct + "%}"
                 + ", trend{qty=" + trendQty + ", interval=" + trendMinIntervalMillis + ".." + trendMaxIntervalMillis
                 + ", maxPos=" + trendMaxPosition + "}"
                 + ", revert{interval=" + revertRequoteIntervalMillis + ", maxPos=" + revertMaxPosition + "}"

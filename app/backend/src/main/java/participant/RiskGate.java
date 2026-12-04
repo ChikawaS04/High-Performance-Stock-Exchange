@@ -11,7 +11,11 @@ import model.TimeInForce;
  * <p>A NEW is refused when its quantity is above {@code maxOrderQty}; when it is GTC and the bot
  * already has {@code maxOpenOrders} orders working (no cancel pending); when its price is not on
  * the tick inside the band; or when {@link RiskLimits#allows} says it would take the position past
- * the bot's limit. The strategies apply the same band and position rule themselves, so in normal
+ * the bot's limit. For the position check every GTC order still resting on the NEW's side counts as
+ * filled, including one whose cancel is pending, until the venue confirms the cancel (CANCELLED) or a
+ * fill or reject removes it (P22-2 F1): a cancel can lose a race to a fill, so a replacement sent
+ * before the confirmation could otherwise take the position past the limit. A cancel-pending order
+ * still frees its place under the open-order cap at once. The strategies apply the same band and position rule themselves, so in normal
  * running the gate never fires: it is the backstop that holds whatever a strategy does.
  *
  * <p>The gate keeps its own {@link OwnOrders}, fed with exactly what was sent and with the EXEC
@@ -82,7 +86,7 @@ public final class RiskGate {
         if (!risk.inBand(a.priceUnits())) {
             return Refusal.OUTSIDE_BAND;
         }
-        long alsoWorking = (a.tif() == TimeInForce.GTC) ? book.workingQty(a.side()) : 0L;
+        long alsoWorking = (a.tif() == TimeInForce.GTC) ? book.restingQty(a.side()) : 0L;
         if (!risk.allows(a.side(), a.qty(), book.position(), alsoWorking)) {
             return Refusal.POSITION_LIMIT;
         }
@@ -108,6 +112,11 @@ public final class RiskGate {
     /** GTC orders working (no cancel pending). */
     public int openOrders() {
         return book.workingCount();
+    }
+
+    /** GTC quantity on {@code side} as the position check counts it: resting, a cancel pending or not. */
+    long workingQty(model.Side side) {
+        return book.restingQty(side);
     }
 
     /** NEWs refused since start. */

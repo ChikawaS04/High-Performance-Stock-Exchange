@@ -55,6 +55,9 @@ class BotSettingsTest {
         assertEquals(300, s.makerSkewClip());
         assertEquals(10, s.makerMaxSkewTicks());
         assertEquals(0, s.makerAnchorMaxPullTicks());
+        assertEquals(25, s.makerFairAnchorWeightPct());
+        assertEquals(60, s.makerSoftLimitPct());
+        assertEquals(50, s.makerSizeSkewPct());
         assertEquals(50, s.trendQty());
         assertEquals(1_500, s.trendMinIntervalMillis());
         assertEquals(3_000, s.trendMaxIntervalMillis());
@@ -101,7 +104,9 @@ class BotSettingsTest {
         env.put("BOTS_MAKER_SKEW_CLIP", "250");
         env.put("BOTS_MAKER_MAX_SKEW_TICKS", "8");
         env.put("BOTS_MAKER_ANCHOR_MAX_PULL_TICKS", "5");
-        env.put("BOTS_MAKER_ANCHOR_PULL_DIVISOR", "25");
+        env.put("BOTS_MAKER_FAIR_ANCHOR_WEIGHT_PCT", "40");
+        env.put("BOTS_MAKER_SOFT_LIMIT_PCT", "70");
+        env.put("BOTS_MAKER_SIZE_SKEW_PCT", "30");
         env.put("BOTS_TREND_QTY", "40");
         env.put("BOTS_TREND_MIN_INTERVAL_MS", "3000");
         env.put("BOTS_TREND_MAX_INTERVAL_MS", "6000");
@@ -136,7 +141,9 @@ class BotSettingsTest {
         assertEquals(250, s.makerSkewClip());
         assertEquals(8, s.makerMaxSkewTicks());
         assertEquals(5, s.makerAnchorMaxPullTicks());
-        assertEquals(25, s.makerAnchorPullDivisor());
+        assertEquals(40, s.makerFairAnchorWeightPct());
+        assertEquals(70, s.makerSoftLimitPct());
+        assertEquals(30, s.makerSizeSkewPct());
         assertEquals(40, s.trendQty());
         assertEquals(3_000, s.trendMinIntervalMillis());
         assertEquals(6_000, s.trendMaxIntervalMillis());
@@ -202,6 +209,10 @@ class BotSettingsTest {
                 .startsWith("BOTS_TREND_MAX_INTERVAL_MS"));
         assertTrue(error(Map.of("BOTS_INST_MIN_PARENT", "7000", "BOTS_INST_MAX_PARENT", "6000"))
                 .startsWith("BOTS_INST_MAX_PARENT"));
+        assertTrue(error(Map.of("BOTS_MAKER_FAIR_ANCHOR_WEIGHT_PCT", "101")).startsWith("BOTS_MAKER_FAIR_ANCHOR_WEIGHT_PCT"));
+        assertTrue(error(Map.of("BOTS_MAKER_SOFT_LIMIT_PCT", "0")).startsWith("BOTS_MAKER_SOFT_LIMIT_PCT"));
+        assertTrue(error(Map.of("BOTS_MAKER_SOFT_LIMIT_PCT", "101")).startsWith("BOTS_MAKER_SOFT_LIMIT_PCT"));
+        assertTrue(error(Map.of("BOTS_MAKER_SIZE_SKEW_PCT", "-1")).startsWith("BOTS_MAKER_SIZE_SKEW_PCT"));
     }
 
     @Test

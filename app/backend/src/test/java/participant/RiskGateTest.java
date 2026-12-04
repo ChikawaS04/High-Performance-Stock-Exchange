@@ -81,6 +81,36 @@ class RiskGateTest {
         assertNull(g.check(gtc(BASE + 2, Side.BUY, OPEN - ticks(2), 600)));
     }
 
+    /**
+     * P22-2 F1: a cancel-pending order frees its open-order slot at once but keeps counting toward the
+     * position until the venue confirms the cancel, or a fill or reject removes it.
+     */
+    @Test
+    void aCancelPendingOrderCountsTowardThePositionUntilTheVenueConfirms() {
+        RiskGate g = gate(1_000, 1);
+        assertNull(g.check(gtc(BASE, Side.BUY, OPEN - ticks(1), 600)));
+        assertNull(g.check(Action.cancel(BASE + 1, BASE)));
+        assertEquals(0, g.openOrders(), "the slot is free at once");
+        assertEquals(600, g.workingQty(Side.BUY), "the quantity still counts");
+        assertEquals(RiskGate.Refusal.POSITION_LIMIT, g.check(gtc(BASE + 2, Side.BUY, OPEN - ticks(1), 600)),
+                "600 pending + 600 is past 1,000");
+        assertNull(g.check(gtc(BASE + 3, Side.BUY, OPEN - ticks(1), 400)), "600 pending + 400 fits");
+        g.onExec(cancelled(BASE));
+        assertEquals(400, g.workingQty(Side.BUY), "the confirmation frees it");
+
+        // A cancel that loses the race: the pending order fills in full, then the venue rejects the cancel.
+        RiskGate r = gate(1_000, 10);
+        assertNull(r.check(gtc(BASE + 10, Side.BUY, OPEN - ticks(1), 600)));
+        assertNull(r.check(Action.cancel(BASE + 11, BASE + 10)));
+        r.onExec(fill(7L, BASE + 10, Side.SELL, OPEN - ticks(1), 600, 0));
+        assertEquals(600, r.position());
+        assertEquals(0, r.workingQty(Side.BUY), "the fill took it out of the count");
+        r.onExec(new ExecReport(ExecutionEventType.ORDER_REJECTED, BASE + 10, -1, -1, -1, -1, -1, -1, 0L, null));
+        assertEquals(0, r.workingQty(Side.BUY), "the reject finds nothing: no ghost");
+        assertEquals(RiskGate.Refusal.POSITION_LIMIT, r.check(gtc(BASE + 12, Side.BUY, OPEN - ticks(1), 500)));
+        assertNull(r.check(gtc(BASE + 13, Side.BUY, OPEN - ticks(1), 400)));
+    }
+
     @Test
     void theGateFollowsTheVenuesAnswers() {
         RiskGate g = gate(500, 1);

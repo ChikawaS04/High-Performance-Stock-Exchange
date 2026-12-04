@@ -166,7 +166,8 @@ public final class ParticipantSimMain {
                     qtys, d.volMultiplier(), cfg.makerRequoteMoveTicks(), scaled(cfg.makerRequoteIntervalMillis(), speed),
                     cfg.makerSkewClip(), cfg.makerMaxSkewTicks(), risk,
                     cfg.makerMinRequoteGapMillis() == 0 ? 0 : scaled(cfg.makerMinRequoteGapMillis(), speed),
-                    cfg.makerAnchorMaxPullTicks(), cfg.makerAnchorPullDivisor());
+                    cfg.makerAnchorMaxPullTicks(), cfg.makerFairAnchorWeightPct(), cfg.makerSoftLimitPct(),
+                    cfg.makerSizeSkewPct(), cfg.maxOrderQty(), cfg.maxOpenOrders());
             out.add(new Bot(new MarketMakerStrategy(c, ids(Bots.Owner.MAKER, nowMillis)), risk));
         }
         SplittableRandom trendRnd = root.split();

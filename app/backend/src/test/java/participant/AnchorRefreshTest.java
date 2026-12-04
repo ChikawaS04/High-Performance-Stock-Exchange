@@ -35,7 +35,7 @@ class AnchorRefreshTest {
         MarketMakerStrategy.Config d = MarketMakerStrategy.Config.defaults(OPEN);
         return new MarketMakerStrategy(new MarketMakerStrategy.Config(OPEN, d.baseHalfSpreadTicks(), d.levelQtys(),
                 d.volMultiplier(), d.requoteMoveTicks(), d.requoteIntervalMillis(), d.skewClipQty(), d.maxSkewTicks(),
-                d.risk(), 0, 5, 20), new Bots.IdSequence(Bots.Owner.MAKER));
+                d.risk(), 0, 5, 25, 100, 0, Long.MAX_VALUE, Integer.MAX_VALUE), new Bots.IdSequence(Bots.Owner.MAKER));
     }
 
     @Test

@@ -95,7 +95,7 @@ public final class NoiseTraderStrategy implements Strategy {
                     : Anchors.reference(view, cfg.openUnits()) + Anchors.ticks(1);
             px = base + behind;
         }
-        if (!cfg.risk().inBand(px) || !cfg.risk().allows(side, qty, own.position(), own.workingQty(side))) {
+        if (!cfg.risk().inBand(px) || !cfg.risk().allows(side, qty, own.position(), own.restingQty(side))) {
             return List.of();
         }
         return List.of(own.sent(Action.newLimit(own.ids().next(), side, TimeInForce.GTC, px, qty)));

@@ -114,7 +114,7 @@ public final class InstitutionalStrategy implements Strategy {
         if (lag > cfg.catchUpFraction() && opposite > 0 && cfg.risk().inBand(opposite)
                 && nowMillis - lastTakeMillis >= 1_000) {
             long clip = Math.min(cfg.maxFloor(), remaining);
-            if (cfg.risk().allows(side, clip, own.position(), own.workingQty(side))) {
+            if (cfg.risk().allows(side, clip, own.position(), own.restingQty(side))) {
                 out.add(own.sent(Action.newLimit(own.ids().next(), side, TimeInForce.IOC, opposite, clip)));
                 lastTakeMillis = nowMillis;
             }

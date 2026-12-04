@@ -197,6 +197,18 @@ public final class OwnOrders {
         return q;
     }
 
+    /**
+     * Total quantity resting on {@code side}, including orders whose cancel is pending: until the venue
+     * confirms a cancel the order can still fill, so this is what a position check must count (P22-2 F1).
+     */
+    public long restingQty(Side side) {
+        long q = 0;
+        for (Resting r : resting.values()) {
+            if (r.side == side) q += r.remaining;
+        }
+        return q;
+    }
+
     public void onExec(ExecReport e) {
         ExecutionEventType t = e.execType();
         if (ParticipantClient.isFill(t)) {

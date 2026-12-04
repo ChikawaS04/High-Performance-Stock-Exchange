@@ -27,6 +27,20 @@ class MarketMakerStrategyTest {
         return new MarketMakerStrategy(cfg, new Bots.IdSequence(Bots.Owner.MAKER));
     }
 
+    /** The ladder resting after a requote (sent NEWs count, cancelled orders do not), best price first. */
+    private static List<OwnOrders.Resting> working(MarketMakerStrategy m, Side side) {
+        return m.ownForTest().working().stream().filter(r -> r.side == side)
+                .sorted((x, y) -> side == Side.BUY ? Long.compare(y.price, x.price) : Long.compare(x.price, y.price))
+                .toList();
+    }
+
+    /** The venue confirms every cancel in {@code out} (P22-2 F1: until then the cancelled quantity still counts). */
+    private static void confirm(MarketMakerStrategy m, List<Action> out) {
+        for (Action c : cancels(out)) {
+            m.onExec(Fixtures.cancelled(c.origClOrdId()));
+        }
+    }
+
     private static MarketMakerStrategy.Config cfg(RiskLimits risk, long skewClip) {
         MarketMakerStrategy.Config d = MarketMakerStrategy.Config.defaults(OPEN);
         return new MarketMakerStrategy.Config(OPEN, d.baseHalfSpreadTicks(), d.levelQtys(), d.volMultiplier(),
@@ -78,9 +92,10 @@ class MarketMakerStrategyTest {
         m.onExec(fill(9L, innerBid, Side.SELL, OPEN - ticks(2), 3_000, 0));
         assertEquals(3_000, m.ownForTest().position());
 
-        List<Action> out = m.onTick(emptyView(), 20_000);
-        assertEquals(20, side(out, Side.BUY).size(), "3,000 + 15,500 is exactly the limit");
-        assertEquals(20, side(out, Side.SELL).size());
+        confirm(m, m.onTick(emptyView(), 20_000));
+        m.onTick(emptyView(), 20_250);   // F1: the levels that waited for the confirmations
+        assertEquals(20, working(m, Side.BUY).size(), "3,000 + 15,500 is exactly the limit");
+        assertEquals(20, working(m, Side.SELL).size());
     }
 
     @Test
@@ -90,10 +105,11 @@ class MarketMakerStrategyTest {
         long innerBid = side(first, Side.BUY).get(0).clOrdId();
         m.onExec(fill(9L, innerBid, Side.SELL, OPEN - ticks(2), 4_500, 0));
 
-        List<Action> out = m.onTick(emptyView(), 20_000);
+        confirm(m, m.onTick(emptyView(), 20_000));
+        m.onTick(emptyView(), 20_250);   // F1: the levels that waited for the confirmations
         // 4,500 + the first 19 levels (14,500) is 19,000, past 18,500: the outer two drop.
-        assertEquals(LADDER.subList(0, 18), side(out, Side.BUY).stream().map(Action::qty).toList());
-        assertEquals(20, side(out, Side.SELL).size(), "selling reduces the position, so every offer rests");
+        assertEquals(LADDER.subList(0, 18), working(m, Side.BUY).stream().map(OwnOrders.Resting::remaining).toList());
+        assertEquals(20, working(m, Side.SELL).size(), "selling reduces the position, so every offer rests");
     }
 
     @Test
@@ -111,9 +127,24 @@ class MarketMakerStrategyTest {
         m.onExec(print(last));
         List<Action> out = m.onTick(view(OPEN - ticks(2), OPEN + ticks(2), last), 2_000);
 
-        assertEquals(40, cancels(out).size(), "every quote from the first ladder");
+        // A diff, not cancel-all: a 5-tick move puts six old offers of 1,000 (old levels 14 to 19) on new
+        // levels of 1,000 at the same price, and six old bids likewise; those twelve stay, 28 are replaced.
+        // F1: the 28 cancelled orders count toward the position until confirmed, so the inner new levels
+        // go now and the rest after the confirmations, on the next tick.
+        assertEquals(28, cancels(out).size());
+        assertTrue(news(out).size() < 28, "some posts wait for the confirmations");
         assertEquals(last - ticks(2), side(out, Side.BUY).get(0).priceUnits());
         assertEquals(last + ticks(2), side(out, Side.SELL).get(0).priceUnits());
+        confirm(m, out);
+        List<Action> rest = m.onTick(view(OPEN - ticks(2), OPEN + ticks(2), last), 2_250);
+        assertTrue(cancels(rest).isEmpty());
+        assertEquals(28, news(out).size() + news(rest).size(), "28 replaced in all");
+        List<OwnOrders.Resting> asks = working(m, Side.SELL);
+        assertEquals(20, asks.size());
+        for (int i = 0; i < 20; i++) {
+            assertEquals(last + ticks(2 + i), asks.get(i).price);
+            assertEquals(LADDER.get(i), asks.get(i).remaining());
+        }
     }
 
     @Test
@@ -131,18 +162,20 @@ class MarketMakerStrategyTest {
         for (Action a : first) m.onExec(accepted(a.clOrdId(), a.side(), a.priceUnits(), a.qty()));
         List<Long> old = first.stream().map(Action::clOrdId).toList();
 
-        // A requote: its 40 cancels and 40 NEWs go into a connection that drops before the venue reads them.
+        // A requote: its cancels and NEWs go into a connection that drops before the venue reads them.
         m.onExec(print(OPEN + ticks(5)));
         List<Action> requote = m.onTick(view(OPEN - ticks(2), OPEN + ticks(2), OPEN + ticks(5)), 2_000);
-        assertEquals(old, cancels(requote).stream().map(Action::origClOrdId).toList());
+        List<Long> inFlight = cancels(requote).stream().map(Action::origClOrdId).toList();
+        assertTrue(old.containsAll(inFlight));
+        assertEquals(28, inFlight.size(), "the twelve old quotes that sit on new levels are kept");
         List<Long> unacked = news(requote).stream().map(Action::clOrdId).toList();
 
         List<Action> resync = m.onResync();
         assertTrue(news(resync).isEmpty());
         List<Long> targets = cancels(resync).stream().map(Action::origClOrdId).toList();
-        assertTrue(targets.containsAll(old), "every quote whose cancel was in flight is cancelled again");
+        assertTrue(targets.containsAll(inFlight), "every quote whose cancel was in flight is cancelled again");
         assertTrue(targets.containsAll(unacked), "every unacknowledged NEW is cancelled");
-        assertEquals(old.size() + unacked.size(), targets.size());
+        assertEquals(inFlight.size() + unacked.size(), targets.size(), "a kept, acknowledged quote is left alone");
     }
 
     @Test

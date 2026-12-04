@@ -12,11 +12,11 @@ import java.util.List;
  * the book and the depth chart have shape, and refreshes the ladder when the centre moves, when
  * the market gets more volatile, or on a cadence.
  *
- * <p><b>Centre.</b> Before the first print the centre is the open (the Alpaca market open the
- * terminal also draws), which gives the venue its starting level. After that it follows the last
- * on-tick trade, so when other bots push price the maker re-centres on the new level. It never
- * centres on the book, which holds its own quotes. The centre is then
- * shifted against inventory: a long maker lowers both sides to sell more and buy less.
+ * <p><b>Centre (P22-2).</b> The centre is a fair value, {@link MakerFairValue}: the last on-tick
+ * trade (the open before the first print) pulled toward the anchor (the open at start, a new day's
+ * open after a session open) by {@code anchorWeightPct} percent of the distance, bounded at
+ * {@code anchorMaxPullTicks}. It never centres on the book, which holds its own quotes. The centre is
+ * then shifted against inventory by the price skew: a long maker lowers both sides.
  *
  * <p><b>Spread.</b> Level {@code i} (0-based) sits {@code half + i} ticks from the centre on each
  * side, where {@code half = baseHalfSpreadTicks + volMultiplier * volatility}, the volatility being
@@ -27,13 +27,22 @@ import java.util.List;
  * ladder rests on both sides while the inventory is within 3,000 of flat; past that, the outer
  * levels on the side that would add inventory drop first.
  *
- * <p><b>Anchor and throttle (P16-5).</b> For unattended running the centre is also pulled toward
- * an anchor (the open at start, a new day's open after a session open) by a bounded number of
- * ticks, so the book leans back toward the open instead of drifting without bound; and a full
- * requote waits at least {@code minRequoteGapMillis} after the last one. At the inventory limit
- * the side that would add inventory loses its outer levels first and then all of them, the
- * reducing side keeps quoting, and the centre is skewed by up to {@code maxSkewTicks}. Both are
- * off in the development defaults.
+ * <p><b>Inventory (P22-2).</b> Size asymmetry is the main tool, {@link MakerInventory}: the side
+ * that would add inventory is quoted smaller, more steeply above the soft limit, never below one lot
+ * a level; the reducing side keeps its full size. The position limit stays the backstop: as
+ * {@link RiskLimits} counts working quantity as filled, the adding side loses its outer levels as the
+ * position nears the limit, and quotes nothing at it.
+ *
+ * <p><b>Requote (P22-2).</b> The ladder re-centres when the centre moves {@code requoteMoveTicks},
+ * when the half spread changes, or every {@code requoteIntervalMillis}; between re-centres it stays
+ * where it is. It is re-evaluated on a re-centre, when inventory changes a level's size by a lot, or
+ * when a side has no working order, at most once per {@code minRequoteGapMillis}; an empty side is
+ * refilled on the next tick even inside the gap. Each evaluation sends only the difference,
+ * {@link LadderDiff}: unchanged levels stay, and the order of cancels and posts never leaves a side
+ * of the maker's own quotes empty or crosses them, and passes the risk gate step by step. As the gate
+ * counts an order whose cancel is pending toward the position until the venue confirms it (F1), a post
+ * that needs that room waits: the side, if it emptied, is refilled after the confirmation by the
+ * empty-side rule; otherwise the next evaluation after the gap posts it.
  *
  * <p>Every price is the on-tick centre plus a whole number of ticks. A quote outside the risk band,
  * or one that would take the position past its limit, is not sent.
@@ -46,13 +55,17 @@ public final class MarketMakerStrategy implements Strategy {
             long[] levelQtys,            // size per level, inner first; its length is the depth
             double volMultiplier,        // extra half-spread ticks per tick of volatility
             int requoteMoveTicks,        // re-centre when the centre moves this many ticks
-            long requoteIntervalMillis,  // refresh at least this often
+            long requoteIntervalMillis,  // re-centre at least this often
             long skewClipQty,            // inventory per tick of centre skew
             int maxSkewTicks,
             RiskLimits risk,
-            long minRequoteGapMillis,    // at most one full requote per gap (P16-5); 0 = no gap
-            int anchorMaxPullTicks,      // bound on the pull toward the anchor, in ticks; 0 = off
-            int anchorPullDivisor) {     // ticks of distance from the anchor per tick of pull
+            long minRequoteGapMillis,    // at most one requote per gap (P16-5); 0 = no gap
+            int anchorMaxPullTicks,      // bound on the fair value's pull toward the anchor, in ticks; 0 = off
+            int anchorWeightPct,         // fair value: weight of the anchor against the last trade (P22-2)
+            int softLimitPct,            // soft limit, percent of the position limit; 100 = no size skew
+            int sizeSkewPct,             // adding-side size shrink at the soft limit, percent
+            long maxOrderQty,            // the risk gate's largest order, mirrored so it never refuses
+            int maxOpenOrders) {         // the risk gate's GTC open-order cap, mirrored likewise
 
         public Config {
             if (levelQtys.length == 0) {
@@ -64,17 +77,31 @@ public final class MarketMakerStrategy implements Strategy {
             if (anchorMaxPullTicks < 0) {
                 throw new IllegalArgumentException("anchor max pull must be >= 0: " + anchorMaxPullTicks);
             }
-            if (anchorPullDivisor < 1) {
-                throw new IllegalArgumentException("anchor pull divisor must be >= 1: " + anchorPullDivisor);
+            if (anchorWeightPct < 0 || anchorWeightPct > 100) {
+                throw new IllegalArgumentException("anchor weight must be from 0 to 100: " + anchorWeightPct);
+            }
+            if (softLimitPct < 1 || softLimitPct > 100) {
+                throw new IllegalArgumentException("soft limit must be from 1 to 100: " + softLimitPct);
+            }
+            if (sizeSkewPct < 0 || sizeSkewPct > 100) {
+                throw new IllegalArgumentException("size skew must be from 0 to 100: " + sizeSkewPct);
+            }
+            if (maxOrderQty <= 0 || maxOpenOrders <= 0) {
+                throw new IllegalArgumentException("max order qty and max open orders must be positive: "
+                        + maxOrderQty + ", " + maxOpenOrders);
             }
         }
 
-        /** The pre-P16-5 shape: no requote gap and no anchor pull (today's behaviour). */
+        /**
+         * The pre-P16-5 shape: no requote gap, no anchor pull, no size skew and no gate mirror
+         * (the price skew and the diff requote still apply).
+         */
         public Config(long openUnits, int baseHalfSpreadTicks, long[] levelQtys, double volMultiplier,
                       int requoteMoveTicks, long requoteIntervalMillis, long skewClipQty, int maxSkewTicks,
                       RiskLimits risk) {
             this(openUnits, baseHalfSpreadTicks, levelQtys, volMultiplier, requoteMoveTicks,
-                    requoteIntervalMillis, skewClipQty, maxSkewTicks, risk, 0L, 0, 1);
+                    requoteIntervalMillis, skewClipQty, maxSkewTicks, risk, 0L, 0, 0, 100, 0,
+                    Long.MAX_VALUE, Integer.MAX_VALUE);
         }
 
         /** Levels per side in the default ladder: the server's BOOK prefix depth (MAX_DEPTH_LEVELS). */
@@ -130,17 +157,22 @@ public final class MarketMakerStrategy implements Strategy {
     private final Config cfg;
     private final OwnOrders own;
     private final PriceStats stats;
+    private final LadderDiff.Limits limits;
 
     private long reference;          // last on-tick trade, the open before the first print
-    private long anchor;             // the pull target: the open at start, a new day's open later
-    private long lastCentre = -1;
-    private long lastHalf = -1;
-    private long lastQuoteMillis = Long.MIN_VALUE / 2;
+    private long anchor;             // the fair value's anchor: the open at start, a new day's open later
+    private long quotedCentre = -1;  // the centre and half of the ladder on the book: sticky between re-centres
+    private long quotedHalf = -1;
+    private long[] quotedBidQtys;
+    private long[] quotedAskQtys;
+    private long lastEvalMillis = Long.MIN_VALUE / 2;      // last full requote evaluation (the min gap)
+    private long lastRecentreMillis = Long.MIN_VALUE / 2;  // last re-centre (the refresh interval)
 
     public MarketMakerStrategy(Config cfg, Bots.IdSequence ids) {
         this.cfg = cfg;
         this.own = new OwnOrders(ids);
         this.stats = new PriceStats(cfg.openUnits(), 8, 40, 20);
+        this.limits = new LadderDiff.Limits(cfg.risk(), cfg.maxOrderQty(), cfg.maxOpenOrders());
         this.reference = cfg.openUnits();
         this.anchor = cfg.openUnits();
     }
@@ -152,41 +184,106 @@ public final class MarketMakerStrategy implements Strategy {
     @Override
     public List<Action> onTick(MarketView view, long nowMillis) {
         reference = Anchors.reference(view, reference);
-        long centre = reference + Anchors.ticks(pullTicks()) - Anchors.ticks(skewTicks());
+        long centre = fairValue() - Anchors.ticks(skewTicks());
         long half = cfg.baseHalfSpreadTicks() + Math.round(cfg.volMultiplier() * stats.volTicks());
+        long position = own.position();
+        long max = cfg.risk().maxPosition();
+        long[] bidQtys = MakerInventory.ladder(cfg.levelQtys(),
+                MakerInventory.sidePct(Side.BUY, position, max, cfg.softLimitPct(), cfg.sizeSkewPct()));
+        long[] askQtys = MakerInventory.ladder(cfg.levelQtys(),
+                MakerInventory.sidePct(Side.SELL, position, max, cfg.softLimitPct(), cfg.sizeSkewPct()));
 
-        boolean empty = own.working().isEmpty();
-        boolean moved = lastCentre > 0 && Math.abs(centre - lastCentre) >= Anchors.ticks(cfg.requoteMoveTicks());
-        boolean widened = half != lastHalf;
-        boolean stale = nowMillis - lastQuoteMillis >= cfg.requoteIntervalMillis();
-        if (!empty && !moved && !widened && !stale) {
+        boolean first = quotedCentre < 0;
+        boolean moved = !first && Math.abs(centre - quotedCentre) >= Anchors.ticks(cfg.requoteMoveTicks());
+        boolean widened = half != quotedHalf;
+        boolean stale = nowMillis - lastRecentreMillis >= cfg.requoteIntervalMillis();
+        boolean recentre = first || moved || widened || stale;
+        boolean sizesChanged = !first && (differByALot(bidQtys, quotedBidQtys) || differByALot(askQtys, quotedAskQtys));
+        List<LadderDiff.Working> working = working();
+        boolean bidEmpty = noneOn(working, Side.BUY);
+        boolean askEmpty = noneOn(working, Side.SELL);
+        if (!recentre && !sizesChanged && !bidEmpty && !askEmpty) {
             return List.of();
         }
-        // P16-5 throttle: whatever triggered it, a full requote waits out the gap (deferred, not dropped).
-        if (nowMillis - lastQuoteMillis < cfg.minRequoteGapMillis()) {
-            return List.of();
+
+        if (nowMillis - lastEvalMillis < cfg.minRequoteGapMillis()) {
+            // P22-2 A1: a side with no working order is refilled at once, inside the gap, on the ladder
+            // already on the book; nothing is cancelled and the other side is untouched.
+            if (first || !(bidEmpty || askEmpty)) {
+                return List.of();
+            }
+            List<Action> out = new ArrayList<>();
+            if (bidEmpty) out.addAll(toActions(plan(working, quotedCentre, quotedHalf, bidQtys, askQtys, position, Side.BUY).steps()));
+            if (askEmpty) out.addAll(toActions(plan(working(), quotedCentre, quotedHalf, bidQtys, askQtys, position, Side.SELL).steps()));
+            return out;
         }
 
-        List<Action> out = new ArrayList<>(own.cancelAll());
-        long bidWorking = 0;
-        long askWorking = 0;
-        long[] qtys = cfg.levelQtys();
-        for (int i = 0; i < qtys.length; i++) {
-            long bidPx = centre - Anchors.ticks(half + i);
-            long askPx = centre + Anchors.ticks(half + i);
-            if (cfg.risk().inBand(bidPx) && cfg.risk().allows(Side.BUY, qtys[i], own.position(), bidWorking)) {
-                out.add(own.sent(Action.newLimit(own.ids().next(), Side.BUY, TimeInForce.GTC, bidPx, qtys[i])));
-                bidWorking += qtys[i];
-            }
-            if (cfg.risk().inBand(askPx) && cfg.risk().allows(Side.SELL, qtys[i], own.position(), askWorking)) {
-                out.add(own.sent(Action.newLimit(own.ids().next(), Side.SELL, TimeInForce.GTC, askPx, qtys[i])));
-                askWorking += qtys[i];
-            }
+        long c = recentre ? centre : quotedCentre;
+        long h = recentre ? half : quotedHalf;
+        LadderDiff.Result r = plan(working, c, h, bidQtys, askQtys, position, null);
+        List<Action> out = toActions(r.steps());
+        quotedCentre = c;
+        quotedHalf = h;
+        // P22-2 F1: a post kept out until its cancels are confirmed leaves the ladder short. Forgetting the
+        // quoted sizes makes the sizes-changed trigger fire at the next evaluation, after the min gap, which
+        // posts it once the venue has confirmed the cancels.
+        quotedBidQtys = r.deferred() == 0 ? bidQtys : null;
+        quotedAskQtys = r.deferred() == 0 ? askQtys : null;
+        lastEvalMillis = nowMillis;
+        if (recentre) {
+            lastRecentreMillis = nowMillis;
         }
-        lastCentre = centre;
-        lastHalf = half;
-        lastQuoteMillis = nowMillis;
         return out;
+    }
+
+    private LadderDiff.Result plan(List<LadderDiff.Working> working, long centre, long half,
+                                   long[] bidQtys, long[] askQtys, long position, Side onlySide) {
+        int n = cfg.levelQtys().length;
+        long[] bidPx = new long[n];
+        long[] askPx = new long[n];
+        for (int i = 0; i < n; i++) {
+            bidPx[i] = centre - Anchors.ticks(half + i);
+            askPx[i] = centre + Anchors.ticks(half + i);
+        }
+        long pendingBid = own.restingQty(Side.BUY) - own.workingQty(Side.BUY);
+        long pendingAsk = own.restingQty(Side.SELL) - own.workingQty(Side.SELL);
+        return LadderDiff.plan(working, pendingBid, pendingAsk, bidPx, bidQtys, askPx, askQtys, position, limits, onlySide);
+    }
+
+    private List<Action> toActions(List<LadderDiff.Step> steps) {
+        List<Action> out = new ArrayList<>(steps.size());
+        for (LadderDiff.Step s : steps) {
+            if (s.isCancel()) {
+                Action a = own.cancel(s.id());
+                if (a != null) out.add(a);
+            } else {
+                out.add(own.sent(Action.newLimit(own.ids().next(), s.side(), TimeInForce.GTC, s.price(), s.qty())));
+            }
+        }
+        return out;
+    }
+
+    private List<LadderDiff.Working> working() {
+        List<LadderDiff.Working> out = new ArrayList<>();
+        for (OwnOrders.Resting r : own.working()) {
+            out.add(new LadderDiff.Working(r.id, r.side, r.price, r.remaining()));
+        }
+        return out;
+    }
+
+    private static boolean noneOn(List<LadderDiff.Working> working, Side side) {
+        for (LadderDiff.Working w : working) {
+            if (w.side() == side) return false;
+        }
+        return true;
+    }
+
+    private static boolean differByALot(long[] a, long[] b) {
+        if (b == null || a.length != b.length) return true;
+        for (int i = 0; i < a.length; i++) {
+            if (Math.abs(a[i] - b[i]) >= MakerInventory.LOT) return true;
+        }
+        return false;
     }
 
     @Override
@@ -197,7 +294,7 @@ public final class MarketMakerStrategy implements Strategy {
 
     @Override
     public List<Action> onSessionClose() {
-        lastCentre = -1;
+        quotedCentre = -1;
         return own.cancelEverything();
     }
 
@@ -208,16 +305,16 @@ public final class MarketMakerStrategy implements Strategy {
 
     /**
      * After a reconnect's catch-up: cancel every order whose fate is uncertain, the unacknowledged ones and
-     * the ones whose cancel was in flight when the connection dropped. A requote's {@code cancelAll} skips an
-     * order with a cancel pending, so without this a cancel lost at a venue restart would leave that quote
-     * resting at its old price until the session closes.
+     * the ones whose cancel was in flight when the connection dropped. A requote skips an order with a
+     * cancel pending, so without this a cancel lost at a venue restart would leave that quote resting at
+     * its old price until the session closes.
      */
     @Override
     public List<Action> onResync() {
         return own.cancelUncertain();
     }
 
-    /** A new day's open (P16-5): becomes the pull target. Off-tick or non-positive values are ignored. */
+    /** A new day's open (P16-5): becomes the fair value's anchor. Off-tick or non-positive values are ignored. */
     @Override
     public void onAnchor(long openUnits) {
         if (Prices.isOnTick(openUnits)) {
@@ -225,34 +322,24 @@ public final class MarketMakerStrategy implements Strategy {
         }
     }
 
-    /** The current pull target. */
+    /** The current anchor. */
     long anchor() {
         return anchor;
     }
 
-    /**
-     * The centre's pull toward the anchor in ticks (P16-5), signed: positive when the anchor is
-     * above the reference. One tick of pull per {@code anchorPullDivisor} ticks of distance,
-     * clamped to {@code anchorMaxPullTicks}; 0 when the pull is off. Integer arithmetic on two
-     * on-tick prices, so the centre stays on the tick.
-     */
+    /** The fair value (P22-2): the anchor and the last on-tick trade blended, the pull bounded. */
+    long fairValue() {
+        return MakerFairValue.of(anchor, reference, cfg.anchorWeightPct(), cfg.anchorMaxPullTicks());
+    }
+
+    /** The fair value's pull toward the anchor in ticks, signed: positive when the anchor is above. */
     long pullTicks() {
-        int max = cfg.anchorMaxPullTicks();
-        if (max <= 0) {
-            return 0;
-        }
-        long distanceTicks = (anchor - reference) / Prices.TICK;
-        long pull = distanceTicks / cfg.anchorPullDivisor();
-        return Math.max(-max, Math.min(max, pull));
+        return MakerFairValue.pullTicks(anchor, reference, cfg.anchorWeightPct(), cfg.anchorMaxPullTicks());
     }
 
     /** Net inventory as a centre shift in ticks, clamped. Positive when long. */
     long skewTicks() {
-        if (cfg.skewClipQty() <= 0) {
-            return 0;
-        }
-        long ticks = own.position() / cfg.skewClipQty();
-        return Math.max(-cfg.maxSkewTicks(), Math.min(cfg.maxSkewTicks(), ticks));
+        return MakerInventory.skewTicks(own.position(), cfg.skewClipQty(), cfg.maxSkewTicks());
     }
 
     // Test visibility.
