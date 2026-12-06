@@ -36,8 +36,9 @@ class ParticipantSimMainTest {
 
     @Test
     void theDevelopmentDefaultsBuildTheSameLimitsAsBefore() {
+        // P22-4 D5: the dev inst limit is production's 6,000; the maker's stays dev-specific until P22-6.
         List<ParticipantSimMain.Bot> b = ParticipantSimMain.bots(settings(Map.of()), OPEN, NOW);
-        assertEquals(List.of(18_500L, 1_500L, 2_000L, 1_000L, 40_000L),
+        assertEquals(List.of(18_500L, 1_500L, 2_000L, 1_000L, 6_000L),
                 b.stream().map(x -> x.risk().maxPosition()).toList());
         for (ParticipantSimMain.Bot x : b) {
             assertEquals(RiskLimits.DEFAULT_BAND_PERCENT, x.risk().bandPercent());

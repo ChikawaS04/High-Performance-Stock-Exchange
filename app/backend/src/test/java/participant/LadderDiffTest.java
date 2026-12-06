@@ -271,6 +271,7 @@ class LadderDiffTest {
         List<State> states = b.apply(first.steps());
         neverEmptyNeverCrossed(states);
         assertEquals(6, first.deferred(), "the outer three levels of each side wait for the confirmations");
+        assertEquals(6, first.pendingDeferred(), "only the cancel-pending quantity keeps them out");
         assertEquals(pricesList(up, 2, Side.BUY, 7), b.pricesOf(Side.BUY));
         for (State s : states) {
             assertTrue(s.gateBidQty() <= 8_500 && s.gateAskQty() <= 8_500, "never past the limit, cancels counted");
@@ -284,6 +285,16 @@ class LadderDiffTest {
         assertEquals(pricesList(up, 2, Side.SELL, 10), b.pricesOf(Side.SELL));
         assertEquals(list(LADDER), b.sizes(Side.BUY));
         assertEquals(list(LADDER), b.sizes(Side.SELL));
+    }
+
+    /** Release on confirmation re-plans only posts the cancel-pending quantity kept out, not the open-order cap's. */
+    @Test
+    void aPostTheOpenOrderCapKeepsOutIsNotPendingDeferred() {
+        Book b = new Book(8_500, 6_000, 12);
+        LadderDiff.Result r = b.result(OPEN, 2, LADDER, LADDER, null);
+        assertEquals(12, r.steps().size());
+        assertEquals(8, r.deferred(), "twelve orders under the cap of twelve");
+        assertEquals(0, r.pendingDeferred(), "nothing is pending: a confirmation frees nothing");
     }
 
     @Test
@@ -380,6 +391,7 @@ class LadderDiffTest {
         assertTrue(steps.get(0).isCancel(), "no bridge: it would breach the limit");
         assertTrue(steps.stream().allMatch(LadderDiff.Step::isCancel), "every post waits for the confirmations");
         assertEquals(9, r.deferred(), "200 + ... + 1,000 = 5,400 fits in 5,600 of room; the outer 1,100 does not");
+        assertEquals(9, r.pendingDeferred(), "each of the nine waits only for the confirmations");
         List<State> states = b.apply(steps);
         assertTrue(states.stream().allMatch(s -> s.asks() > 0), "the ask side never empties");
         assertTrue(states.stream().noneMatch(State::selfCrossed));

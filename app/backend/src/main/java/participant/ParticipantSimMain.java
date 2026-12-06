@@ -94,7 +94,7 @@ public final class ParticipantSimMain {
                     cfg.tickMillis(), null, mapper, cfg.rejectBackoffMaxMillis()));
         }
 
-        // The maker re-reads the open at each live session open, on its own thread.
+        // The maker and revert re-read the open at each live session open, on their own thread.
         ScheduledExecutorService background = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "bots-background");
             t.setDaemon(true);
@@ -102,7 +102,7 @@ public final class ParticipantSimMain {
         });
         AnchorRefresh refresh = new AnchorRefresh(OpenPriceSource.http(http, cfg.ignitionUri()), mapper, background);
         for (ParticipantClient c : clients) {
-            if (c.strategy() instanceof MarketMakerStrategy) {
+            if (anchored(c.strategy())) {
                 c.setSessionOpenListener(client -> refresh.request(client.name(), client::post, client.strategy()));
             }
         }
@@ -176,15 +176,17 @@ public final class ParticipantSimMain {
             TrendFollowerStrategy.Config d = TrendFollowerStrategy.Config.defaults(openUnits);
             TrendFollowerStrategy.Config c = new TrendFollowerStrategy.Config(openUnits, d.fastHalfLife(),
                     d.slowHalfLife(), d.signalTicks(), d.warmupTrades(), cfg.trendQty(), d.throughTicks(),
-                    scaled(cfg.trendMinIntervalMillis(), speed), scaled(cfg.trendMaxIntervalMillis(), speed), risk);
+                    scaled(cfg.trendMinIntervalMillis(), speed), scaled(cfg.trendMaxIntervalMillis(), speed), risk,
+                    cfg.trendLeanStartPct());
             out.add(new Bot(new TrendFollowerStrategy(c, ids(Bots.Owner.TREND, nowMillis), trendRnd), risk));
         }
         if (cfg.enabled().contains("revert")) {
             RiskLimits risk = new RiskLimits(openUnits, band, cfg.revertMaxPosition());
             MeanReversionStrategy.Config d = MeanReversionStrategy.Config.defaults(openUnits);
             MeanReversionStrategy.Config c = new MeanReversionStrategy.Config(openUnits, d.fairHalfLife(),
-                    d.entryTicks(), d.exitTicks(), d.qtyPerStep(), d.maxStepQty(),
-                    scaled(cfg.revertRequoteIntervalMillis(), speed), risk);
+                    d.entryTicks(), d.exitTicks(), d.qtyPerStep(), cfg.revertMaxStepQty(),
+                    scaled(cfg.revertRequoteIntervalMillis(), speed), risk, cfg.revertEmaWeightPct(),
+                    cfg.revertHoldPct(), scaled(cfg.revertHoldMillis(), speed), cfg.revertTakeTicks());
             out.add(new Bot(new MeanReversionStrategy(c, ids(Bots.Owner.REVERT, nowMillis)), risk));
         }
         SplittableRandom noiseRnd = root.split();
@@ -203,10 +205,16 @@ public final class ParticipantSimMain {
             InstitutionalStrategy.Config c = new InstitutionalStrategy.Config(openUnits, cfg.instMinParent(),
                     cfg.instMaxParent(), d.maxFloor(), d.repegTicks(), scaled(d.targetMillis(), speed),
                     d.catchUpFraction(), scaled(d.maxCampaignMillis(), speed), scaled(d.minPauseMillis(), speed),
-                    scaled(d.maxPauseMillis(), speed), scaled(d.firstDelayMillis(), speed), risk);
+                    scaled(d.maxPauseMillis(), speed), scaled(d.firstDelayMillis(), speed), risk,
+                    cfg.instLeanStartPct(), cfg.instLeanMaxPct());
             out.add(new Bot(new InstitutionalStrategy(c, ids(Bots.Owner.INST, nowMillis), instRnd), risk));
         }
         return out;
+    }
+
+    /** The strategies whose fair value is anchored to the open, and so re-read it at each session open. */
+    static boolean anchored(Strategy s) {
+        return s instanceof MarketMakerStrategy || s instanceof MeanReversionStrategy;
     }
 
     private static Bots.IdSequence ids(Bots.Owner owner, long nowMillis) {

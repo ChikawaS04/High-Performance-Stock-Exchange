@@ -15,6 +15,7 @@ import static participant.Fixtures.cancelled;
 import static participant.Fixtures.cancels;
 import static participant.Fixtures.fill;
 import static participant.Fixtures.news;
+import static participant.Fixtures.position;
 import static participant.Fixtures.ticks;
 import static participant.Fixtures.view;
 
@@ -101,5 +102,73 @@ class InstitutionalStrategyTest {
         Action ice = start(s);
         assertEquals(List.of(ice.clOrdId()), s.onSessionClose().stream().map(Action::origClOrdId).toList());
         assertNull(s.sideForTest());
+    }
+
+    // --- P22-3: the campaign lean and the headroom cap ----------------------------------------------
+
+    /** Production-shaped inst: parents 2,000 to 6,000, limit 10,000, the P22-3 lean at 50 / 95. */
+    static InstitutionalStrategy production(long seed) {
+        InstitutionalStrategy.Config d = InstitutionalStrategy.Config.defaults(OPEN);
+        InstitutionalStrategy.Config c = new InstitutionalStrategy.Config(OPEN, 2_000, 6_000, d.maxFloor(),
+                d.repegTicks(), d.targetMillis(), d.catchUpFraction(), d.maxCampaignMillis(), d.minPauseMillis(),
+                d.maxPauseMillis(), d.firstDelayMillis(), new RiskLimits(OPEN, 20, 10_000), 50, 95);
+        return new InstitutionalStrategy(c, new Bots.IdSequence(Bots.Owner.INST), new SplittableRandom(seed));
+    }
+
+    /** The share of 1,000 seeded first campaigns, started at {@code pos}, that take the reducing side. */
+    private static int reducingOutOfAThousand(long pos) {
+        int reducing = 0;
+        for (long seed = 0; seed < 1_000; seed++) {
+            InstitutionalStrategy s = production(seed);
+            s.onExec(position(Bots.Owner.INST, pos, OPEN));
+            start(s);
+            Side side = s.sideForTest();
+            if (side == PositionLean.reducingSide(pos)) reducing++;
+            long end = pos + (side == Side.BUY ? s.parentForTest() : -s.parentForTest());
+            assertTrue(Math.abs(end) <= 10_000 - 200, "seed " + seed + " from " + pos + " could end at " + end);
+            assertTrue(s.parentForTest() >= 100 && s.parentForTest() % 100 == 0);
+        }
+        return reducing;
+    }
+
+    @Test
+    void theDefaultsLeanFromHalfTheLimitToNinetyFivePercent() {
+        InstitutionalStrategy.Config d = InstitutionalStrategy.Config.defaults(OPEN);
+        assertEquals(50, d.leanStartPct());
+        assertEquals(95, d.leanMaxPct());
+    }
+
+    @Test
+    void atOrBelowHalfTheLimitEitherSideIsEquallyLikely() {
+        int long4000 = reducingOutOfAThousand(4_000);
+        int short4000 = reducingOutOfAThousand(-4_000);
+        assertTrue(long4000 > 440 && long4000 < 560, "no lean when long 4,000: " + long4000);
+        assertTrue(short4000 > 440 && short4000 < 560, "no lean when short 4,000: " + short4000);
+    }
+
+    @Test
+    void pastSixtyPercentItAlmostAlwaysStartsAReducingCampaign() {
+        int long6000 = reducingOutOfAThousand(6_000);
+        int short6000 = reducingOutOfAThousand(-6_000);
+        assertTrue(long6000 >= 920, "long 6,000: " + long6000);
+        assertTrue(short6000 >= 920, "short 6,000: " + short6000);
+    }
+
+    @Test
+    void anAddingCampaignIsCappedByItsHeadroom() {
+        for (long seed = 0; seed < 300; seed++) {
+            InstitutionalStrategy s = production(seed);
+            s.onExec(position(Bots.Owner.INST, -8_000, OPEN));
+            start(s);
+            if (s.sideForTest() == Side.SELL) {
+                assertTrue(s.parentForTest() <= 1_800, "seed " + seed + ": " + s.parentForTest());
+            }
+        }
+    }
+
+    @Test
+    void withLessThanAClipOfHeadroomItAlwaysReduces() {
+        assertEquals(1_000, reducingOutOfAThousand(9_700));
+        assertEquals(1_000, reducingOutOfAThousand(-9_700));
     }
 }

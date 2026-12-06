@@ -68,7 +68,7 @@ class SoakValuesTest {
         assertEquals(new SoakValues.Limit(Bots.Owner.TREND, 1_500, 50), l.get(Bots.Owner.TREND));
         assertEquals(new SoakValues.Limit(Bots.Owner.REVERT, 2_000, 100), l.get(Bots.Owner.REVERT));
         assertEquals(new SoakValues.Limit(Bots.Owner.NOISE, 1_000, 10), l.get(Bots.Owner.NOISE));
-        assertEquals(new SoakValues.Limit(Bots.Owner.INST, 10_000, 200), l.get(Bots.Owner.INST));
+        assertEquals(new SoakValues.Limit(Bots.Owner.INST, 6_000, 200), l.get(Bots.Owner.INST));
         assertFalse(l.get(Bots.Owner.MAKER).taker());
         assertTrue(l.get(Bots.Owner.INST).taker());
     }

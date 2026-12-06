@@ -1,5 +1,6 @@
 package participant;
 
+import event.ExecutionEventType;
 import model.Prices;
 import model.Side;
 import model.TimeInForce;
@@ -43,6 +44,14 @@ import java.util.List;
  * counts an order whose cancel is pending toward the position until the venue confirms it (F1), a post
  * that needs that room waits: the side, if it emptied, is refilled after the confirmation by the
  * empty-side rule; otherwise the next evaluation after the gap posts it.
+ *
+ * <p><b>Release on confirmation (P22-4, P22-2 decision 5).</b> When an evaluation keeps posts out only
+ * because of cancel-pending quantity, the first tick after any of the maker's cancels is confirmed
+ * re-plans them inside the gap: on the ladder already quoted, with no cancel, it sends only the posts that
+ * ladder still wants and the gate allows. If the quoted centre or half spread changed in the meantime, or
+ * the current centre or half spread would re-centre the ladder, it sends nothing extra and leaves it to
+ * the normal triggers. A release does not restart the gap, so the gap still holds for every other
+ * requote.
  *
  * <p>Every price is the on-tick centre plus a whole number of ticks. A quote outside the risk band,
  * or one that would take the position past its limit, is not sent.
@@ -167,6 +176,10 @@ public final class MarketMakerStrategy implements Strategy {
     private long[] quotedAskQtys;
     private long lastEvalMillis = Long.MIN_VALUE / 2;      // last full requote evaluation (the min gap)
     private long lastRecentreMillis = Long.MIN_VALUE / 2;  // last re-centre (the refresh interval)
+    private boolean releaseArmed;    // posts were kept out only by cancel-pending quantity
+    private boolean cancelConfirmed; // one of the maker's cancels was confirmed since the release armed
+    private long releaseCentre;      // the ladder those posts belong to
+    private long releaseHalf;
 
     public MarketMakerStrategy(Config cfg, Bots.IdSequence ids) {
         this.cfg = cfg;
@@ -202,11 +215,22 @@ public final class MarketMakerStrategy implements Strategy {
         List<LadderDiff.Working> working = working();
         boolean bidEmpty = noneOn(working, Side.BUY);
         boolean askEmpty = noneOn(working, Side.SELL);
+
+        boolean inGap = nowMillis - lastEvalMillis < cfg.minRequoteGapMillis();
+        if (releaseArmed && cancelConfirmed) {
+            releaseArmed = false;
+            cancelConfirmed = false;
+            boolean sameLadder = !first && quotedCentre == releaseCentre && quotedHalf == releaseHalf;
+            if (inGap && sameLadder && !moved && !widened) {
+                return release(bidQtys, askQtys, position);
+            }
+        }
+
         if (!recentre && !sizesChanged && !bidEmpty && !askEmpty) {
             return List.of();
         }
 
-        if (nowMillis - lastEvalMillis < cfg.minRequoteGapMillis()) {
+        if (inGap) {
             // P22-2 A1: a side with no working order is refilled at once, inside the gap, on the ladder
             // already on the book; nothing is cancelled and the other side is untouched.
             if (first || !(bidEmpty || askEmpty)) {
@@ -229,11 +253,37 @@ public final class MarketMakerStrategy implements Strategy {
         // posts it once the venue has confirmed the cancels.
         quotedBidQtys = r.deferred() == 0 ? bidQtys : null;
         quotedAskQtys = r.deferred() == 0 ? askQtys : null;
+        arm(r.pendingDeferred() > 0, c, h);
         lastEvalMillis = nowMillis;
         if (recentre) {
             lastRecentreMillis = nowMillis;
         }
         return out;
+    }
+
+    /**
+     * Release on confirmation: the posts the quoted ladder still wants, side by side with every working order
+     * left in place and no cancel, each checked against the gate rule. Re-arms while cancel-pending quantity
+     * still keeps some out; when nothing is left out the quoted sizes are current again.
+     */
+    private List<Action> release(long[] bidQtys, long[] askQtys, long position) {
+        LadderDiff.Result bid = plan(working(), quotedCentre, quotedHalf, bidQtys, askQtys, position, Side.BUY);
+        List<Action> out = new ArrayList<>(toActions(bid.steps()));
+        LadderDiff.Result ask = plan(working(), quotedCentre, quotedHalf, bidQtys, askQtys, position, Side.SELL);
+        out.addAll(toActions(ask.steps()));
+        if (bid.deferred() == 0 && ask.deferred() == 0) {
+            quotedBidQtys = bidQtys;
+            quotedAskQtys = askQtys;
+        }
+        arm(bid.pendingDeferred() + ask.pendingDeferred() > 0, quotedCentre, quotedHalf);
+        return out;
+    }
+
+    private void arm(boolean armed, long centre, long half) {
+        releaseArmed = armed;
+        cancelConfirmed = false;
+        releaseCentre = centre;
+        releaseHalf = half;
     }
 
     private LadderDiff.Result plan(List<LadderDiff.Working> working, long centre, long half,
@@ -288,13 +338,25 @@ public final class MarketMakerStrategy implements Strategy {
 
     @Override
     public void onExec(ExecReport e) {
+        if (releaseArmed && e.execType() == ExecutionEventType.ORDER_CANCELLED && cancelWasPending(e.orderId())) {
+            cancelConfirmed = true;
+        }
         own.onExec(e);
         stats.onExec(e);
+    }
+
+    private boolean cancelWasPending(long orderId) {
+        for (OwnOrders.Resting r : own.resting()) {
+            if (r.id == orderId) return r.cancelPending();
+        }
+        return false;
     }
 
     @Override
     public List<Action> onSessionClose() {
         quotedCentre = -1;
+        releaseArmed = false;
+        cancelConfirmed = false;
         return own.cancelEverything();
     }
 

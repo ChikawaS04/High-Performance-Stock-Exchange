@@ -21,6 +21,14 @@ import java.util.SplittableRandom;
  * <p>A campaign ends when the parent is done or after {@code maxCampaignMillis}; the bot then
  * cancels what is left, pauses, and starts another. Its side choice leans against the position it
  * has built, so successive campaigns do not run away in one direction.
+ *
+ * <p><b>Lean and headroom (P22-3).</b> At or below {@code leanStartPct} percent of its limit a new
+ * campaign picks either side evenly; above it the chance of the reducing side rises to
+ * {@code leanMaxPct} percent ten points higher ({@link PositionLean#instReducePct}), so a bot past
+ * about half its limit almost always starts flattening. Each new parent is then capped by the headroom
+ * on its side ({@link PositionLean#campaignCap}), one display clip short of the limit, whichever way
+ * it ends; a side with less than one clip of headroom is not chosen. The bot is never left unable to
+ * place its smallest order, and a campaign cannot run it into its limit.
  */
 public final class InstitutionalStrategy implements Strategy {
 
@@ -36,12 +44,31 @@ public final class InstitutionalStrategy implements Strategy {
             long minPauseMillis,
             long maxPauseMillis,
             long firstDelayMillis,
-            RiskLimits risk) {
+            RiskLimits risk,
+            int leanStartPct,        // P22-3: lean toward reducing campaigns above this percent; 100 = the old lean
+            int leanMaxPct) {        // P22-3: chance of a reducing campaign at full lean, percent
+
+        public Config {
+            if (leanStartPct < 1 || leanStartPct > 100) {
+                throw new IllegalArgumentException("lean start must be from 1 to 100: " + leanStartPct);
+            }
+            if (leanMaxPct < 50 || leanMaxPct > 100) {
+                throw new IllegalArgumentException("lean max must be from 50 to 100: " + leanMaxPct);
+            }
+        }
+
+        /** The pre-P22-3 shape: the old linear side lean (0.45 x position / limit) and no headroom cap. */
+        public Config(long openUnits, long minParentQty, long maxParentQty, long maxFloor, int repegTicks,
+                      long targetMillis, double catchUpFraction, long maxCampaignMillis, long minPauseMillis,
+                      long maxPauseMillis, long firstDelayMillis, RiskLimits risk) {
+            this(openUnits, minParentQty, maxParentQty, maxFloor, repegTicks, targetMillis, catchUpFraction,
+                    maxCampaignMillis, minPauseMillis, maxPauseMillis, firstDelayMillis, risk, PositionLean.OFF, 95);
+        }
 
         public static Config defaults(long openUnits) {
             return new Config(openUnits, 10_000, 30_000, 200, 2, 600_000, 0.15, 900_000,
                     30_000, 90_000, 15_000,
-                    new RiskLimits(openUnits, RiskLimits.DEFAULT_BAND_PERCENT, 40_000));
+                    new RiskLimits(openUnits, RiskLimits.DEFAULT_BAND_PERCENT, 40_000), 50, 95);
         }
     }
 
@@ -137,12 +164,31 @@ public final class InstitutionalStrategy implements Strategy {
     }
 
     private void startCampaign(long nowMillis) {
-        double lean = (double) own.position() / cfg.risk().maxPosition();
-        double buyProbability = 0.5 - 0.45 * Math.max(-1.0, Math.min(1.0, lean));
-        side = rnd.nextDouble() < buyProbability ? Side.BUY : Side.SELL;
-        parentQty = Anchors.between(rnd, cfg.minParentQty() / 100, cfg.maxParentQty() / 100) * 100;
+        long pos = own.position();
+        long limit = cfg.risk().maxPosition();
         filledQty = 0;
         campaignStart = nowMillis;
+        if (cfg.leanStartPct() == PositionLean.OFF) {
+            double lean = (double) pos / limit;
+            double buyProbability = 0.5 - 0.45 * Math.max(-1.0, Math.min(1.0, lean));
+            side = rnd.nextDouble() < buyProbability ? Side.BUY : Side.SELL;
+            parentQty = Anchors.between(rnd, cfg.minParentQty() / 100, cfg.maxParentQty() / 100) * 100;
+            return;
+        }
+        Side reducing = PositionLean.reducingSide(pos);
+        if (reducing == null) {
+            side = rnd.nextDouble() < 0.5 ? Side.BUY : Side.SELL;
+        } else {
+            int pct = PositionLean.instReducePct(pos, limit, cfg.leanStartPct(), cfg.leanMaxPct());
+            side = rnd.nextDouble() * 100 < pct ? reducing : OwnOrders.opposite(reducing);
+        }
+        long drawn = Anchors.between(rnd, cfg.minParentQty() / 100, cfg.maxParentQty() / 100) * 100;
+        long cap = PositionLean.campaignCap(side, pos, limit, cfg.maxFloor()) / 100 * 100;
+        if (cap < cfg.maxFloor() && reducing != null) {
+            side = reducing;
+            cap = PositionLean.campaignCap(side, pos, limit, cfg.maxFloor()) / 100 * 100;
+        }
+        parentQty = Math.min(drawn, cap);
     }
 
     private List<Action> endCampaign(long nowMillis) {

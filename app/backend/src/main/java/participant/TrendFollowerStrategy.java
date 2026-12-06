@@ -18,6 +18,13 @@ import java.util.SplittableRandom;
  *
  * <p>The averages start at the open, so the bot does nothing until the market has traded
  * {@code warmupTrades} times and the averages have separated.
+ *
+ * <p><b>Position lean (P22-3).</b> Above {@code leanStartPct} percent of its limit, an action whose
+ * regime would add to the position is sent instead, with a chance growing linearly to certainty at the
+ * limit ({@link PositionLean#trendReducePerMille}), as a reducing clip on the other side. When the
+ * regime side would not pass the risk check at all (pinned), the reducing clip is always sent. So a
+ * bot caught in a persistent regime trades back out instead of waiting for it to turn flat; its
+ * position settles near three quarters of the limit rather than at it.
  */
 public final class TrendFollowerStrategy implements Strategy {
 
@@ -31,11 +38,26 @@ public final class TrendFollowerStrategy implements Strategy {
             int throughTicks,
             long minIntervalMillis,
             long maxIntervalMillis,
-            RiskLimits risk) {
+            RiskLimits risk,
+            int leanStartPct) {      // P22-3: lean toward reducing above this percent of the limit; 100 = off
+
+        public Config {
+            if (leanStartPct < 1 || leanStartPct > 100) {
+                throw new IllegalArgumentException("lean start must be from 1 to 100: " + leanStartPct);
+            }
+        }
+
+        /** The pre-P22-3 shape: no lean, so a pinned bot waits for a flat regime. */
+        public Config(long openUnits, double fastHalfLife, double slowHalfLife, double signalTicks,
+                      long warmupTrades, long qty, int throughTicks, long minIntervalMillis,
+                      long maxIntervalMillis, RiskLimits risk) {
+            this(openUnits, fastHalfLife, slowHalfLife, signalTicks, warmupTrades, qty, throughTicks,
+                    minIntervalMillis, maxIntervalMillis, risk, PositionLean.OFF);
+        }
 
         public static Config defaults(long openUnits) {
             return new Config(openUnits, 8, 40, 1.0, 10, 50, 2, 1_500, 3_000,
-                    new RiskLimits(openUnits, RiskLimits.DEFAULT_BAND_PERCENT, 1_500));
+                    new RiskLimits(openUnits, RiskLimits.DEFAULT_BAND_PERCENT, 1_500), 50);
         }
     }
 
@@ -77,19 +99,23 @@ public final class TrendFollowerStrategy implements Strategy {
         }
         Side side;
         long qty = cfg.qty();
+        long pos = own.position();
         switch (regime()) {
             case UP -> side = Side.BUY;
             case DOWN -> side = Side.SELL;
             default -> {
-                long pos = own.position();
                 if (pos == 0) {
                     return List.of();
                 }
-                side = pos > 0 ? Side.SELL : Side.BUY;
+                side = PositionLean.reducingSide(pos);
                 qty = Math.min(qty, Math.abs(pos));
             }
         }
-        if (!cfg.risk().allows(side, qty, own.position(), 0)) {
+        if (pos != 0 && PositionLean.adds(side, pos) && leanReduces(side, qty, pos)) {
+            side = PositionLean.reducingSide(pos);
+            qty = Math.min(cfg.qty(), Math.abs(pos));
+        }
+        if (!cfg.risk().allows(side, qty, pos, 0)) {
             return List.of();
         }
         long px;
@@ -105,6 +131,21 @@ public final class TrendFollowerStrategy implements Strategy {
         }
         nextActionMillis = nowMillis + Anchors.between(rnd, cfg.minIntervalMillis(), cfg.maxIntervalMillis());
         return List.of(own.sent(Action.newLimit(own.ids().next(), side, TimeInForce.IOC, px, qty)));
+    }
+
+    /**
+     * Whether an adding action is sent as a reducing clip instead: always when the adding order would
+     * not pass the risk check (pinned), otherwise by the lean's chance. Draws only above the lean start.
+     */
+    private boolean leanReduces(Side side, long qty, long pos) {
+        if (cfg.leanStartPct() == PositionLean.OFF) {
+            return false;
+        }
+        if (!cfg.risk().allows(side, qty, pos, 0)) {
+            return true;
+        }
+        long perMille = PositionLean.trendReducePerMille(pos, cfg.risk().maxPosition(), cfg.leanStartPct());
+        return perMille > 0 && rnd.nextInt(1_000) < perMille;
     }
 
     @Override

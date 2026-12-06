@@ -52,13 +52,21 @@ public record BotSettings(
         long trendMinIntervalMillis,
         long trendMaxIntervalMillis,
         long trendMaxPosition,
+        int trendLeanStartPct,           // P22-3: trend leans toward reducing above this percent of its limit
         long revertRequoteIntervalMillis,
         long revertMaxPosition,
+        int revertEmaWeightPct,          // P22-3: revert fair value's weight on its EMA against the open
+        int revertHoldPct,               // P22-3: revert hold level, percent of its limit; 100 = off
+        long revertHoldMillis,           // P22-3: time at the hold level before the time stop
+        int revertTakeTicks,             // P22-3: distance from fair for an IOC take; 0 = off
+        long revertMaxStepQty,           // P22-3: largest single fade
         long noiseMeanArrivalMillis,
         long noiseMaxPosition,
         long instMinParent,
         long instMaxParent,
         long instMaxPosition,
+        int instLeanStartPct,            // P22-3: inst leans toward reducing campaigns above this percent
+        int instLeanMaxPct,              // P22-3: chance of a reducing campaign at full lean, percent
         long rejectBackoffMaxMillis) {    // P16-9: the longest pause after the venue's seq-less refusals
 
     public static final List<String> ALL_BOTS = List.of("maker", "trend", "revert", "noise", "inst");
@@ -143,8 +151,8 @@ public record BotSettings(
             throw new IllegalArgumentException("BOTS_TREND_MAX_INTERVAL_MS (" + trendMax
                     + ") is below BOTS_TREND_MIN_INTERVAL_MS (" + trendMin + ")");
         }
-        long instMin = s.integer(null, "BOTS_INST_MIN_PARENT", 1, Long.MAX_VALUE, 10_000);
-        long instMax = s.integer(null, "BOTS_INST_MAX_PARENT", 1, Long.MAX_VALUE, 30_000);
+        long instMin = s.integer(null, "BOTS_INST_MIN_PARENT", 1, Long.MAX_VALUE, 2_000);
+        long instMax = s.integer(null, "BOTS_INST_MAX_PARENT", 1, Long.MAX_VALUE, 6_000);
         if (instMax < instMin) {
             throw new IllegalArgumentException("BOTS_INST_MAX_PARENT (" + instMax
                     + ") is below BOTS_INST_MIN_PARENT (" + instMin + ")");
@@ -162,23 +170,31 @@ public record BotSettings(
                 (int) s.integer(null, "BOTS_MAKER_HALF_SPREAD_TICKS", 1, 1_000, 2),
                 (int) s.integer(null, "BOTS_MAKER_REQUOTE_MOVE_TICKS", 1, 1_000, 2),
                 s.integer(null, "BOTS_MAKER_REQUOTE_INTERVAL_MS", 1, Long.MAX_VALUE, 10_000),
-                s.integer(null, "BOTS_MAKER_MIN_REQUOTE_GAP_MS", 0, Long.MAX_VALUE, 0),
+                s.integer(null, "BOTS_MAKER_MIN_REQUOTE_GAP_MS", 0, Long.MAX_VALUE, 1_000),
                 s.integer(null, "BOTS_MAKER_MAX_POSITION", 1, Long.MAX_VALUE, -1),
-                s.integer(null, "BOTS_MAKER_SKEW_CLIP", 1, Long.MAX_VALUE, 300),
-                (int) s.integer(null, "BOTS_MAKER_MAX_SKEW_TICKS", 0, 1_000, 10),
-                (int) s.integer(null, "BOTS_MAKER_ANCHOR_MAX_PULL_TICKS", 0, 1_000, 0),
+                s.integer(null, "BOTS_MAKER_SKEW_CLIP", 1, Long.MAX_VALUE, 400),
+                (int) s.integer(null, "BOTS_MAKER_MAX_SKEW_TICKS", 0, 1_000, 8),
+                (int) s.integer(null, "BOTS_MAKER_ANCHOR_MAX_PULL_TICKS", 0, 1_000, 5),
                 (int) s.integer(null, "BOTS_MAKER_FAIR_ANCHOR_WEIGHT_PCT", 0, 100, 25),
                 (int) s.integer(null, "BOTS_MAKER_SOFT_LIMIT_PCT", 1, 100, 60),
                 (int) s.integer(null, "BOTS_MAKER_SIZE_SKEW_PCT", 0, 100, 50),
                 s.integer(null, "BOTS_TREND_QTY", 1, Long.MAX_VALUE, 50),
                 trendMin, trendMax,
                 s.integer(null, "BOTS_TREND_MAX_POSITION", 1, Long.MAX_VALUE, 1_500),
+                (int) s.integer(null, "BOTS_TREND_LEAN_START_PCT", 1, 100, 50),
                 s.integer(null, "BOTS_REVERT_REQUOTE_INTERVAL_MS", 1, Long.MAX_VALUE, 4_000),
                 s.integer(null, "BOTS_REVERT_MAX_POSITION", 1, Long.MAX_VALUE, 2_000),
+                (int) s.integer(null, "BOTS_REVERT_EMA_WEIGHT_PCT", 0, 100, 0),
+                (int) s.integer(null, "BOTS_REVERT_HOLD_PCT", 1, 100, 80),
+                s.integer(null, "BOTS_REVERT_HOLD_MS", 1, Long.MAX_VALUE, 120_000),
+                (int) s.integer(null, "BOTS_REVERT_TAKE_TICKS", 0, 1_000, 18),
+                s.integer(null, "BOTS_REVERT_MAX_STEP_QTY", 1, Long.MAX_VALUE, 400),
                 s.integer(null, "BOTS_NOISE_MEAN_ARRIVAL_MS", 1, Long.MAX_VALUE, 1_200),
                 s.integer(null, "BOTS_NOISE_MAX_POSITION", 1, Long.MAX_VALUE, 1_000),
                 instMin, instMax,
-                s.integer(null, "BOTS_INST_MAX_POSITION", 1, Long.MAX_VALUE, 40_000),
+                s.integer(null, "BOTS_INST_MAX_POSITION", 1, Long.MAX_VALUE, 6_000),
+                (int) s.integer(null, "BOTS_INST_LEAN_START_PCT", 1, 100, 50),
+                (int) s.integer(null, "BOTS_INST_LEAN_MAX_PCT", 50, 100, 95),
                 s.integer(null, "BOTS_REJECT_BACKOFF_MAX_MS", RejectBackoff.START_MILLIS, 3_600_000,
                         RejectBackoff.DEFAULT_MAX_MILLIS));
     }
@@ -195,10 +211,13 @@ public record BotSettings(
                 + ", pullMax=" + makerAnchorMaxPullTicks + ", anchorWeight=" + makerFairAnchorWeightPct + "%"
                 + ", softLimit=" + makerSoftLimitPct + "%, sizeSkew=" + makerSizeSkewPct + "%}"
                 + ", trend{qty=" + trendQty + ", interval=" + trendMinIntervalMillis + ".." + trendMaxIntervalMillis
-                + ", maxPos=" + trendMaxPosition + "}"
-                + ", revert{interval=" + revertRequoteIntervalMillis + ", maxPos=" + revertMaxPosition + "}"
+                + ", maxPos=" + trendMaxPosition + ", leanStart=" + trendLeanStartPct + "%}"
+                + ", revert{interval=" + revertRequoteIntervalMillis + ", maxPos=" + revertMaxPosition
+                + ", emaWeight=" + revertEmaWeightPct + "%, hold=" + revertHoldPct + "%/" + revertHoldMillis + "ms"
+                + ", takeTicks=" + revertTakeTicks + ", maxStep=" + revertMaxStepQty + "}"
                 + ", noise{meanArrival=" + noiseMeanArrivalMillis + ", maxPos=" + noiseMaxPosition + "}"
-                + ", inst{parent=" + instMinParent + ".." + instMaxParent + ", maxPos=" + instMaxPosition + "}"
+                + ", inst{parent=" + instMinParent + ".." + instMaxParent + ", maxPos=" + instMaxPosition
+                + ", lean=" + instLeanStartPct + "%.." + instLeanMaxPct + "%}"
                 + ", rejectBackoffMax=" + rejectBackoffMaxMillis + "ms}";
     }
 

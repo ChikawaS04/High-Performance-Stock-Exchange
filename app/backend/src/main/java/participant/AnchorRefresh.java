@@ -8,7 +8,8 @@ import java.util.concurrent.Executor;
 
 /**
  * Re-reads the day's open at each live session open (P16-5) and hands it to a strategy's
- * {@link Strategy#onAnchor} (only the market maker uses it, as its anchor target). The band, the
+ * {@link Strategy#onAnchor} (the market maker, as its anchor target, and from P22-3 the revert bot, as
+ * its fair value). The band, the
  * limits and every other setting stay as built at start.
  *
  * <p>The read runs on {@code worker}, never on a socket or client thread; the answer is delivered

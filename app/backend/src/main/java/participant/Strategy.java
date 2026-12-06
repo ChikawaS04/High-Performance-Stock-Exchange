@@ -51,9 +51,9 @@ public interface Strategy {
     }
 
     /**
-     * A new day's open was read from the venue at a session open (P16-5). Only the market maker
-     * uses it, as its anchor target; the band and every limit stay as built at start. Default:
-     * ignore.
+     * A new day's open was read from the venue at a session open (P16-5). The market maker uses it
+     * as its anchor target and, from P22-3, the revert bot as its fair value; the band and every
+     * limit stay as built at start. Default: ignore.
      */
     default void onAnchor(long openUnits) { }
 }

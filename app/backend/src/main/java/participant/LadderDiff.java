@@ -36,7 +36,10 @@ import java.util.List;
  * toward the position until the venue confirms it, as does every cancel already pending when the plan
  * is made. A post the gate would refuse is not emitted (a bridge that fails is retried after the
  * cancels), so the gate never refuses a step; such a post is counted as deferred, for a later requote
- * once the cancels are confirmed. Pure.
+ * once the cancels are confirmed. A deferred post that only the cancel-pending quantity kept out (its
+ * size, the open-order cap, the band and the position without that quantity all pass) is also counted
+ * as {@code pendingDeferred}: the maker re-plans it as soon as a cancel is confirmed (P22-4 release on
+ * confirmation). Pure.
  */
 final class LadderDiff {
 
@@ -61,8 +64,11 @@ final class LadderDiff {
     /** What the gate checks, besides position and band: the size cap and the GTC open-order cap. */
     record Limits(RiskLimits risk, long maxOrderQty, int maxOpenOrders) { }
 
-    /** A plan: its steps, and how many wanted posts the gate rule kept out of it for now. */
-    record Result(List<Step> steps, int deferred) { }
+    /**
+     * A plan: its steps, how many wanted posts the gate rule kept out of it for now, and how many of those
+     * only the cancel-pending quantity kept out.
+     */
+    record Result(List<Step> steps, int deferred, int pendingDeferred) { }
 
     private LadderDiff() { }
 
@@ -103,7 +109,7 @@ final class LadderDiff {
             for (Step p : posts) {
                 if (sim.crossesOwn(p) || !sim.tryPost(p, out)) deferred++;
             }
-            return new Result(out, deferred);
+            return new Result(out, deferred, sim.pendingRefused);
         }
         int wanted = bidPosts.size() + askPosts.size();
 
@@ -142,7 +148,8 @@ final class LadderDiff {
         for (Working w : cancels) {
             sim.cancel(w, out);
         }
-        // (c2) the remaining posts, inner first, alternating
+        // (c2) the remaining posts, inner first, alternating: the last attempt for every post not yet sent
+        sim.pendingRefused = 0;
         int n = Math.max(bidPosts.size(), askPosts.size());
         for (int i = 0; i < n; i++) {
             if (i < bidPosts.size() && !sim.crossesOwn(bidPosts.get(i))) sim.tryPost(bidPosts.get(i), out);
@@ -152,7 +159,7 @@ final class LadderDiff {
         for (Step s : out) {
             if (!s.isCancel()) posted++;
         }
-        return new Result(out, wanted - posted);
+        return new Result(out, wanted - posted, sim.pendingRefused);
     }
 
     /** Mark the kept orders of one side; return its posts, inner first. */
@@ -216,6 +223,9 @@ final class LadderDiff {
         private final Limits limits;
         private long bidQty;
         private long askQty;
+        private long pendBid;      // of bidQty, the part whose cancel is pending (before the plan or in it)
+        private long pendAsk;
+        int pendingRefused;        // posts refused only because of the cancel-pending quantity
 
         Sim(List<Working> working, long pendingBidQty, long pendingAskQty, long position, Limits limits) {
             this.alive = new ArrayList<>(working);
@@ -223,6 +233,8 @@ final class LadderDiff {
             this.limits = limits;
             this.bidQty = pendingBidQty;
             this.askQty = pendingAskQty;
+            this.pendBid = pendingBidQty;
+            this.pendAsk = pendingAskQty;
             for (Working w : working) {
                 if (w.side() == Side.BUY) bidQty += w.remaining(); else askQty += w.remaining();
             }
@@ -239,16 +251,21 @@ final class LadderDiff {
         void cancel(Working w, List<Step> out) {
             if (alive.remove(w)) {
                 out.add(Step.cancel(w));
+                if (w.side() == Side.BUY) pendBid += w.remaining(); else pendAsk += w.remaining();
             }
         }
 
         boolean tryPost(Step p, List<Step> out) {
             long sideQty = p.side() == Side.BUY ? bidQty : askQty;
-            boolean ok = p.qty() <= limits.maxOrderQty()
+            boolean others = p.qty() <= limits.maxOrderQty()
                     && alive.size() < limits.maxOpenOrders()
-                    && limits.risk().inBand(p.price())
-                    && limits.risk().allows(p.side(), p.qty(), position, sideQty);
-            if (!ok) return false;
+                    && limits.risk().inBand(p.price());
+            if (!others) return false;
+            if (!limits.risk().allows(p.side(), p.qty(), position, sideQty)) {
+                long pend = p.side() == Side.BUY ? pendBid : pendAsk;
+                if (pend > 0 && limits.risk().allows(p.side(), p.qty(), position, sideQty - pend)) pendingRefused++;
+                return false;
+            }
             alive.add(new Working(-1L, p.side(), p.price(), p.qty()));
             if (p.side() == Side.BUY) bidQty += p.qty(); else askQty += p.qty();
             out.add(p);

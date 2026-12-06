@@ -50,11 +50,11 @@ class BotSettingsTest {
         assertEquals(2, s.makerHalfSpreadTicks());
         assertEquals(2, s.makerRequoteMoveTicks());
         assertEquals(10_000, s.makerRequoteIntervalMillis());
-        assertEquals(0, s.makerMinRequoteGapMillis());
+        assertEquals(1_000, s.makerMinRequoteGapMillis());
         assertEquals(18_500, s.makerMaxPositionResolved());
-        assertEquals(300, s.makerSkewClip());
-        assertEquals(10, s.makerMaxSkewTicks());
-        assertEquals(0, s.makerAnchorMaxPullTicks());
+        assertEquals(400, s.makerSkewClip());
+        assertEquals(8, s.makerMaxSkewTicks());
+        assertEquals(5, s.makerAnchorMaxPullTicks());
         assertEquals(25, s.makerFairAnchorWeightPct());
         assertEquals(60, s.makerSoftLimitPct());
         assertEquals(50, s.makerSizeSkewPct());
@@ -66,9 +66,9 @@ class BotSettingsTest {
         assertEquals(2_000, s.revertMaxPosition());
         assertEquals(1_200, s.noiseMeanArrivalMillis());
         assertEquals(1_000, s.noiseMaxPosition());
-        assertEquals(10_000, s.instMinParent());
-        assertEquals(30_000, s.instMaxParent());
-        assertEquals(40_000, s.instMaxPosition());
+        assertEquals(2_000, s.instMinParent());
+        assertEquals(6_000, s.instMaxParent());
+        assertEquals(6_000, s.instMaxPosition());
         assertEquals(30_000, s.rejectBackoffMaxMillis());
     }
 
@@ -102,7 +102,7 @@ class BotSettingsTest {
         env.put("BOTS_MAKER_MIN_REQUOTE_GAP_MS", "1000");
         env.put("BOTS_MAKER_MAX_POSITION", "8500");
         env.put("BOTS_MAKER_SKEW_CLIP", "250");
-        env.put("BOTS_MAKER_MAX_SKEW_TICKS", "8");
+        env.put("BOTS_MAKER_MAX_SKEW_TICKS", "7");
         env.put("BOTS_MAKER_ANCHOR_MAX_PULL_TICKS", "5");
         env.put("BOTS_MAKER_FAIR_ANCHOR_WEIGHT_PCT", "40");
         env.put("BOTS_MAKER_SOFT_LIMIT_PCT", "70");
@@ -139,7 +139,7 @@ class BotSettingsTest {
         assertEquals(1_000, s.makerMinRequoteGapMillis());
         assertEquals(8_500, s.makerMaxPositionResolved());
         assertEquals(250, s.makerSkewClip());
-        assertEquals(8, s.makerMaxSkewTicks());
+        assertEquals(7, s.makerMaxSkewTicks());
         assertEquals(5, s.makerAnchorMaxPullTicks());
         assertEquals(40, s.makerFairAnchorWeightPct());
         assertEquals(70, s.makerSoftLimitPct());
@@ -213,6 +213,49 @@ class BotSettingsTest {
         assertTrue(error(Map.of("BOTS_MAKER_SOFT_LIMIT_PCT", "0")).startsWith("BOTS_MAKER_SOFT_LIMIT_PCT"));
         assertTrue(error(Map.of("BOTS_MAKER_SOFT_LIMIT_PCT", "101")).startsWith("BOTS_MAKER_SOFT_LIMIT_PCT"));
         assertTrue(error(Map.of("BOTS_MAKER_SIZE_SKEW_PCT", "-1")).startsWith("BOTS_MAKER_SIZE_SKEW_PCT"));
+    }
+
+    /** P22-3: the taker leans and the revert hold, take and fair value; dev defaults equal production. */
+    @Test
+    void theTakerLeanSettingsDefaultReadAndBound() {
+        BotSettings d = parse();
+        assertEquals(50, d.trendLeanStartPct());
+        assertEquals(0, d.revertEmaWeightPct());
+        assertEquals(80, d.revertHoldPct());
+        assertEquals(120_000, d.revertHoldMillis());
+        assertEquals(18, d.revertTakeTicks());
+        assertEquals(400, d.revertMaxStepQty());
+        assertEquals(50, d.instLeanStartPct());
+        assertEquals(95, d.instLeanMaxPct());
+
+        Map<String, String> env = new HashMap<>();
+        env.put("BOTS_TREND_LEAN_START_PCT", "60");
+        env.put("BOTS_REVERT_EMA_WEIGHT_PCT", "25");
+        env.put("BOTS_REVERT_HOLD_PCT", "100");
+        env.put("BOTS_REVERT_HOLD_MS", "90000");
+        env.put("BOTS_REVERT_TAKE_TICKS", "0");
+        env.put("BOTS_REVERT_MAX_STEP_QTY", "600");
+        env.put("BOTS_INST_LEAN_START_PCT", "40");
+        env.put("BOTS_INST_LEAN_MAX_PCT", "90");
+        BotSettings s = parse(env);
+        assertEquals(60, s.trendLeanStartPct());
+        assertEquals(25, s.revertEmaWeightPct());
+        assertEquals(100, s.revertHoldPct());
+        assertEquals(90_000, s.revertHoldMillis());
+        assertEquals(0, s.revertTakeTicks());
+        assertEquals(600, s.revertMaxStepQty());
+        assertEquals(40, s.instLeanStartPct());
+        assertEquals(90, s.instLeanMaxPct());
+
+        for (String[] bad : new String[][] {
+                {"BOTS_TREND_LEAN_START_PCT", "0"}, {"BOTS_TREND_LEAN_START_PCT", "101"},
+                {"BOTS_REVERT_EMA_WEIGHT_PCT", "-1"}, {"BOTS_REVERT_EMA_WEIGHT_PCT", "101"},
+                {"BOTS_REVERT_HOLD_PCT", "0"}, {"BOTS_REVERT_HOLD_PCT", "101"},
+                {"BOTS_REVERT_HOLD_MS", "0"}, {"BOTS_REVERT_TAKE_TICKS", "-1"},
+                {"BOTS_REVERT_MAX_STEP_QTY", "0"}, {"BOTS_INST_LEAN_START_PCT", "0"},
+                {"BOTS_INST_LEAN_MAX_PCT", "49"}, {"BOTS_INST_LEAN_MAX_PCT", "101"}}) {
+            assertTrue(error(Map.of(bad[0], bad[1])).startsWith(bad[0]), bad[0] + "=" + bad[1]);
+        }
     }
 
     @Test

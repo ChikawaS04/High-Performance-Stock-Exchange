@@ -38,6 +38,15 @@ final class Fixtures {
         return fill(5L, 6L, Side.BUY, price, 10, 0);
     }
 
+    /**
+     * A fill that gives {@code owner} a position of {@code signedQty} (+ = bought) at {@code price}, through
+     * an earlier order of its own at the top of its block that no test ever sends again.
+     */
+    static ExecReport position(Bots.Owner owner, long signedQty, long price) {
+        long earlier = owner.base() + Bots.BLOCK - 1;
+        return fill(5L, earlier, signedQty > 0 ? Side.SELL : Side.BUY, price, Math.abs(signedQty), 0);
+    }
+
     static ExecReport accepted(long id, Side side, long price, long remaining) {
         return new ExecReport(ExecutionEventType.ORDER_ACCEPTED, id, -1, price, -1, remaining, -1, -1, 0L, side);
     }

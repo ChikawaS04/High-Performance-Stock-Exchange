@@ -87,11 +87,12 @@ class MarketMakerProductionTest {
         assertEquals(OPEN + ticks(10) - ticks(2), side(later, Side.BUY).get(0).priceUnits());
         // F1: the cancelled ladder counts until confirmed, so the outer levels follow the confirmations,
         // at the next evaluation after the gap.
+        // P22-4 release on confirmation: the posts the confirmations free go on the next tick, inside the gap.
         for (Action c : cancels(later)) m.onExec(Fixtures.cancelled(c.origClOrdId()));
-        assertTrue(m.onTick(lastAt(OPEN + ticks(10)), 2_500).isEmpty(), "inside the gap");
-        List<Action> rest = m.onTick(lastAt(OPEN + ticks(10)), 3_000);
+        List<Action> rest = m.onTick(lastAt(OPEN + ticks(10)), 2_500);
         assertTrue(cancels(rest).isEmpty());
         assertEquals(20, news(later).size() + news(rest).size());
+        assertTrue(m.onTick(lastAt(OPEN + ticks(10)), 3_000).isEmpty(), "the ladder is whole: nothing more");
     }
 
     @Test
@@ -244,6 +245,82 @@ class MarketMakerProductionTest {
     private static void exec(MarketMakerStrategy m, RiskGate gate, ExecReport e) {
         m.onExec(e);
         gate.onExec(e);
+    }
+
+    // --- P22-4 release on confirmation --------------------------------------------------------
+
+    /** Every new order in {@code out} accepted by the venue, to the maker and its gate. */
+    private static void accept(MarketMakerStrategy m, RiskGate gate, List<Action> out) {
+        for (Action a : news(out)) {
+            exec(m, gate, Fixtures.accepted(a.clOrdId(), a.side(), a.priceUnits(), a.qty()));
+        }
+    }
+
+    /**
+     * A flat production maker with its ladder on the book re-centres 10 ticks up at 2,000: the 20 cancels go
+     * and F1 keeps the outer levels out (5,500 a side cancel-pending against 8,500). Returns that batch.
+     */
+    private static List<Action> recentreUp(MarketMakerStrategy m, RiskGate gate) {
+        accept(m, gate, through(gate, m.onTick(lastAt(OPEN), 1_000)));
+        List<Action> moved = through(gate, m.onTick(lastAt(OPEN + ticks(10)), 2_000));
+        assertEquals(20, cancels(moved).size());
+        assertEquals(14, news(moved).size(), "100 to 700 a side fit beside the cancelled 5,500; the outer three wait");
+        accept(m, gate, moved);
+        return moved;
+    }
+
+    @Test
+    void aFullRecentreAtFlatCompletesOnTheTickAfterTheConfirmations() {
+        MarketMakerStrategy.Config c = production();
+        MarketMakerStrategy m = maker(c);
+        RiskGate gate = new RiskGate(Bots.Owner.MAKER, c.risk(), 6_000, 30);
+        List<Action> moved = recentreUp(m, gate);
+        assertTrue(through(gate, m.onTick(lastAt(OPEN + ticks(10)), 2_250)).isEmpty(), "nothing before a confirmation");
+
+        confirm(m, gate, moved);
+        List<Action> released = through(gate, m.onTick(lastAt(OPEN + ticks(10)), 2_500));   // inside the 1 s gap
+        assertTrue(cancels(released).isEmpty(), "posts only");
+        assertEquals(6, news(released).size(), "the three outer levels of each side");
+        accept(m, gate, released);
+        for (Side s : Side.values()) {
+            List<Long> px = m.ownForTest().working().stream().filter(r -> r.side == s).map(r -> r.price).sorted().toList();
+            assertEquals(10, px.size(), s + ": the whole ladder");
+            long inner = side(moved, s).get(0).priceUnits();
+            assertEquals(inner, s == Side.BUY ? px.get(9) : px.get(0), s + ": the inner level is the new ladder's");
+        }
+        assertEquals(0, gate.refused());
+        assertTrue(through(gate, m.onTick(lastAt(OPEN + ticks(10)), 2_750)).isEmpty(), "whole: nothing more");
+    }
+
+    @Test
+    void aCentreChangeBeforeTheReleaseSendsNothingExtra() {
+        MarketMakerStrategy.Config c = production();
+        MarketMakerStrategy m = maker(c);
+        RiskGate gate = new RiskGate(Bots.Owner.MAKER, c.risk(), 6_000, 30);
+        List<Action> moved = recentreUp(m, gate);
+        confirm(m, gate, moved);
+
+        assertTrue(through(gate, m.onTick(lastAt(OPEN + ticks(30)), 2_500)).isEmpty(),
+                "the centre moved past the requote move: no release, and the gap holds the re-centre");
+        List<Action> later = through(gate, m.onTick(lastAt(OPEN + ticks(30)), 3_000));
+        assertTrue(!cancels(later).isEmpty(), "the normal re-centre, once the gap is over");
+        assertEquals(0, gate.refused());
+    }
+
+    @Test
+    void theMinimumGapStillHoldsForEveryOtherRequoteAndAReleaseDoesNotRestartIt() {
+        MarketMakerStrategy.Config c = production();
+        MarketMakerStrategy m = maker(c);
+        RiskGate gate = new RiskGate(Bots.Owner.MAKER, c.risk(), 6_000, 30);
+        List<Action> moved = recentreUp(m, gate);
+        confirm(m, gate, moved);
+        accept(m, gate, through(gate, m.onTick(lastAt(OPEN + ticks(10)), 2_250)));   // the release
+
+        assertTrue(through(gate, m.onTick(lastAt(OPEN + ticks(30)), 2_500)).isEmpty(), "a re-centre inside the gap waits");
+        assertTrue(through(gate, m.onTick(lastAt(OPEN + ticks(30)), 2_999)).isEmpty(), "still inside the gap");
+        assertTrue(!cancels(through(gate, m.onTick(lastAt(OPEN + ticks(30)), 3_000))).isEmpty(),
+                "one gap after the last evaluation, not after the release");
+        assertEquals(0, gate.refused());
     }
 
     /** Flat ladder sizes, no size skew, no price skew, no vol widening: only the size-only change moves. */

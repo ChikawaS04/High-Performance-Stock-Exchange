@@ -11,6 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static participant.Fixtures.OPEN;
 import static participant.Fixtures.fill;
+import static participant.Fixtures.position;
 import static participant.Fixtures.print;
 import static participant.Fixtures.ticks;
 import static participant.Fixtures.view;
@@ -97,5 +98,74 @@ class TrendFollowerStrategyTest {
         RiskLimits r = new RiskLimits(OPEN, 20, 1_500);
         Action a = t.onTick(view(r.highest() - ticks(2), r.highest(), r.highest() - ticks(1)), 1_000).get(0);
         assertEquals(r.highest(), a.priceUnits(), "capped at the band edge");
+    }
+
+    // --- P22-3: the position lean ------------------------------------------------------------------
+
+    private static TrendFollowerStrategy leaning(long maxPosition, long seed) {
+        TrendFollowerStrategy.Config d = TrendFollowerStrategy.Config.defaults(OPEN);
+        TrendFollowerStrategy.Config c = new TrendFollowerStrategy.Config(OPEN, d.fastHalfLife(), d.slowHalfLife(),
+                d.signalTicks(), d.warmupTrades(), d.qty(), d.throughTicks(), d.minIntervalMillis(),
+                d.maxIntervalMillis(), new RiskLimits(OPEN, 20, maxPosition), 50);
+        return new TrendFollowerStrategy(c, new Bots.IdSequence(Bots.Owner.TREND), new SplittableRandom(seed));
+    }
+
+    private static final MarketView UP_BOOK = view(OPEN + ticks(19), OPEN + ticks(21), OPEN + ticks(20));
+
+    @Test
+    void theDefaultsLeanFromHalfTheLimit() {
+        assertEquals(50, TrendFollowerStrategy.Config.defaults(OPEN).leanStartPct());
+    }
+
+    @Test
+    void pinnedInAPersistentUpRegimeItSellsAReducingClip() {
+        TrendFollowerStrategy t = leaning(1_500, 7);
+        t.onExec(position(Bots.Owner.TREND, 1_480, OPEN));
+        tape(t, 1, 20);
+        assertEquals(TrendFollowerStrategy.Regime.UP, t.regime());
+        Action a = t.onTick(UP_BOOK, 1_000).get(0);
+        assertEquals(Side.SELL, a.side(), "a buy of 50 would pass the limit: the backstop reduces");
+        assertEquals(TimeInForce.IOC, a.tif());
+        assertEquals(50, a.qty());
+        assertEquals(OPEN + ticks(17), a.priceUnits(), "through the bid like any other sell");
+    }
+
+    @Test
+    void persistentlyShortInADownRegimeItBuysBack() {
+        TrendFollowerStrategy t = leaning(1_500, 7);
+        t.onExec(position(Bots.Owner.TREND, -1_500, OPEN));
+        tape(t, -1, -20);
+        assertEquals(TrendFollowerStrategy.Regime.DOWN, t.regime());
+        Action a = t.onTick(view(OPEN - ticks(21), OPEN - ticks(19), OPEN - ticks(20)), 1_000).get(0);
+        assertEquals(Side.BUY, a.side());
+        assertEquals(50, a.qty());
+    }
+
+    @Test
+    void atOrBelowHalfTheLimitItNeverReduces() {
+        for (long seed = 0; seed < 200; seed++) {
+            TrendFollowerStrategy t = leaning(1_500, seed);
+            t.onExec(position(Bots.Owner.TREND, 750, OPEN));
+            tape(t, 1, 20);
+            assertEquals(Side.BUY, t.onTick(UP_BOOK, 1_000).get(0).side(), "seed " + seed);
+        }
+    }
+
+    @Test
+    void aboveHalfItReducesWithAChanceThatGrowsWithThePosition() {
+        int at1125 = 0;
+        int at1400 = 0;
+        for (long seed = 0; seed < 1_000; seed++) {
+            for (long pos : new long[] {1_125, 1_400}) {
+                TrendFollowerStrategy t = leaning(1_500, seed);
+                t.onExec(position(Bots.Owner.TREND, pos, OPEN));
+                tape(t, 1, 20);
+                if (t.onTick(UP_BOOK, 1_000).get(0).side() == Side.SELL) {
+                    if (pos == 1_125) at1125++; else at1400++;
+                }
+            }
+        }
+        assertTrue(at1125 > 420 && at1125 < 580, "about half at three quarters of the limit: " + at1125);
+        assertTrue(at1400 > 830, "about 87% near the limit: " + at1400);
     }
 }
