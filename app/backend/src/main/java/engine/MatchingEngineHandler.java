@@ -502,7 +502,7 @@ public final class MatchingEngineHandler implements EventHandler<OrderEvent>, Co
         long slot = snapshots.next();
         try {
             BookSnapshotEvent s = snapshots.get(slot);
-            engine.snapshotInto(s, BookSnapshotEvent.MAX_DEPTH_LEVELS);
+            engine.snapshotInto(s, s.capacity);   // P22-5: the configured depth the slot was built with
             s.lastSeq = lastSeq;
             s.timestamp = commandTimestamp;
         } finally {

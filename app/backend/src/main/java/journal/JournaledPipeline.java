@@ -254,7 +254,7 @@ public final class JournaledPipeline implements AutoCloseable, VenueStatus {
             RecordingPositionGate outboundGate = launched.recordingPositionGate(outboundRecorded);
             this.outbound = new OutboundPipeline(WaitStrategies.ringWait(config.ringWait()));
             this.outbound.handleEventsWith(recorder, new FailStopExceptionHandler<>("outbound-recorder", this.failStop));
-            this.snapshots = new SnapshotPipeline(WaitStrategies.ringWait(config.ringWait()));
+            this.snapshots = new SnapshotPipeline(WaitStrategies.ringWait(config.ringWait()), config.bookDepthLevels());
             this.handler = new MatchingEngineHandler(engine, outbound.getRingBuffer(), snapshots.getRingBuffer());
             // Without this the engine reports nothing: fills surface through the listener seam.
             engine.setExecutionListener(handler);

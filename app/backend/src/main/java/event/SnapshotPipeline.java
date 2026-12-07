@@ -28,6 +28,9 @@ import java.util.concurrent.atomic.AtomicInteger;
  * P16-2: the consumers' wait strategy is a constructor argument ({@code RING_WAIT_STRATEGY}); the
  * no-argument constructor keeps {@link BlockingWaitStrategy}. Consumer threads are named
  * {@value #THREAD_NAME_PREFIX}1, 2 and so on, in the order the consumers were registered.
+ *
+ * P22-5: every slot holds the configured depth per side ({@code BOOK_DEPTH_LEVELS}); the
+ * constructors without it use {@link BookSnapshotEvent#DEFAULT_DEPTH_LEVELS}.
  */
 public final class SnapshotPipeline {
 
@@ -45,8 +48,13 @@ public final class SnapshotPipeline {
 
     /** With the wait strategy every consumer of this ring uses. */
     public SnapshotPipeline(WaitStrategy waitStrategy) {
+        this(waitStrategy, BookSnapshotEvent.DEFAULT_DEPTH_LEVELS);
+    }
+
+    /** With the wait strategy and the depth per side every slot holds (validated by the carrier). */
+    public SnapshotPipeline(WaitStrategy waitStrategy, int depthLevels) {
         disruptor = new Disruptor<>(
-                new BookSnapshotEventFactory(),
+                new BookSnapshotEventFactory(depthLevels),
                 RING_SIZE,
                 namedDaemonThreads(),
                 ProducerType.SINGLE,

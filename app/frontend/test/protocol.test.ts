@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { isExecType, isFill, parseServerFrame, SYMBOL } from "../src/protocol/messages";
+import { BOOK_MAX_LEVELS, isExecType, isFill, parseServerFrame, SYMBOL } from "../src/protocol/messages";
 import type { BookFrame, ExecFrame, OrderIntent, Side, TimeInForce } from "../src/protocol/messages";
 import {
     cancelOrderFrame,
@@ -105,6 +105,54 @@ describe("parseServerFrame — BOOK", () => {
             timestamp: 1,
         });
         expect(parseServerFrame(bad)).toBeNull();
+    });
+});
+
+// P22-5: the venue may send up to 500 levels a side; the terminal keeps the inside 20.
+describe("parseServerFrame — BOOK depth cap", () => {
+    const BID = 10_000_000;
+    const ASK = 10_000_100;
+    const TICK = 100;
+    function bookOf(n: number): string {
+        const bids = Array.from({ length: n }, (_, i) => [BID - i * TICK, i + 1]);
+        const asks = Array.from({ length: n }, (_, i) => [ASK + i * TICK, i + 1]);
+        return JSON.stringify({
+            type: "BOOK",
+            bestBid: n > 0 ? BID : -1,
+            bestAsk: n > 0 ? ASK : -1,
+            bids,
+            asks,
+            timestamp: 7,
+        });
+    }
+
+    it("is 20, the depth the terminal had before P22-5", () => {
+        expect(BOOK_MAX_LEVELS).toBe(20);
+    });
+
+    it.each([21, 500])("keeps the inside 20 of %i levels a side, best first, tops unchanged", (n) => {
+        const book = parseServerFrame(bookOf(n)) as BookFrame;
+        expect(book.bids).toHaveLength(BOOK_MAX_LEVELS);
+        expect(book.asks).toHaveLength(BOOK_MAX_LEVELS);
+        expect(book.bids[0]).toEqual([BID, 1]);
+        expect(book.asks[0]).toEqual([ASK, 1]);
+        expect(book.bids[19]).toEqual([BID - 19 * TICK, 20]);
+        expect(book.asks[19]).toEqual([ASK + 19 * TICK, 20]);
+        expect(book.bestBid).toBe(BID);
+        expect(book.bestAsk).toBe(ASK);
+    });
+
+    it.each([0, 1, 20])("passes %i levels a side through unchanged", (n) => {
+        const raw = JSON.parse(bookOf(n)) as { bids: number[][]; asks: number[][] };
+        const book = parseServerFrame(bookOf(n)) as BookFrame;
+        expect(book.bids).toEqual(raw.bids);
+        expect(book.asks).toEqual(raw.asks);
+    });
+
+    it("still rejects a frame whose malformed level lies past the cut", () => {
+        const raw = JSON.parse(bookOf(30)) as { asks: unknown[] };
+        raw.asks[25] = [ASK, "x"];
+        expect(parseServerFrame(JSON.stringify(raw))).toBeNull();
     });
 });
 

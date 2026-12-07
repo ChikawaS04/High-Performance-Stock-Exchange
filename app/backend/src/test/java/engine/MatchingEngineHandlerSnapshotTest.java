@@ -1,6 +1,5 @@
 package engine;
 
-import event.BookSnapshotEvent;
 import event.CapturingExecutionHandler;
 import event.CapturingSnapshotHandler;
 import event.CapturingSnapshotHandler.Observed;
@@ -191,17 +190,18 @@ class MatchingEngineHandlerSnapshotTest {
 
     @Test
     void depthTruncatesAtMaxLevels() {
-        // MAX_DEPTH_LEVELS + 2 distinct bid levels, so the final snapshot must truncate to the
-        // top MAX_DEPTH_LEVELS and leave the top of book unaffected.
-        final int levels = BookSnapshotEvent.MAX_DEPTH_LEVELS + 2;
+        // capacity + 2 distinct bid levels, so the final snapshot must truncate to the top
+        // capacity levels (the slot's configured depth, the default here) and leave the top of book unaffected.
+        final int cap = snapshotPipeline.getRingBuffer().get(0).capacity;
+        final int levels = cap + 2;
         for (int i = 0; i < levels; i++) {
             submit(newOrder(i + 1, Side.BUY, 1_000_000 + i * 100, 5), i);
         }
 
-        List<Observed> obs = snaps.awaitAtLeast(levels, 1000);
+        List<Observed> obs = snaps.awaitAtLeast(levels, 5_000);
         Observed s = obs.get(levels - 1);
 
-        assertEquals(BookSnapshotEvent.MAX_DEPTH_LEVELS, s.bidLevelCount());
+        assertEquals(cap, s.bidLevelCount());
         assertEquals(1_000_000L + (levels - 1) * 100L, s.bidPrices()[0]);   // best kept (highest price)
         assertEquals(1_000_000L + (levels - 1) * 100L, s.bestBid());        // top of book unaffected by truncation
     }

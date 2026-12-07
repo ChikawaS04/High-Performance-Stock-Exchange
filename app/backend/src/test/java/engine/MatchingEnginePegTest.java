@@ -75,7 +75,7 @@ class MatchingEnginePegTest {
 
     private BookSnapshotEvent snap() {
         BookSnapshotEvent s = new BookSnapshotEvent();
-        engine.snapshotInto(s, BookSnapshotEvent.MAX_DEPTH_LEVELS);
+        engine.snapshotInto(s, s.capacity);
         return s;
     }
 

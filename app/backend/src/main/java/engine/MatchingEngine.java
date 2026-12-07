@@ -564,12 +564,14 @@ public class MatchingEngine implements BookView {
      *
      * <p>Both sides are walked best-first (bids reverse-ordered, asks natural, so each map's
      * iteration order is already best→worst), aggregating visible resting quantity per price
-     * level, truncated at {@code min(maxLevels, MAX_DEPTH_LEVELS)}. {@code bestBid}/
+     * level, truncated at {@code min(maxLevels, target.capacity)} (P22-5: the carrier's configured
+     * depth, not a constant). {@code bestBid}/
      * {@code bestAsk} carry the {@code -1L} empty-side sentinel. Fills every book field (levels,
      * counts, tops) and the valid array prefix every call; array tails beyond the level counts are
      * left as-is (see the BookSnapshotEvent slot-reuse contract). {@code timestamp} and
      * {@code lastSeq} are not book state: the handler writes them, taking the timestamp from the
-     * inbound command (P15-2, SRS §5.8). The engine reads no clock.
+     * inbound command (P15-2, SRS §5.8). The engine reads no clock. The work follows the levels
+     * copied, never the capacity: nothing clears or scans past the counts.
      *
      * <p><b>Allocation note.</b> The enhanced-for loops allocate map/deque iterators that do
      * not escape this method, so C2 escape analysis is expected to scalar-replace them after
@@ -577,7 +579,7 @@ public class MatchingEngine implements BookView {
      * switch to cached iterators or a per-level aggregate maintained on add/fill/cancel.
      */
     public void snapshotInto(BookSnapshotEvent target, int maxLevels) {
-        int levels = Math.min(maxLevels, BookSnapshotEvent.MAX_DEPTH_LEVELS);
+        int levels = Math.min(maxLevels, target.capacity);
 
         target.bidLevelCount = fillSide(bids, target.bidPrices, target.bidQtys, levels);
         target.askLevelCount = fillSide(asks, target.askPrices, target.askQtys, levels);

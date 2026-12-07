@@ -36,7 +36,7 @@ class MatchingEngineSnapshotTest {
 
     @Test
     void emptyBook_zeroCounts_sentinelTops() {
-        engine.snapshotInto(snap, BookSnapshotEvent.MAX_DEPTH_LEVELS);
+        engine.snapshotInto(snap, snap.capacity);
 
         assertEquals(0, snap.bidLevelCount);
         assertEquals(0, snap.askLevelCount);
@@ -49,7 +49,7 @@ class MatchingEngineSnapshotTest {
         engine.addOrder(order(1L, Side.BUY, 30, 1_000_000L));
         engine.addOrder(order(2L, Side.BUY, 20, 1_000_000L));   // same price level, FIFO
 
-        engine.snapshotInto(snap, BookSnapshotEvent.MAX_DEPTH_LEVELS);
+        engine.snapshotInto(snap, snap.capacity);
 
         assertEquals(1, snap.bidLevelCount);
         assertEquals(1_000_000L, snap.bidPrices[0]);
@@ -64,7 +64,7 @@ class MatchingEngineSnapshotTest {
         engine.addOrder(order(1L, Side.BUY, 10, 990_000L));
         engine.addOrder(order(2L, Side.BUY, 10, 1_000_000L));
 
-        engine.snapshotInto(snap, BookSnapshotEvent.MAX_DEPTH_LEVELS);
+        engine.snapshotInto(snap, snap.capacity);
 
         assertEquals(2, snap.bidLevelCount);
         assertEquals(1_000_000L, snap.bidPrices[0]);            // best (highest) first
@@ -80,7 +80,7 @@ class MatchingEngineSnapshotTest {
         engine.addOrder(order(3L, Side.SELL, 10, 1_020_000L));
         engine.addOrder(order(4L, Side.SELL, 10, 1_010_000L));  // 1_010_000 > 1_000_000 best bid — no cross
 
-        engine.snapshotInto(snap, BookSnapshotEvent.MAX_DEPTH_LEVELS);
+        engine.snapshotInto(snap, snap.capacity);
 
         assertEquals(2, snap.bidLevelCount);
         assertEquals(1_000_000L, snap.bidPrices[0]);
@@ -95,19 +95,21 @@ class MatchingEngineSnapshotTest {
 
     @Test
     void moreThanMaxLevels_truncatesToTopN() {
-        // MAX_DEPTH_LEVELS + 2 distinct bid levels 1_000_000..1_002_100 (one cent apart), all buys
-        // (no asks, no cross), so the walk must truncate to the top MAX_DEPTH_LEVELS and drop the two lowest.
-        for (int i = 0; i < BookSnapshotEvent.MAX_DEPTH_LEVELS + 2; i++) {
+        // capacity + 2 distinct bid levels from 1_000_000 up (one cent apart), all buys
+        // (no asks, no cross), so the walk must truncate to the top capacity levels and drop the two lowest.
+        final int cap = snap.capacity;
+        for (int i = 0; i < cap + 2; i++) {
             engine.addOrder(order(i + 1, Side.BUY, 5, 1_000_000L + i * 100L));
         }
+        final long highest = 1_000_000L + (cap + 1) * 100L;
 
-        engine.snapshotInto(snap, BookSnapshotEvent.MAX_DEPTH_LEVELS);   // capacity 20
+        engine.snapshotInto(snap, snap.capacity);   // the carrier's configured capacity
 
-        assertEquals(BookSnapshotEvent.MAX_DEPTH_LEVELS, snap.bidLevelCount);
-        assertEquals(1_002_100L, snap.bidPrices[0]);            // highest kept
-        assertEquals(1_000_200L, snap.bidPrices[BookSnapshotEvent.MAX_DEPTH_LEVELS - 1]);
-        // 20th-highest; 1_000_100 & 1_000_000 dropped
-        assertEquals(1_002_100L, snap.bestBid);                 // top of book unaffected by truncation
+        assertEquals(cap, snap.bidLevelCount);
+        assertEquals(highest, snap.bidPrices[0]);               // highest kept
+        assertEquals(1_000_200L, snap.bidPrices[cap - 1]);
+        // capacity-th highest; 1_000_100 & 1_000_000 dropped
+        assertEquals(highest, snap.bestBid);                    // top of book unaffected by truncation
     }
 
     @Test
@@ -139,13 +141,13 @@ class MatchingEngineSnapshotTest {
         engine.addOrder(order(1L, Side.BUY, 5, 1_000_000L));
         engine.addOrder(order(2L, Side.BUY, 5, 990_000L));
         engine.addOrder(order(3L, Side.BUY, 5, 980_000L));
-        engine.snapshotInto(snap, BookSnapshotEvent.MAX_DEPTH_LEVELS);
+        engine.snapshotInto(snap, snap.capacity);
         assertEquals(3, snap.bidLevelCount);
 
         // Reuse the same carrier against a fresh, smaller book.
         MatchingEngine engine2 = new MatchingEngine();
         engine2.addOrder(order(10L, Side.BUY, 7, 2_000_000L));
-        engine2.snapshotInto(snap, BookSnapshotEvent.MAX_DEPTH_LEVELS);
+        engine2.snapshotInto(snap, snap.capacity);
 
         assertEquals(1, snap.bidLevelCount);                // count shrank — authoritative
         assertEquals(2_000_000L, snap.bidPrices[0]);            // valid prefix overwritten
@@ -160,7 +162,7 @@ class MatchingEngineSnapshotTest {
         engine.addOrder(order(1L, Side.BUY, 5, 1_000_000L));
         engine.addOrder(order(2L, Side.SELL, 5, 1_010_000L));
 
-        engine.snapshotInto(snap, BookSnapshotEvent.MAX_DEPTH_LEVELS);
+        engine.snapshotInto(snap, snap.capacity);
 
         assertEquals(snap.bidPrices[0], snap.bestBid);
         assertEquals(snap.askPrices[0], snap.bestAsk);
@@ -170,7 +172,7 @@ class MatchingEngineSnapshotTest {
     void icebergLevelReportsOnlyItsVisibleTip() {
         engine.addOrder(iceberg(1L, Side.SELL, 1000, 1_000_000L, 100));
 
-        engine.snapshotInto(snap, BookSnapshotEvent.MAX_DEPTH_LEVELS);
+        engine.snapshotInto(snap, snap.capacity);
 
         assertEquals(1, snap.askLevelCount);
         assertEquals(1_000_000L, snap.askPrices[0]);

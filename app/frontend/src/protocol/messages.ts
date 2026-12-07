@@ -48,7 +48,8 @@ export type Level = readonly [price: number, qty: number];
  * Authoritative book state. Already trimmed server-side to the valid prefix
  * (P4-6 honours the count-authoritative contract), so arrays hold only real
  * levels. `-1` tops and empty arrays on an empty side. bids highest-first,
- * asks lowest-first.
+ * asks lowest-first. At most BOOK_MAX_LEVELS levels a side: the parser keeps
+ * the inside of a deeper frame (P22-5).
  */
 export interface BookFrame {
     readonly type: "BOOK";
@@ -211,7 +212,19 @@ function side(value: unknown): Side | null {
     return value === "BUY" || value === "SELL" ? value : null;
 }
 
-function levels(value: unknown): Level[] | null {
+/**
+ * Levels per side the terminal takes from a BOOK frame (P22-5). From P22-5 the venue's
+ * depth is a setting (500 a side by default), but the Book Reader renders every row
+ * and the heatmap holds 20, so a deeper frame is cut here, at the one place frames
+ * enter, to the depth the terminal has always had. P22-6 raises this with windowing.
+ */
+export const BOOK_MAX_LEVELS = 20;
+
+/**
+ * A side's levels, best first, keeping the first `max`. Every level is still
+ * validated, so a malformed level past the cut rejects the frame as before.
+ */
+function levels(value: unknown, max: number): Level[] | null {
     if (!Array.isArray(value)) return null;
     const out: Level[] = [];
     for (const raw of value) {
@@ -219,7 +232,7 @@ function levels(value: unknown): Level[] | null {
         const price = int(raw[0]);
         const qty = int(raw[1]);
         if (price === null || qty === null) return null;
-        out.push([price, qty]);
+        if (out.length < max) out.push([price, qty]);
     }
     return out;
 }
@@ -245,8 +258,8 @@ export function parseServerFrame(raw: string): ServerFrame | null {
             const bestBid = int(parsed.bestBid);
             const bestAsk = int(parsed.bestAsk);
             const timestamp = int(parsed.timestamp);
-            const bids = levels(parsed.bids);
-            const asks = levels(parsed.asks);
+            const bids = levels(parsed.bids, BOOK_MAX_LEVELS);
+            const asks = levels(parsed.asks, BOOK_MAX_LEVELS);
             if (bestBid === null || bestAsk === null || timestamp === null) return null;
             if (bids === null || asks === null) return null;
             return { type: "BOOK", bestBid, bestAsk, bids, asks, timestamp };

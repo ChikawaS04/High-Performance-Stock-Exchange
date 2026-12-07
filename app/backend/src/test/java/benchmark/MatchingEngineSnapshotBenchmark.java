@@ -42,7 +42,7 @@ import java.util.concurrent.TimeUnit;
  * <p><b>Target reuse — the production pattern, and why it must be {@code @Setup}.</b> The
  * {@link BookSnapshotEvent} target is pre-allocated once and its arrays are reused every call,
  * exactly as the ring carrier is reused in production. Allocating the target per-invocation would
- * charge four {@code long[MAX_DEPTH_LEVELS]} arrays (~640 B) to the measurement and mask the ~0 B/op
+ * charge four {@code long[cap]} arrays (~640 B at 20, ~16 KB at 500) to the measurement and mask the ~0 B/op
  * signal entirely. Steady-state is the only correct choice.
  *
  * <p><b>Param axis.</b> {@code bookLevels} sweeps distinct price levels <em>per side</em> — the same
@@ -50,12 +50,16 @@ import java.util.concurrent.TimeUnit;
  * orders). Levels is {@code snapshotInto}'s natural cost axis: {@code fillSide} allocates one deque
  * iterator per level walked, so if C2 fails to scalar-replace, allocation should scale with levels.
  * Both sides are populated (bids strictly below asks, non-crossing) so both {@code fillSide} calls
- * are measured. {@code maxLevels} is fixed at the production cap
- * {@link BookSnapshotEvent#MAX_DEPTH_LEVELS}; because {@code snapshotInto} clamps to
- * {@code min(maxLevels, MAX_DEPTH_LEVELS)}, the walk caps at that many levels regardless of book
- * depth. The single sweep therefore crosses all three regimes as it grows — fewer levels than the
- * cap ({@code bookLevels < cap}), equal, and more levels exist than the cap — and allocation is
- * expected to flatten once {@code bookLevels} reaches the cap.
+ * are measured. {@code maxLevels} is the carrier's capacity, as the handler passes it; because
+ * {@code snapshotInto} clamps to {@code min(maxLevels, target.capacity)}, the walk caps at that many
+ * levels regardless of book depth. The single sweep therefore crosses all three regimes as it grows —
+ * fewer levels than the cap ({@code bookLevels < cap}), equal, and more levels exist than the cap —
+ * and allocation is expected to flatten once {@code bookLevels} reaches the cap.
+ *
+ * <p><b>Cap axis (P22-5).</b> {@code cap} is the configured depth ({@code BOOK_DEPTH_LEVELS}): 20,
+ * the wire cap before P22-5, and 500, the default after it. On a book shallower than both, the two
+ * caps copy the same levels, so any difference there is overhead of the larger carrier; on a deeper
+ * book cap 500 copies more levels, which is the intended cost of depth.
  *
  * <p><b>DCE.</b> The benchmark returns the target carrier, whose fields {@code snapshotInto}
  * overwrites each call, so JMH consumes a real data dependency and cannot dead-code the call.
@@ -74,6 +78,10 @@ public class MatchingEngineSnapshotBenchmark {
     /** Distinct price levels populated per side. Same values as P6-1; axis is levels, not orders. */
     @Param({"1", "10", "100", "1000", "10000"})
     public int bookLevels;
+
+    /** Configured depth per side (P22-5): the old wire cap and the new default. */
+    @Param({"20", "500"})
+    public int cap;
 
     /** Orders resting at each distinct price level; mirrors P6-1's book shape (4 per level). */
     private static final int ORDERS_PER_LEVEL = 4;
@@ -127,11 +135,11 @@ public class MatchingEngineSnapshotBenchmark {
         }
 
         // Pre-allocate the reused carrier ONCE — production reuse pattern. Per-invocation
-        // construction would allocate its four long[MAX_DEPTH_LEVELS] arrays into the measurement.
-        target = new BookSnapshotEvent();
+        // construction would allocate its four long[cap] arrays into the measurement.
+        target = new BookSnapshotEvent(cap);
 
-        // Production cap: the real caller always snapshots the top MAX_DEPTH_LEVELS.
-        maxLevels = BookSnapshotEvent.MAX_DEPTH_LEVELS;
+        // Production call: the handler always snapshots the slot's whole capacity.
+        maxLevels = target.capacity;
     }
 
     /**

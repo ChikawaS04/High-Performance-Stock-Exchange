@@ -113,7 +113,10 @@ public final class MarketMakerStrategy implements Strategy {
                     Long.MAX_VALUE, Integer.MAX_VALUE);
         }
 
-        /** Levels per side in the default ladder: the server's BOOK prefix depth (MAX_DEPTH_LEVELS). */
+        /**
+         * Levels per side in the default ladder: the BOOK wire cap before P22-5 (20). The ladder is
+         * the bot's own (D10) and no longer mirrors the venue's configurable depth; P22-6 sets it.
+         */
         public static final int DEFAULT_LEVELS = 20;
 
         /**

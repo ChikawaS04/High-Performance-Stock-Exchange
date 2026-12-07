@@ -93,7 +93,7 @@ public class EngineRejectPathBenchmark {
 
     @Benchmark
     public long snapshotIntoEmpty() {
-        engine.snapshotInto(snapshot, BookSnapshotEvent.MAX_DEPTH_LEVELS);
+        engine.snapshotInto(snapshot, snapshot.capacity);
         return snapshot.bestBid;
     }
 

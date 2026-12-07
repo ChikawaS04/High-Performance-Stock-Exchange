@@ -412,6 +412,36 @@ class ExchangeConfigTest {
                 "WS_TRUSTED_PROXIES", "0:0:0:0:0:0:0:1", "WS_EXEMPT_ADDRESSES", "::1")));
     }
 
+    // --- P22-5: BOOK depth ---
+
+    @Test
+    void bookDepthDefaultsTo500() {
+        ExchangeConfig config = ExchangeConfig.from(Map.of());
+        assertEquals(500, config.bookDepthLevels());
+        assertEquals(event.BookSnapshotEvent.DEFAULT_DEPTH_LEVELS, config.bookDepthLevels());
+        assertTrue(config.toString().contains("bookDepthLevels=500"), config.toString());
+        assertEquals(500, ExchangeConfig.from(Map.of("BOOK_DEPTH_LEVELS", " ")).bookDepthLevels(),
+                "blank is the default (credo.env.example)");
+    }
+
+    @Test
+    void bookDepthAccepts20To1000() {
+        assertEquals(20, ExchangeConfig.from(Map.of("BOOK_DEPTH_LEVELS", "20")).bookDepthLevels());
+        assertEquals(1_000, ExchangeConfig.from(Map.of("BOOK_DEPTH_LEVELS", "1000")).bookDepthLevels());
+        assertEquals(37, ExchangeConfig.from(Map.of("BOOK_DEPTH_LEVELS", " 37 ")).bookDepthLevels());
+        assertRejected(Map.of("BOOK_DEPTH_LEVELS", "19"), "BOOK_DEPTH_LEVELS");
+        assertRejected(Map.of("BOOK_DEPTH_LEVELS", "1001"), "BOOK_DEPTH_LEVELS");
+        assertRejected(Map.of("BOOK_DEPTH_LEVELS", "0"), "BOOK_DEPTH_LEVELS");
+        assertRejected(Map.of("BOOK_DEPTH_LEVELS", "-1"), "BOOK_DEPTH_LEVELS");
+        assertRejected(Map.of("BOOK_DEPTH_LEVELS", "abc"), "BOOK_DEPTH_LEVELS");
+    }
+
+    @Test
+    void bookDepthRangeIsTheCarriersRange() {
+        assertEquals(event.BookSnapshotEvent.MIN_DEPTH_LEVELS, ExchangeConfig.MIN_BOOK_DEPTH_LEVELS);
+        assertEquals(event.BookSnapshotEvent.MAX_CONFIGURABLE_DEPTH_LEVELS, ExchangeConfig.MAX_BOOK_DEPTH_LEVELS);
+    }
+
     private static void assertRejected(Map<String, String> env, String variable) {
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> ExchangeConfig.from(env));
         assertTrue(e.getMessage().contains(variable), e.getMessage());

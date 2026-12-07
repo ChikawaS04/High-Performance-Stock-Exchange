@@ -10,36 +10,45 @@ package event;
  * {@code [0, askLevelCount)} are valid after a fill. Entries beyond the level count are
  * stale from a previous snapshot and MUST NOT be read. The counts — not the array
  * contents — are authoritative. This is what keeps the carrier zero-allocation across reuse:
- * snapshotInto never has to clear the array tails.
+ * snapshotInto never has to clear the array tails, so its work follows the levels copied,
+ * never the capacity.
+ *
+ * <p><b>Capacity (P22-5, D6).</b> The depth retained per side is a start-up setting
+ * ({@code BOOK_DEPTH_LEVELS}, {@link #DEFAULT_DEPTH_LEVELS} by default), fixed per carrier at
+ * construction: each slot allocates its four arrays once, at {@link #capacity} levels, and never
+ * grows. It replaces the old static 20-level cap (P9-1), which is why that constant is gone: a
+ * reader must take the cap from the carrier it fills.
  *
  * <p>Prices are long units of $0.0001 (SRS §4). Empty sides carry the {@code -1L} sentinel in
  * {@code bestBid}/{@code bestAsk} and a level count of 0.
  */
 public final class BookSnapshotEvent {
 
+    /** Levels per side when nothing is configured: every level that exists in practice (D6). */
+    public static final int DEFAULT_DEPTH_LEVELS = 500;
+
     /**
-     * Maximum depth levels retained per side. Sizes every array below and is the clamp in
-     * {@link engine.MatchingEngine#snapshotInto}.
-     *
-     * <p>P9-1 raised this from 10 to 20. The 10-level prefix (P4-6) capped the wire below the
-     * depth the UI can show: the ladder's Depth selector offers up to 14 levels per side, so a
-     * ≤10 prefix made 14 (and even 10, on a deeper book) unreachable, and left the themed
-     * depth-pane scrollbar with nothing to scroll. The value stays a fixed bound so the carrier
-     * remains zero-allocation across reuse (fixed-size arrays, no per-snapshot growth); it must
-     * stay strictly greater than the largest Depth option (14) for the scrolling viewport to
-     * engage. 20 longs × 4 arrays is ~640 B, negligible at demo volume.
+     * Smallest valid capacity: the wire cap before P22-5. Less would send the terminal fewer
+     * levels than it has always had, and the heatmap would mark a cut side as complete (it flags
+     * a side truncated only when it carries 20 levels).
      */
-    public static final int MAX_DEPTH_LEVELS = 20;
+    public static final int MIN_DEPTH_LEVELS = 20;
+
+    /** Largest valid capacity: twice the default; about 33 MB across a 1,024-slot ring. */
+    public static final int MAX_CONFIGURABLE_DEPTH_LEVELS = 1_000;
+
+    /** Levels per side this carrier holds: the length of every array below and snapshotInto's clamp. */
+    public final int capacity;
 
     /** Bid side, best (highest) first. Valid range: [0, bidLevelCount). */
-    public final long[] bidPrices = new long[MAX_DEPTH_LEVELS];
-    public final long[] bidQtys   = new long[MAX_DEPTH_LEVELS];
+    public final long[] bidPrices;
+    public final long[] bidQtys;
 
     /** Ask side, best (lowest) first. Valid range: [0, askLevelCount). */
-    public final long[] askPrices = new long[MAX_DEPTH_LEVELS];
-    public final long[] askQtys   = new long[MAX_DEPTH_LEVELS];
+    public final long[] askPrices;
+    public final long[] askQtys;
 
-    /** Number of populated levels per side (0..MAX_DEPTH_LEVELS). Authoritative. */
+    /** Number of populated levels per side (0..capacity). Authoritative. */
     public int bidLevelCount;
     public int askLevelCount;
 
@@ -59,4 +68,35 @@ public final class BookSnapshotEvent {
      * MatchingEngineHandler, not by snapshotInto: the engine reads no clock.
      */
     public long timestamp;
+
+    /** A carrier of {@link #DEFAULT_DEPTH_LEVELS} levels per side. */
+    public BookSnapshotEvent() {
+        this(DEFAULT_DEPTH_LEVELS);
+    }
+
+    /**
+     * A carrier of {@code depthLevels} levels per side.
+     *
+     * @throws IllegalArgumentException outside {@link #MIN_DEPTH_LEVELS}..{@link #MAX_CONFIGURABLE_DEPTH_LEVELS}
+     */
+    public BookSnapshotEvent(int depthLevels) {
+        this.capacity = checkDepthLevels(depthLevels);
+        this.bidPrices = new long[depthLevels];
+        this.bidQtys = new long[depthLevels];
+        this.askPrices = new long[depthLevels];
+        this.askQtys = new long[depthLevels];
+    }
+
+    /**
+     * Returns {@code depthLevels} when it is a valid capacity.
+     *
+     * @throws IllegalArgumentException outside {@link #MIN_DEPTH_LEVELS}..{@link #MAX_CONFIGURABLE_DEPTH_LEVELS}
+     */
+    public static int checkDepthLevels(int depthLevels) {
+        if (depthLevels < MIN_DEPTH_LEVELS || depthLevels > MAX_CONFIGURABLE_DEPTH_LEVELS) {
+            throw new IllegalArgumentException("depth levels must be " + MIN_DEPTH_LEVELS + " to "
+                    + MAX_CONFIGURABLE_DEPTH_LEVELS + ": " + depthLevels);
+        }
+        return depthLevels;
+    }
 }

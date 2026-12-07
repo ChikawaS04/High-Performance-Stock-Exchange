@@ -11,6 +11,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
 
+import event.BookSnapshotEvent;
 import io.netty.util.NetUtil;
 
 /**
@@ -81,6 +82,8 @@ public final class ExchangeConfig {
     public static final String RESEND_PUBLIC_MAX_PENDING     = "RESEND_PUBLIC_MAX_PENDING";
     public static final String RESEND_PUBLIC_INTERVAL_MS     = "RESEND_PUBLIC_INTERVAL_MS";
     public static final String RESEND_PUBLIC_MAX_EVENTS      = "RESEND_PUBLIC_MAX_EVENTS";
+    /** BOOK depth (P22-5, D6): levels per side each snapshot slot holds and every BOOK frame carries at most. */
+    public static final String BOOK_DEPTH_LEVELS             = "BOOK_DEPTH_LEVELS";
     // Session reference data (P15-8). With DB_URL set, the database supplies all but the symbol, which names its row.
     public static final String SESSION_SYMBOL        = "SESSION_SYMBOL";
     public static final String SESSION_TICK_SIZE      = "SESSION_TICK_SIZE";
@@ -184,6 +187,9 @@ public final class ExchangeConfig {
     public static final long   DEFAULT_RESEND_PUBLIC_INTERVAL_MS = 60_000L;
     public static final long   MAX_RESEND_PUBLIC_INTERVAL_MS  = 86_400_000L;
     public static final int    DEFAULT_RESEND_PUBLIC_MAX_EVENTS  = 10_000;
+    public static final int    DEFAULT_BOOK_DEPTH_LEVELS      = BookSnapshotEvent.DEFAULT_DEPTH_LEVELS;
+    public static final int    MIN_BOOK_DEPTH_LEVELS          = BookSnapshotEvent.MIN_DEPTH_LEVELS;
+    public static final int    MAX_BOOK_DEPTH_LEVELS          = BookSnapshotEvent.MAX_CONFIGURABLE_DEPTH_LEVELS;
 
     public static final String DEFAULT_SESSION_SYMBOL        = "ASML";
     public static final long   DEFAULT_SESSION_TICK_SIZE      = 100L;
@@ -249,6 +255,7 @@ public final class ExchangeConfig {
     private final int     resendPublicMaxPending;
     private final long    resendPublicIntervalMillis;
     private final int     resendPublicMaxEvents;
+    private final int     bookDepthLevels;
 
     private ExchangeConfig(Map<String, String> env) {
         this.port                 = intValue(env, EXCHANGE_PORT, DEFAULT_PORT, 1, 65_535);
@@ -312,6 +319,8 @@ public final class ExchangeConfig {
         }
         this.resendPublicMaxEvents = intValue(env, RESEND_PUBLIC_MAX_EVENTS, DEFAULT_RESEND_PUBLIC_MAX_EVENTS,
                 1, 10_000_000);
+        this.bookDepthLevels      = intValue(env, BOOK_DEPTH_LEVELS, DEFAULT_BOOK_DEPTH_LEVELS,
+                MIN_BOOK_DEPTH_LEVELS, MAX_BOOK_DEPTH_LEVELS);
         for (String address : wsExemptAddresses) {
             if (wsTrustedProxies.contains(address)) {
                 // A connection from the trusted proxy carries any client's traffic: exempting it would exempt everyone.
@@ -522,6 +531,9 @@ public final class ExchangeConfig {
     /** A public RESEND is served from at most this many events before the newest (P16-9). */
     public int resendPublicMaxEvents() { return resendPublicMaxEvents; }
 
+    /** Levels per side a BOOK snapshot holds (P22-5); fixed at start-up, sizes every snapshot slot. */
+    public int bookDepthLevels() { return bookDepthLevels; }
+
     @Override
     public String toString() {
         return "ExchangeConfig{port=" + port
@@ -569,6 +581,7 @@ public final class ExchangeConfig {
                 + ", resendPublicMaxPending=" + resendPublicMaxPending
                 + ", resendPublicIntervalMillis=" + resendPublicIntervalMillis
                 + ", resendPublicMaxEvents=" + resendPublicMaxEvents
+                + ", bookDepthLevels=" + bookDepthLevels
                 + '}';
     }
 
