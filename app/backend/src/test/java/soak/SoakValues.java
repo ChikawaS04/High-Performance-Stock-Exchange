@@ -114,7 +114,7 @@ public final class SoakValues {
         Map<Bots.Owner, Limit> out = new EnumMap<>(Bots.Owner.class);
         if (s.enabled().contains("maker")) {
             long min = MarketMakerStrategy.Config.defaults(openUnits).levelQtys()[0];
-            out.put(Bots.Owner.MAKER, new Limit(Bots.Owner.MAKER, s.makerMaxPositionResolved(), min));
+            out.put(Bots.Owner.MAKER, new Limit(Bots.Owner.MAKER, s.makerMaxPosition(), min));
         }
         if (s.enabled().contains("trend")) {
             out.put(Bots.Owner.TREND, new Limit(Bots.Owner.TREND, s.trendMaxPosition(), s.trendQty()));

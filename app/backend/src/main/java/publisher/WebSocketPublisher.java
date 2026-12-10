@@ -44,7 +44,9 @@ import util.BookFrameCache;
  * at the UI boundary (§4). {@code execType} is the {@link event.ExecutionEventType} name.
  * BOOK frames serialize <i>only</i> the valid {@code [0, levelCount)} prefix of each side, per
  * the {@link BookSnapshotEvent} count-authoritative reuse contract — array tails past the count
- * are stale and must never be read.
+ * are stale and must never be read. Each BOOK frame also carries {@code maxLevels}, the venue's
+ * levels-per-side cap ({@code BOOK_DEPTH_LEVELS}, P22-6), so a client can tell a complete side
+ * from one cut at the cap.
  *
  * <p><b>Boundary layer.</b> This is a system edge (§5.5), so Jackson + {@code String} +
  * {@code TextWebSocketFrame} allocation past the outbound ring is fine (§5.1), and it may import
@@ -160,6 +162,9 @@ public final class WebSocketPublisher {
         n.put("type", "BOOK");
         n.put("bestBid", s.bestBid);
         n.put("bestAsk", s.bestAsk);
+        // P22-6: the venue's levels-per-side cap (the slot's capacity). A side with fewer levels is the
+        // whole side; a side with this many may have been cut at the cap.
+        n.put("maxLevels", s.capacity);
 
         // Only [0, levelCount) is valid — counts are authoritative, tails are stale.
         ArrayNode bids = n.putArray("bids");

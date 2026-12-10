@@ -23,10 +23,13 @@ import java.util.List;
  * side, where {@code half = baseHalfSpreadTicks + volMultiplier * volatility}, the volatility being
  * the typical tick move between trades. A choppy market widens the maker out.
  *
- * <p><b>Depth.</b> The default ladder is 20 levels a side (the server's BOOK depth), sized up
- * outward from the touch. The position limit covers a whole side of it plus 3,000, so the full
- * ladder rests on both sides while the inventory is within 3,000 of flat; past that, the outer
- * levels on the side that would add inventory drop first.
+ * <p><b>Depth.</b> Sizes step up by one lot a level outward from the touch, then hold at a largest
+ * level size ({@link Config#levelQtys(int, long)}). The class default, used by tests, is 20 levels
+ * capped at 1,000 with a limit of a whole side plus 3,000, so the full ladder rests on both sides while
+ * the inventory is within 3,000 of flat; past that, the outer levels on the side that would add
+ * inventory drop first. The running bots take their ladder from {@code BotSettings} (P22-6: 45 levels
+ * capped at 300, limit 17,000). The ladder is the bot's own and does not follow the venue's BOOK depth
+ * (D10): a deeper book is only truncated for display.
  *
  * <p><b>Inventory (P22-2).</b> Size asymmetry is the main tool, {@link MakerInventory}: the side
  * that would add inventory is quoted smaller, more steeply above the soft limit, never below one lot
@@ -114,10 +117,14 @@ public final class MarketMakerStrategy implements Strategy {
         }
 
         /**
-         * Levels per side in the default ladder: the BOOK wire cap before P22-5 (20). The ladder is
-         * the bot's own (D10) and no longer mirrors the venue's configurable depth; P22-6 sets it.
+         * Levels per side in the class default ladder, a test fixture (20, the BOOK wire cap before
+         * P22-5). The running bots' ladder comes from {@code BotSettings}; neither follows the venue's
+         * configurable depth (D10).
          */
         public static final int DEFAULT_LEVELS = 20;
+
+        /** The largest level size of the class default ladder and of {@link #levelQtys(int)}. */
+        public static final long DEFAULT_LEVEL_MAX_QTY = 1_000;
 
         /**
          * Inventory range, either side of flat, in which the full default ladder still rests on
@@ -142,12 +149,23 @@ public final class MarketMakerStrategy implements Strategy {
 
         /** The first {@code levels} levels of the same shape (100, 200, ... capped at 1000). */
         static long[] levelQtys(int levels) {
+            return levelQtys(levels, DEFAULT_LEVEL_MAX_QTY);
+        }
+
+        /**
+         * {@code levels} levels growing by one lot a level from the touch (100, 200, 300, ...) and
+         * held at {@code maxQty} from there out (P22-6). {@code maxQty} is whole lots, at least one.
+         */
+        static long[] levelQtys(int levels, long maxQty) {
             if (levels < 1) {
                 throw new IllegalArgumentException("levels must be >= 1: " + levels);
             }
+            if (maxQty < MakerInventory.LOT || maxQty % MakerInventory.LOT != 0) {
+                throw new IllegalArgumentException("the largest level size must be a whole number of lots: " + maxQty);
+            }
             long[] qtys = new long[levels];
             for (int i = 0; i < levels; i++) {
-                qtys[i] = Math.min(100L * (i + 1), 1_000L);
+                qtys[i] = Math.min(MakerInventory.LOT * (i + 1), maxQty);
             }
             return qtys;
         }

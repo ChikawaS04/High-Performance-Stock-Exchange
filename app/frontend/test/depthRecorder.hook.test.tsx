@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook } from "@testing-library/react";
 
 import { useOrderBook } from "../src/state/useOrderBook";
-import { COL_BREAK, HEATMAP_TICK_MS, HEATMAP_TICK_NS, slotFor } from "../src/heatmap/depthRing";
+import { COL_BREAK, HEATMAP_STRIDE, HEATMAP_TICK_MS, HEATMAP_TICK_NS, slotFor } from "../src/heatmap/depthRing";
 
 // P20-1: the socket edge feeds the depth recorder. A fake WebSocket stands in for the
 // venue; frames go in as wire text, exactly as a live socket delivers them.
@@ -71,7 +71,7 @@ describe("useOrderBook depth recorder", () => {
         });
         const ring = result.current.depth.ring;
         expect(ring.head).toBe(B0);
-        expect(ring.sizes[slotFor(ring, B0) * 40]).toBe(100);
+        expect(ring.sizes[slotFor(ring, B0) * HEATMAP_STRIDE]).toBe(100);
 
         // Two seconds of silence: the timer fills forward up to now minus one bucket.
         act(() => {

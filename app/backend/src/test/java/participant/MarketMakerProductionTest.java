@@ -37,6 +37,21 @@ class MarketMakerProductionTest {
                 10_000, 600, 5, new RiskLimits(OPEN, 20, 8_500), 1_000, 5, 25, 60, 50, 6_000, 30);
     }
 
+    /**
+     * The production maker of P22-6: 45 levels (100, 200, 300, then 300; 13,200 a side), 17,000, soft 30
+     * (5,100 shares, as before), size skew 50, skew 400 / 8, pull 5 at 25%, gap 1 s, gate 6,000 and the
+     * given open-order cap (production 100).
+     */
+    static MarketMakerStrategy.Config deepProduction(int maxOpenOrders) {
+        MarketMakerStrategy.Config d = MarketMakerStrategy.Config.defaults(OPEN);
+        return new MarketMakerStrategy.Config(OPEN, 2, MarketMakerStrategy.Config.levelQtys(45, 300), d.volMultiplier(), 2,
+                10_000, 400, 8, new RiskLimits(OPEN, 20, 17_000), 1_000, 5, 25, 30, 50, 6_000, maxOpenOrders);
+    }
+
+    static MarketMakerStrategy.Config deepProduction() {
+        return deepProduction(100);
+    }
+
     private static MarketMakerStrategy maker(MarketMakerStrategy.Config c) {
         return new MarketMakerStrategy(c, new Bots.IdSequence(Bots.Owner.MAKER));
     }

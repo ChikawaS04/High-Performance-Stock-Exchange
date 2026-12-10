@@ -68,7 +68,9 @@ import type { ViewFolder } from "./folderTree";
 import {
     BLOCK_FILTER_OPTIONS,
     BLOTTER_TAB_OPTIONS,
+    BOOK_READER_LEVEL_OPTIONS,
     DEFAULT_BLOCK_FILTER,
+    DEFAULT_BOOK_READER_LEVEL,
     DEFAULT_BLOTTER_TAB,
     DEFAULT_DEPTH_BG,
     DEFAULT_LABEL_MODE,
@@ -78,6 +80,7 @@ import {
     TAPE_TIME_UNIT_OPTIONS,
     isBlockFilter,
     isBlotterTab,
+    isBookReaderLevel,
     isDepthChartBg,
     isLabelMode,
     isTapeTimeUnits,
@@ -188,7 +191,7 @@ export const FOLDERS: readonly { readonly path: string; readonly label: string }
     { path: "trading/header", label: "Instrument header" },
     { path: "trading/blotter", label: "Order blotter" },
     { path: "trading/tape", label: "Trade tape" },
-    // The Book Reader has no settings since P21-2; hidden while it has none.
+    // The Book Reader: its Depth, L1 or L2 (P22-6, D9).
     { path: "trading/bookReader", label: "Book Reader" },
     { path: "charts", label: "Charts" },
     { path: "charts/display", label: "Display" },
@@ -396,6 +399,14 @@ export const SETTINGS: readonly SettingDef[] = [
         validate: isTapeTimeUnits,
     }),
     def({
+        id: "bookReaderLevel",
+        label: "Depth",
+        folder: "trading/bookReader",
+        control: { kind: "toggle", options: BOOK_READER_LEVEL_OPTIONS },
+        default: DEFAULT_BOOK_READER_LEVEL,
+        validate: isBookReaderLevel,
+    }),
+    def({
         id: "priceChartBackground",
         label: "Background",
         folder: "charts/display/chart",
@@ -573,7 +584,7 @@ export const MAIN_ROOT_LABEL = "Settings";
 
 /**
  * The main Settings view's tree: FOLDERS nested by path, with every folder that has no
- * rows and no visible subfolder left out (the Book Reader).
+ * rows and no visible subfolder left out (none today; the Book Reader was, until P22-6).
  * Nothing is dim in the main view.
  */
 export function mainTree(): ViewFolder {

@@ -9,8 +9,9 @@ import model.Side;
  * ask when short) is quoted at a percentage of the ladder's size. Below the soft limit the shrink grows
  * linearly from 0 at flat to {@code sizeSkewPct} at the soft limit; above it, the shrink grows faster,
  * from {@code sizeSkewPct} to 100 at the hard limit. The reducing side is always quoted at full size.
- * Every level keeps at least one {@link #LOT}, so the maker never pulls a side by itself; at the hard
- * limit {@link RiskLimits} refuses the adding side, and that stays the backstop.
+ * Each level is rounded to the nearest whole lot and keeps at least one {@link #LOT}, so the maker
+ * never pulls a side by itself; at the hard limit {@link RiskLimits} refuses the adding side, and
+ * that stays the backstop.
  *
  * <p><b>Price skew.</b> Both quotes shift against inventory by one tick per {@code skewClip} shares,
  * clamped to {@code maxSkewTicks}: a long maker lowers both its bid and its ask.
@@ -73,10 +74,16 @@ final class MakerInventory {
         return adding ? addingSidePct(position, maxPosition, softLimitPct, sizeSkewPct) : 100;
     }
 
-    /** {@code baseQty} scaled to {@code pct}, rounded down to whole lots, never below one lot. */
+    /**
+     * {@code baseQty} scaled to {@code pct}, rounded to the nearest whole lot (a half lot rounds up),
+     * never below one lot (P22-6). Nearest rather than down: on a run of equal levels, rounding down
+     * would cut every one of them by a lot as soon as the position left flat, and size them back at
+     * every zero crossing; to the nearest lot the size follows the linear shrink on average and stays
+     * full near flat.
+     */
     static long levelQty(long baseQty, int pct) {
-        long scaled = baseQty * pct / 100;
-        return Math.max(LOT, scaled / LOT * LOT);
+        long lots = (baseQty * pct + 50 * LOT) / (100 * LOT);
+        return Math.max(LOT, lots * LOT);
     }
 
     /** A whole ladder side at {@code pct}. */

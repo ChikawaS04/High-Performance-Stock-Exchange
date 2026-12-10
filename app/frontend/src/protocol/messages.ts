@@ -58,6 +58,22 @@ export interface BookFrame {
     readonly bids: readonly Level[];
     readonly asks: readonly Level[];
     readonly timestamp: number;
+    /**
+     * The venue's levels-per-side cap (P22-6, the frame's `maxLevels`): a side with
+     * fewer levels is the whole side, a side with this many may have been cut at the
+     * cap. parseServerFrame always sets it, LEGACY_BOOK_MAX_LEVELS when the venue
+     * does not send it; absent only on frames built by hand, and read the same way
+     * (bookMaxLevels).
+     */
+    readonly maxLevels?: number;
+}
+
+/** The venue's cap before BOOK frames named it (P21-0 F7): 20 a side. */
+export const LEGACY_BOOK_MAX_LEVELS = 20;
+
+/** A frame's venue cap: its maxLevels, or the legacy 20 when it has none. */
+export function bookMaxLevels(frame: BookFrame): number {
+    return frame.maxLevels ?? LEGACY_BOOK_MAX_LEVELS;
 }
 
 /**
@@ -213,12 +229,13 @@ function side(value: unknown): Side | null {
 }
 
 /**
- * Levels per side the terminal takes from a BOOK frame (P22-5). From P22-5 the venue's
- * depth is a setting (500 a side by default), but the Book Reader renders every row
- * and the heatmap holds 20, so a deeper frame is cut here, at the one place frames
- * enter, to the depth the terminal has always had. P22-6 raises this with windowing.
+ * Levels per side the terminal takes from a BOOK frame: the most the venue can be
+ * configured to send (BookSnapshotEvent.MAX_CONFIGURABLE_DEPTH_LEVELS, P22-5). The
+ * Book Reader windows its rows (P22-6) and the heatmap holds its own cap, so the
+ * terminal takes the whole frame; the cut is only a bound against a malformed or
+ * hostile frame, made here, at the one place frames enter.
  */
-export const BOOK_MAX_LEVELS = 20;
+export const BOOK_MAX_LEVELS = 1_000;
 
 /**
  * A side's levels, best first, keeping the first `max`. Every level is still
@@ -262,7 +279,10 @@ export function parseServerFrame(raw: string): ServerFrame | null {
             const asks = levels(parsed.asks, BOOK_MAX_LEVELS);
             if (bestBid === null || bestAsk === null || timestamp === null) return null;
             if (bids === null || asks === null) return null;
-            return { type: "BOOK", bestBid, bestAsk, bids, asks, timestamp };
+            // Optional (P22-6): absent, malformed or not positive reads as the legacy 20.
+            const sent = int(parsed.maxLevels);
+            const maxLevels = sent !== null && sent > 0 ? sent : LEGACY_BOOK_MAX_LEVELS;
+            return { type: "BOOK", bestBid, bestAsk, bids, asks, timestamp, maxLevels };
         }
         case "EXEC": {
             const execType = parsed.execType;

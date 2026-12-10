@@ -44,6 +44,8 @@ export const SETTING_KEYS = {
     headerLabelMode: settingKey("header", "labelMode"),
     tapeLevels: settingKey("tape", "levels"),
     tapeTimeUnits: settingKey("tape", "timeUnits"),
+    // The Book Reader's depth, L1 or L2 (P22-6, D9). Not "depth": that key is retired (RETIRED_KEYS).
+    bookReaderLevel: settingKey("bookReader", "level"),
     priceChartBackground: settingKey("priceChart", "background"),
     priceChartLineColor: settingKey("priceChart", "lineColor"),
     priceChartGradient: settingKey("priceChart", "gradient"),
@@ -84,7 +86,8 @@ export const SETTING_KEYS = {
 
 /**
  * v1 keys a later step retired. Each is removed at start-up so a stale value never
- * lingers in storage. The Book Reader depth went with the level selector (P21-2, D5).
+ * lingers in storage. The Book Reader depth went with the level selector (P21-2, D5);
+ * its L1 / L2 setting (P22-6) lives at hpse.v1.bookReader.level, never reusing it.
  */
 export const RETIRED_KEYS: readonly string[] = [settingKey("bookReader", "depth")];
 

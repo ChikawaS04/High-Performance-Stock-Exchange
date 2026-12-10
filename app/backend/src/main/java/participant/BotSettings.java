@@ -37,11 +37,12 @@ public record BotSettings(
         long maxOrderQty,
         int maxOpenOrders,
         int makerLevels,
+        long makerLevelMaxQty,           // P22-6: the ladder's largest level size, whole lots
         int makerHalfSpreadTicks,
         int makerRequoteMoveTicks,
         long makerRequoteIntervalMillis,
         long makerMinRequoteGapMillis,
-        long makerMaxPosition,           // -1 = derived from the ladder (a side plus 3,000)
+        long makerMaxPosition,
         long makerSkewClip,
         int makerMaxSkewTicks,
         int makerAnchorMaxPullTicks,
@@ -87,10 +88,9 @@ public record BotSettings(
         return venue.resolve("/market/ignition");
     }
 
-    /** The maker's position limit: the setting, or a whole side of the ladder plus 3,000. */
-    public long makerMaxPositionResolved() {
-        return makerMaxPosition > 0 ? makerMaxPosition
-                : MarketMakerStrategy.Config.defaultMaxPosition(MarketMakerStrategy.Config.levelQtys(makerLevels));
+    /** The maker's ladder sizes, inner first: one lot a level outward, held at the largest level size. */
+    public long[] makerLevelQtys() {
+        return MarketMakerStrategy.Config.levelQtys(makerLevels, makerLevelMaxQty);
     }
 
     /**
@@ -144,9 +144,20 @@ public record BotSettings(
         String csvRaw = s.get("csv", "BOTS_CSV");
         String csv = csvRaw == null ? "" : ("none".equalsIgnoreCase(csvRaw) ? null : csvRaw);
 
-        int levels = (int) s.integer(null, "BOTS_MAKER_LEVELS", 1, 50, 20);
-        long trendMin = s.integer(null, "BOTS_TREND_MIN_INTERVAL_MS", 1, Long.MAX_VALUE, 1_500);
-        long trendMax = s.integer(null, "BOTS_TREND_MAX_INTERVAL_MS", 1, Long.MAX_VALUE, 3_000);
+        int levels = (int) s.integer(null, "BOTS_MAKER_LEVELS", 1, 50, 45);
+        long levelMaxQty = s.integer(null, "BOTS_MAKER_LEVEL_MAX_QTY", MakerInventory.LOT, 1_000_000, 300);
+        if (levelMaxQty % MakerInventory.LOT != 0) {
+            throw new IllegalArgumentException("BOTS_MAKER_LEVEL_MAX_QTY must be a multiple of " + MakerInventory.LOT
+                    + ", got " + levelMaxQty);
+        }
+        int maxOpenOrders = (int) s.integer(null, "BOTS_MAX_OPEN_ORDERS", 1, 10_000, 100);
+        // P22-6: the maker needs its whole ladder on both sides plus room for a requote's bridges.
+        if (enabled.contains("maker") && 2L * levels + 2 > maxOpenOrders) {
+            throw new IllegalArgumentException("BOTS_MAX_OPEN_ORDERS (" + maxOpenOrders + ") is below 2 x BOTS_MAKER_LEVELS + 2 ("
+                    + (2L * levels + 2) + ", BOTS_MAKER_LEVELS " + levels + ")");
+        }
+        long trendMin = s.integer(null, "BOTS_TREND_MIN_INTERVAL_MS", 1, Long.MAX_VALUE, 3_000);
+        long trendMax = s.integer(null, "BOTS_TREND_MAX_INTERVAL_MS", 1, Long.MAX_VALUE, 6_000);
         if (trendMax < trendMin) {
             throw new IllegalArgumentException("BOTS_TREND_MAX_INTERVAL_MS (" + trendMax
                     + ") is below BOTS_TREND_MIN_INTERVAL_MS (" + trendMin + ")");
@@ -164,25 +175,26 @@ public record BotSettings(
                 csv,
                 s.integer(null, "BOTS_STATUS_INTERVAL_MS", 0, Long.MAX_VALUE, 60_000),
                 (int) s.integer(null, "BOTS_BAND_PERCENT", 1, 99, RiskLimits.DEFAULT_BAND_PERCENT),
-                s.integer(null, "BOTS_MAX_ORDER_QTY", 1, Long.MAX_VALUE, 30_000),
-                (int) s.integer(null, "BOTS_MAX_OPEN_ORDERS", 1, 10_000, 50),
+                s.integer(null, "BOTS_MAX_ORDER_QTY", 1, Long.MAX_VALUE, 6_000),
+                maxOpenOrders,
                 levels,
+                levelMaxQty,
                 (int) s.integer(null, "BOTS_MAKER_HALF_SPREAD_TICKS", 1, 1_000, 2),
                 (int) s.integer(null, "BOTS_MAKER_REQUOTE_MOVE_TICKS", 1, 1_000, 2),
                 s.integer(null, "BOTS_MAKER_REQUOTE_INTERVAL_MS", 1, Long.MAX_VALUE, 10_000),
                 s.integer(null, "BOTS_MAKER_MIN_REQUOTE_GAP_MS", 0, Long.MAX_VALUE, 1_000),
-                s.integer(null, "BOTS_MAKER_MAX_POSITION", 1, Long.MAX_VALUE, -1),
+                s.integer(null, "BOTS_MAKER_MAX_POSITION", 1, Long.MAX_VALUE, 17_000),
                 s.integer(null, "BOTS_MAKER_SKEW_CLIP", 1, Long.MAX_VALUE, 400),
                 (int) s.integer(null, "BOTS_MAKER_MAX_SKEW_TICKS", 0, 1_000, 8),
                 (int) s.integer(null, "BOTS_MAKER_ANCHOR_MAX_PULL_TICKS", 0, 1_000, 5),
                 (int) s.integer(null, "BOTS_MAKER_FAIR_ANCHOR_WEIGHT_PCT", 0, 100, 25),
-                (int) s.integer(null, "BOTS_MAKER_SOFT_LIMIT_PCT", 1, 100, 60),
+                (int) s.integer(null, "BOTS_MAKER_SOFT_LIMIT_PCT", 1, 100, 30),
                 (int) s.integer(null, "BOTS_MAKER_SIZE_SKEW_PCT", 0, 100, 50),
                 s.integer(null, "BOTS_TREND_QTY", 1, Long.MAX_VALUE, 50),
                 trendMin, trendMax,
                 s.integer(null, "BOTS_TREND_MAX_POSITION", 1, Long.MAX_VALUE, 1_500),
                 (int) s.integer(null, "BOTS_TREND_LEAN_START_PCT", 1, 100, 50),
-                s.integer(null, "BOTS_REVERT_REQUOTE_INTERVAL_MS", 1, Long.MAX_VALUE, 4_000),
+                s.integer(null, "BOTS_REVERT_REQUOTE_INTERVAL_MS", 1, Long.MAX_VALUE, 8_000),
                 s.integer(null, "BOTS_REVERT_MAX_POSITION", 1, Long.MAX_VALUE, 2_000),
                 (int) s.integer(null, "BOTS_REVERT_EMA_WEIGHT_PCT", 0, 100, 0),
                 (int) s.integer(null, "BOTS_REVERT_HOLD_PCT", 1, 100, 80),
@@ -204,9 +216,9 @@ public record BotSettings(
         return "BotSettings{venue=" + venue + ", symbol=" + symbol + ", openPx=" + (openPxUnits > 0 ? openPxUnits : "<unset>")
                 + ", bots=" + enabled + ", speed=" + speed + ", tickMs=" + tickMillis
                 + ", maxOrderQty=" + maxOrderQty + ", maxOpenOrders=" + maxOpenOrders + ", band=" + bandPercent + "%"
-                + ", maker{levels=" + makerLevels + ", halfSpread=" + makerHalfSpreadTicks
+                + ", maker{levels=" + makerLevels + ", levelMaxQty=" + makerLevelMaxQty + ", halfSpread=" + makerHalfSpreadTicks
                 + ", moveTicks=" + makerRequoteMoveTicks + ", interval=" + makerRequoteIntervalMillis
-                + ", minGap=" + makerMinRequoteGapMillis + ", maxPos=" + makerMaxPositionResolved()
+                + ", minGap=" + makerMinRequoteGapMillis + ", maxPos=" + makerMaxPosition
                 + ", skewClip=" + makerSkewClip + ", maxSkew=" + makerMaxSkewTicks
                 + ", pullMax=" + makerAnchorMaxPullTicks + ", anchorWeight=" + makerFairAnchorWeightPct + "%"
                 + ", softLimit=" + makerSoftLimitPct + "%, sizeSkew=" + makerSizeSkewPct + "%}"

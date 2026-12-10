@@ -53,11 +53,81 @@ class MakerInventoryTest {
     void theSizesAtThePlannedPositions() {
         assertEquals(100, MakerInventory.addingSidePct(0, MAX, SOFT, SKEW));
         assertEquals(50, MakerInventory.addingSidePct(5_100, MAX, SOFT, SKEW), "exactly the soft limit");
-        assertEquals(2_600, sum(side(Side.BUY, 5_100)));
-        assertEquals(1_200, sum(side(Side.BUY, 7_000)));
+        // P22-6: nearest-lot rounding. Rounded down these were 2,600 and 1,200.
+        assertEquals(3_000, sum(side(Side.BUY, 5_100)));
+        assertEquals(1_400, sum(side(Side.BUY, 7_000)));
         assertEquals(1_000, sum(side(Side.BUY, 8_000)));
         assertEquals(0, MakerInventory.addingSidePct(MAX, MAX, SOFT, SKEW), "at the hard limit");
         assertEquals(0, MakerInventory.addingSidePct(MAX * 2, MAX, SOFT, SKEW), "past it: clamped");
+    }
+
+    /** P22-6: each level goes to the nearest whole lot, a half lot rounding up, never below one lot. */
+    @Test
+    void levelsRoundToTheNearestLot() {
+        assertEquals(300, MakerInventory.levelQty(300, 84), "252 -> 300");
+        assertEquals(200, MakerInventory.levelQty(300, 83), "249 -> 200");
+        assertEquals(200, MakerInventory.levelQty(300, 50), "150, a half lot, rounds up");
+        assertEquals(100, MakerInventory.levelQty(300, 49), "147 -> 100");
+        assertEquals(300, MakerInventory.levelQty(500, 50), "250 -> 300");
+        assertEquals(100, MakerInventory.levelQty(100, 1), "never below one lot");
+        assertEquals(100, MakerInventory.levelQty(1_000, 0));
+        assertEquals(1_000, MakerInventory.levelQty(1_000, 96), "960 -> 1,000");
+    }
+
+    private static final long DEEP_MAX = 17_000;
+    private static final int DEEP_SOFT = 30;
+    private static final long[] DEEP = MarketMakerStrategy.Config.levelQtys(45, 300);
+
+    private static long[] deep(long position) {
+        return MakerInventory.ladder(DEEP, MakerInventory.sidePct(Side.BUY, position, DEEP_MAX, DEEP_SOFT, SKEW));
+    }
+
+    /**
+     * P22-6 production ladder (45 levels, 100 / 200 / 300 then 300, limit 17,000, soft 30%): the adding
+     * side keeps its full size near flat and changes at only three positions. Rounded down it changed at
+     * 102 (to 8,800) and 3,468 (to 4,500), so it re-sized all 43 outer levels at every zero crossing.
+     */
+    @Test
+    void theDeepLadderHasADeadZoneNearFlatAndThreeSteps() {
+        assertEquals(13_200, sum(DEEP));
+        for (long p = 0; p < 1_734; p++) {
+            assertArrayEquals(DEEP, deep(p), "full size at " + p);
+        }
+        assertEquals(8_900, sum(deep(1_734)), "the outer levels go to 200");
+        assertEquals(8_900, sum(deep(2_651)));
+        assertEquals(8_800, sum(deep(2_652)), "level 2 goes to 100");
+        assertEquals(8_800, sum(deep(5_337)));
+        assertEquals(4_500, sum(deep(5_338)), "every level one lot");
+        assertEquals(4_500, sum(deep(DEEP_MAX)));
+        long changes = 0;
+        long[] prev = deep(0);
+        for (long p = 1; p <= DEEP_MAX; p++) {
+            long[] q = deep(p);
+            if (!java.util.Arrays.equals(q, prev)) changes++;
+            prev = q;
+        }
+        assertEquals(3, changes);
+    }
+
+    /** P22-6: under the gate's working-as-filled rule, the whole adding side rests up to 12,500 shares. */
+    @Test
+    void theWholeDeepAddingSideFitsTheLimitUpToTwelveAndAHalfThousand() {
+        RiskLimits risk = new RiskLimits(10_000_000L, RiskLimits.DEFAULT_BAND_PERCENT, DEEP_MAX);
+        for (long p = 0; p <= 12_500; p += 100) {
+            long working = 0;
+            for (long q : deep(p)) {
+                assertTrue(risk.allows(Side.BUY, q, p, working), "level at position " + p);
+                working += q;
+            }
+        }
+        long working = 0;
+        int levels = 0;
+        for (long q : deep(12_600)) {
+            if (!risk.allows(Side.BUY, q, 12_600, working)) break;
+            working += q;
+            levels++;
+        }
+        assertEquals(44, levels, "past 12,500 the outermost level drops first");
     }
 
     @Test

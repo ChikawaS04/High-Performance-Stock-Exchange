@@ -4,7 +4,7 @@
  * The book is recorded as one column per clock-aligned bucket of HEATMAP_TICK_MS on
  * the venue's own timestamps, not on a client timer: bucket = floor(t / 250 ms) of
  * each BOOK frame's epoch-nanosecond timestamp. A BOOK frame is a full snapshot of
- * at most HEATMAP_MAX_LEVELS populated levels a side, published after every inbound
+ * at most its maxLevels populated levels a side, published after every inbound
  * command and nothing else (P20-0 F2), so between two frames the book does not
  * change. A frame that lands in a later bucket therefore fills every skipped bucket
  * with the book before it, which is exact. The last frame in a bucket wins.
@@ -12,13 +12,14 @@
  * Storage is a ring of HEATMAP_COLS columns in preallocated typed arrays, allocated
  * once and never reallocated. Column time is the integer bucket index (P20-0
  * amendment 2): epoch nanoseconds exceed 2^53, a bucket index (about 7e9) does not.
- * Each column holds up to HEATMAP_MAX_LEVELS bids then as many asks, each level an
- * Int16 tick offset from the column's anchor and a Uint32 resting size, so the ring's
- * memory is fixed (about 0.62 MB). The anchor is the mid floored to the tick (a
- * half-tick mid floors to the bid side), the one best when a side is empty. A level
- * more than HEATMAP_BAND_TICKS from the anchor is cropped. An empty side stores
- * nothing. A side that carries the full HEATMAP_MAX_LEVELS levels is flagged
- * truncated: beyond its deepest level the size is unknown ("beyond depth"); a side
+ * Each column holds up to HEATMAP_MAX_LEVELS bids then as many asks (the heatmap's
+ * own cap, P22-6), each level an Int16 tick offset from the column's anchor and a
+ * Uint32 resting size, so the ring's memory is fixed (about 2.9 MB). The anchor is
+ * the mid floored to the tick (a half-tick mid floors to the bid side), the one best
+ * when a side is empty. A level more than HEATMAP_BAND_TICKS from the anchor is
+ * cropped. An empty side stores nothing. A side is flagged truncated when it carries
+ * as many levels as the smaller of the heatmap's cap and the venue's (the frame's
+ * maxLevels): beyond its deepest level the size is unknown ("beyond depth"); a side
  * with fewer levels is complete, so an unlisted tick has no liquidity.
  *
  * The latest book is kept in a staging column. A column is written by copying the
@@ -41,7 +42,7 @@
  */
 
 import { TICK_PX } from "../prices";
-import type { BookFrame, Level } from "../protocol/messages";
+import { bookMaxLevels, type BookFrame, type Level } from "../protocol/messages";
 
 /** Sampling interval: one column per bucket. */
 export const HEATMAP_TICK_MS = 250;
@@ -50,8 +51,12 @@ export const HEATMAP_TICK_NS = HEATMAP_TICK_MS * 1_000_000;
 export const HEATMAP_COLS = 2400;
 /** Ticks either side of the anchor kept per column. */
 export const HEATMAP_BAND_TICKS = 200;
-/** Populated levels per side in a BOOK frame (the server's BookSnapshotEvent.MAX_DEPTH_LEVELS). */
-export const HEATMAP_MAX_LEVELS = 20;
+/**
+ * Populated levels per side a column holds: the heatmap's own cap (P22-6), about twice
+ * the maker's 45-level ladder. It no longer follows the venue's cap, which is a setting
+ * (20 to 1,000). At most 255, so the per-column counts fit their Uint8Array.
+ */
+export const HEATMAP_MAX_LEVELS = 100;
 /** Level slots per column: the bids, then the asks. */
 export const HEATMAP_STRIDE = HEATMAP_MAX_LEVELS * 2;
 
@@ -59,7 +64,7 @@ export const HEATMAP_STRIDE = HEATMAP_MAX_LEVELS * 2;
 export const COL_BOOK = 1;
 /** The column is the empty column a disconnect stores. */
 export const COL_BREAK = 2;
-/** The side carried HEATMAP_MAX_LEVELS levels: past its deepest level is unknown. */
+/** The side was cut (at the heatmap's cap or the venue's): past its deepest level is unknown. */
 export const COL_BID_TRUNC = 4;
 export const COL_ASK_TRUNC = 8;
 
@@ -74,7 +79,7 @@ export interface DepthRing {
     readonly flags: Uint8Array;
     readonly bidCount: Uint8Array;
     readonly askCount: Uint8Array;
-    /** Tick offsets from the anchor, HEATMAP_STRIDE per slot: bids at [0, 20), asks at [20, 40). */
+    /** Tick offsets from the anchor, HEATMAP_STRIDE per slot: bids first, then asks from HEATMAP_MAX_LEVELS. */
     readonly offsets: Int16Array;
     /** Resting sizes, parallel to offsets. */
     readonly sizes: Uint32Array;
@@ -173,8 +178,10 @@ export function stageBook(ring: DepthRing, frame: BookFrame): void {
     } else {
         s.bidCount = encodeSide(frame.bids, anchor, s.offsets, s.sizes, 0);
         s.askCount = encodeSide(frame.asks, anchor, s.offsets, s.sizes, HEATMAP_MAX_LEVELS);
-        if (frame.bids.length >= HEATMAP_MAX_LEVELS) flags |= COL_BID_TRUNC;
-        if (frame.asks.length >= HEATMAP_MAX_LEVELS) flags |= COL_ASK_TRUNC;
+        // Cut at the heatmap's cap, or already cut by the venue at its own (P22-6).
+        const cut = Math.min(HEATMAP_MAX_LEVELS, bookMaxLevels(frame));
+        if (frame.bids.length >= cut) flags |= COL_BID_TRUNC;
+        if (frame.asks.length >= cut) flags |= COL_ASK_TRUNC;
     }
     s.flags = flags;
     ring.hasBook = true;

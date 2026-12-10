@@ -31,14 +31,27 @@ class MakerRiskScriptTest {
 
     /** The venue as far as the maker's orders go: what rests, and what is still in flight. */
     private static final class Venue {
-        final MarketMakerStrategy maker = new MarketMakerStrategy(MarketMakerProductionTest.production(),
-                new Bots.IdSequence(Bots.Owner.MAKER));
-        final RiskGate gate = new RiskGate(Bots.Owner.MAKER, new RiskLimits(OPEN, 20, MAX), 6_000, 30);
+        final long max;
+        final int softPct;
+        final MarketMakerStrategy maker;
+        final RiskGate gate;
         final Map<Long, long[]> resting = new LinkedHashMap<>();   // id -> {side 0/1, price, remaining}
         final Deque<Action> inbox = new ArrayDeque<>();
         long last = OPEN;
         long sent;
         int sideEmptiedInsideABatch;
+
+        /** The P22-2 production maker: 10 levels, 8,500, soft 60%, gate 6,000 / 30. */
+        Venue() {
+            this(MarketMakerProductionTest.production(), MAX, 60, 30);
+        }
+
+        Venue(MarketMakerStrategy.Config cfg, long max, int softPct, int maxOpenOrders) {
+            this.max = max;
+            this.softPct = softPct;
+            this.maker = new MarketMakerStrategy(cfg, new Bots.IdSequence(Bots.Owner.MAKER));
+            this.gate = new RiskGate(Bots.Owner.MAKER, cfg.risk(), cfg.maxOrderQty(), maxOpenOrders);
+        }
 
         void exec(ExecReport e) {
             gate.onExec(e);
@@ -58,7 +71,7 @@ class MakerRiskScriptTest {
         void drain() {
             boolean bidAtStart = has(Side.BUY);
             boolean askAtStart = has(Side.SELL);
-            boolean belowSoft = Math.abs(gate.position()) < MAX * 60 / 100;
+            boolean belowSoft = Math.abs(gate.position()) < max * softPct / 100;
             while (!inbox.isEmpty()) {
                 Action a = inbox.poll();
                 if (a.kind() == Action.Kind.NEW) {
@@ -88,6 +101,24 @@ class MakerRiskScriptTest {
             }
             if (best == null) return 0;
             return fill(best, qty);
+        }
+
+        /** An outsider sweeps the maker's {@code side} best first, across levels, for up to {@code qty}. */
+        long sweep(Side side, long qty) {
+            long done = 0;
+            while (done < qty) {
+                long q = hit(side, qty - done);
+                if (q == 0) break;
+                done += q;
+            }
+            return done;
+        }
+
+        /** Levels (distinct prices) the maker rests on {@code side}. */
+        int levels(Side side) {
+            java.util.Set<Long> px = new java.util.HashSet<>();
+            for (long[] o : resting.values()) if (o[0] == (side == Side.BUY ? 0 : 1)) px.add(o[1]);
+            return px.size();
         }
 
         /** An outsider trades up to {@code qty} against resting order {@code id}. */
@@ -128,10 +159,10 @@ class MakerRiskScriptTest {
          */
         void assertWithinLimitIfEverythingFills(String when) {
             long p = gate.position();
-            assertTrue(Math.abs(p) <= MAX, "position " + p + " past the limit " + when);
-            assertTrue(p + venueQty(Side.BUY) <= MAX,
+            assertTrue(Math.abs(p) <= max, "position " + p + " past the limit " + when);
+            assertTrue(p + venueQty(Side.BUY) <= max,
                     "position " + p + " + resting bids " + venueQty(Side.BUY) + " past the limit " + when);
-            assertTrue(-p + venueQty(Side.SELL) <= MAX,
+            assertTrue(-p + venueQty(Side.SELL) <= max,
                     "position " + p + " - resting asks " + venueQty(Side.SELL) + " past the limit " + when);
         }
 
@@ -279,5 +310,47 @@ class MakerRiskScriptTest {
         }
         assertTrue(raced > 0, "the script raced cancels against fills");
         assertEquals(0, v.gate.refused(), "the gate never refused a NEW");
+    }
+
+    /**
+     * P22-6: the production maker at depth (45 levels of 100 / 200 / 300 then 300, limit 17,000, soft 30%,
+     * skew 400 / 8, gate 6,000 / 100). Sweeps of up to 900 shares across several levels take it long past
+     * the soft limit, short past it and back, with every cancel a tick late on some ticks and every cancel
+     * losing its race on others. Every NEW passes the real gate, the position never passes 17,000 even if
+     * everything resting filled, and the open-order cap of 2 x 45 + 2 is never the binding refusal.
+     */
+    @Test
+    void atDepthTheMakerNeverSendsAnOrderTheGateRefuses() {
+        Venue v = new Venue(MarketMakerProductionTest.deepProduction(92), 17_000, 30, 92);
+        long now = 1_000;
+        long maxLong = 0;
+        long maxShort = 0;
+        int raced = 0;
+        int fullBothSides = 0;
+        Side[] phases = {Side.BUY, Side.SELL, Side.BUY};
+        int[] lengths = {1_200, 2_000, 1_200};
+        for (int p = 0; p < phases.length; p++) {
+            for (int i = 0; i < lengths[p]; i++, now += 250) {
+                v.tick(now);
+                if (i % 7 == 3) {
+                    raced += v.raceEveryCancelInFlight();
+                }
+                if (i % 3 != 2) v.drain();
+                if (i % 2 == 0) v.sweep(phases[p], 300 + (i % 4) * 200);
+                if (i % 3 == 2) v.drain();
+                v.assertNoGhosts("at " + now);
+                v.assertWithinLimitIfEverythingFills("at " + now);
+                assertTrue(v.gate.openOrders() <= 92, "open orders " + v.gate.openOrders());
+                if (v.levels(Side.BUY) == 45 && v.levels(Side.SELL) == 45) fullBothSides++;
+                maxLong = Math.max(maxLong, v.gate.position());
+                maxShort = Math.min(maxShort, v.gate.position());
+            }
+        }
+        assertEquals(0, v.gate.refused(), "the gate never refused a NEW");
+        assertTrue(maxLong > 5_338, "past the last size step long: " + maxLong);
+        assertTrue(maxShort < -5_338, "and short: " + maxShort);
+        assertTrue(raced > 0, "the script raced cancels against fills");
+        assertTrue(fullBothSides > 0, "the full 45 levels rested on both sides");
+        assertEquals(0, v.sideEmptiedInsideABatch, "below the soft limit, no batch emptied a side it started with");
     }
 }

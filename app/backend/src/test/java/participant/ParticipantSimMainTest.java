@@ -35,17 +35,23 @@ class ParticipantSimMainTest {
     }
 
     @Test
-    void theDevelopmentDefaultsBuildTheSameLimitsAsBefore() {
-        // P22-4 D5: the dev inst limit is production's 6,000; the maker's stays dev-specific until P22-6.
-        List<ParticipantSimMain.Bot> b = ParticipantSimMain.bots(settings(Map.of()), OPEN, NOW);
-        assertEquals(List.of(18_500L, 1_500L, 2_000L, 1_000L, 6_000L),
+    void theDevelopmentDefaultsBuildTheProductionLimits() {
+        // P22-4 D5 and P22-6: every dev limit equals production, the maker's 17,000 included.
+        BotSettings dev = settings(Map.of());
+        List<ParticipantSimMain.Bot> b = ParticipantSimMain.bots(dev, OPEN, NOW);
+        assertEquals(List.of(17_000L, 1_500L, 2_000L, 1_000L, 6_000L),
                 b.stream().map(x -> x.risk().maxPosition()).toList());
         for (ParticipantSimMain.Bot x : b) {
             assertEquals(RiskLimits.DEFAULT_BAND_PERCENT, x.risk().bandPercent());
             assertEquals(OPEN, x.risk().openUnits());
         }
-        assertArrayEquals(MarketMakerStrategy.Config.defaultLevelQtys(),
-                MarketMakerStrategy.Config.levelQtys(settings(Map.of()).makerLevels()));
+        assertArrayEquals(MarketMakerStrategy.Config.levelQtys(45, 300), dev.makerLevelQtys());
+        // P22-6: so do the intervals the trend and revert bots are built with.
+        assertEquals(3_000, dev.trendMinIntervalMillis());
+        assertEquals(6_000, dev.trendMaxIntervalMillis());
+        assertEquals(8_000, dev.revertRequoteIntervalMillis());
+        // The whole 45-level ladder rests on both sides on the first tick: 90 orders.
+        assertEquals(90, b.get(0).strategy().onTick(MarketView.empty(), 1_000).size());
     }
 
     @Test

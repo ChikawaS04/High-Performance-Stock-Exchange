@@ -76,12 +76,12 @@ class MarketMakerStrategyTest {
     }
 
     @Test
-    void theDefaultLadderFitsAnyBookDepthAndItsLimitCoversAWholeSide() {
+    void theDefaultLadderIsTwentyLevelsAndItsLimitCoversAWholeSide() {
         MarketMakerStrategy.Config cfg = MarketMakerStrategy.Config.defaults(OPEN);
         assertEquals(MarketMakerStrategy.Config.DEFAULT_LEVELS, cfg.levelQtys().length);
-        // P22-5: the venue's depth is configurable; the default ladder fits the smallest valid cap.
-        // P22-6's deeper ladder replaces this on purpose (bots are external participants, D10).
-        assertTrue(MarketMakerStrategy.Config.DEFAULT_LEVELS <= event.BookSnapshotEvent.MIN_DEPTH_LEVELS);
+        // P22-6 replaced, on purpose, the P22-5 check that this ladder fit the venue's smallest BOOK depth:
+        // the bots are external participants (D10) and their ladder does not follow the venue's cap.
+        // MarketMakerDepthTest quotes the 45-level production ladder in full.
         long side = LADDER.stream().mapToLong(Long::longValue).sum();
         assertEquals(15_500, side);
         assertEquals(side + 3_000, cfg.risk().maxPosition());

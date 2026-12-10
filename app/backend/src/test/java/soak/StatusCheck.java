@@ -26,6 +26,35 @@ public final class StatusCheck {
     /** A bot's last STATUS: its position and the seq it had applied. */
     public record Status(long position, long lastSeq) { }
 
+    /**
+     * A bot's activity from its STATUS lines (P22-6): its gate's refusals, the NEWs and CANCELs it sent
+     * (all three running totals at its last line) and how many lines it logged. The bots log one STATUS a
+     * minute, so totals divided by lines are per-minute rates over the bots' whole run.
+     */
+    public record Activity(long refused, long sentNew, long sentCancel, int lines) {
+        public double perLine(long total) {
+            return lines == 0 ? 0 : (double) total / lines;
+        }
+    }
+
+    private static final Pattern ACTIVITY = Pattern.compile(
+            "STATUS (MAKER|TREND|REVERT|NOISE|INST) .*?refused=([0-9]+) sentNew=([0-9]+) sentCancel=([0-9]+)");
+
+    /** Each bot's activity from the STATUS lines that carry it; a bot with none is absent. */
+    public static Map<Bots.Owner, Activity> activity(List<String> log) {
+        Map<Bots.Owner, Activity> out = new EnumMap<>(Bots.Owner.class);
+        for (String line : log) {
+            Matcher m = ACTIVITY.matcher(line);
+            if (m.find()) {
+                Bots.Owner o = Bots.Owner.valueOf(m.group(1));
+                Activity prev = out.get(o);
+                out.put(o, new Activity(Long.parseLong(m.group(2)), Long.parseLong(m.group(3)),
+                        Long.parseLong(m.group(4)), prev == null ? 1 : prev.lines() + 1));
+            }
+        }
+        return out;
+    }
+
     /** One comparison. */
     public record Row(Bots.Owner owner, Status status, long tapePosition) {
         public boolean matches() {

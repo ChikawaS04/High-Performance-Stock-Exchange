@@ -61,16 +61,43 @@ class SoakValuesTest {
         Map<String, String> env = SoakValues.botEnv(
                 SoakValues.parseExample(Files.readAllLines(example, StandardCharsets.UTF_8)), Map.of(), 18080, 1, 2_745);
         BotSettings s = SoakValues.resolve(env);
-        assertEquals(10, s.makerLevels());
+        assertEquals(45, s.makerLevels());
+        assertEquals(300, s.makerLevelMaxQty());
         assertEquals(10_000_000L, s.openPxUnits());
         Map<Bots.Owner, SoakValues.Limit> l = SoakValues.limits(s, s.openPxUnits());
-        assertEquals(new SoakValues.Limit(Bots.Owner.MAKER, 8_500, 100), l.get(Bots.Owner.MAKER));
+        assertEquals(new SoakValues.Limit(Bots.Owner.MAKER, 17_000, 100), l.get(Bots.Owner.MAKER));
         assertEquals(new SoakValues.Limit(Bots.Owner.TREND, 1_500, 50), l.get(Bots.Owner.TREND));
         assertEquals(new SoakValues.Limit(Bots.Owner.REVERT, 2_000, 100), l.get(Bots.Owner.REVERT));
         assertEquals(new SoakValues.Limit(Bots.Owner.NOISE, 1_000, 10), l.get(Bots.Owner.NOISE));
         assertEquals(new SoakValues.Limit(Bots.Owner.INST, 6_000, 200), l.get(Bots.Owner.INST));
         assertFalse(l.get(Bots.Owner.MAKER).taker());
         assertTrue(l.get(Bots.Owner.INST).taker());
+    }
+
+    /** P22-6 (b): the maker and gate values of the repo example are the development defaults. */
+    @Test
+    void theMakerAndGateDevDefaultsEqualTheRepoExample() throws Exception {
+        Path example = Path.of("..", "..", "deploy", "credo.env.example");
+        BotSettings prod = SoakValues.resolve(SoakValues.botEnv(
+                SoakValues.parseExample(Files.readAllLines(example, StandardCharsets.UTF_8)), Map.of(), 18080, 1, 60));
+        BotSettings dev = SoakValues.resolve(SoakValues.botEnv(Map.of(), Map.of(), 18080, 1, 60));
+        assertEquals(prod.maxOrderQty(), dev.maxOrderQty());
+        assertEquals(prod.maxOpenOrders(), dev.maxOpenOrders());
+        assertEquals(prod.bandPercent(), dev.bandPercent());
+        assertEquals(prod.makerLevels(), dev.makerLevels());
+        assertEquals(prod.makerLevelMaxQty(), dev.makerLevelMaxQty());
+        assertEquals(prod.makerHalfSpreadTicks(), dev.makerHalfSpreadTicks());
+        assertEquals(prod.makerRequoteMoveTicks(), dev.makerRequoteMoveTicks());
+        assertEquals(prod.makerRequoteIntervalMillis(), dev.makerRequoteIntervalMillis());
+        assertEquals(prod.makerMinRequoteGapMillis(), dev.makerMinRequoteGapMillis());
+        assertEquals(prod.makerMaxPosition(), dev.makerMaxPosition());
+        assertEquals(prod.makerSkewClip(), dev.makerSkewClip());
+        assertEquals(prod.makerMaxSkewTicks(), dev.makerMaxSkewTicks());
+        assertEquals(prod.makerAnchorMaxPullTicks(), dev.makerAnchorMaxPullTicks());
+        assertEquals(prod.makerFairAnchorWeightPct(), dev.makerFairAnchorWeightPct());
+        assertEquals(prod.makerSoftLimitPct(), dev.makerSoftLimitPct());
+        assertEquals(prod.makerSizeSkewPct(), dev.makerSizeSkewPct());
+        assertTrue(2 * prod.makerLevels() + 2 <= prod.maxOpenOrders(), "the open-order cap holds the ladder");
     }
 
     @Test

@@ -152,11 +152,12 @@ describe("depthRing columns", () => {
 });
 
 describe("depthRing truncation", () => {
-    it("flags a side with the full level count and reads beyond it as unknown", () => {
+    const deepBids = (n: number): Level[] => Array.from({ length: n }, (_, i): Level => [PX - (i + 1) * T, 10]);
+
+    it("flags a legacy frame's side with the venue's old 20 levels and reads beyond it as unknown", () => {
         const r = createDepthRing();
-        const bids: Level[] = [];
-        for (let i = 0; i < HEATMAP_MAX_LEVELS; i++) bids.push([PX - (i + 1) * T, 10]);
-        ingestBook(r, book(tAt(B0), bids, [[PX + T, 5]]));
+        // No maxLevels: a venue from before P22-6, whose cap was 20.
+        ingestBook(r, book(tAt(B0), deepBids(20), [[PX + T, 5]]));
         const slot = slotFor(r, B0);
         expect(r.flags[slot] & COL_BID_TRUNC).toBe(COL_BID_TRUNC);
         // Deepest listed bid is 20 ticks below; inside it an unlisted tick would be 0, past it unknown.
@@ -164,6 +165,36 @@ describe("depthRing truncation", () => {
         expect(sizeAt(r, B0, PX - 21 * T)).toBeNull();
         // The ask side has one level and is complete: far asks are empty, not unknown.
         expect(sizeAt(r, B0, PX + 30 * T)).toBe(0);
+    });
+
+    it("keeps more than 20 levels a side and does not flag a side shorter than the venue's cap (P22-6)", () => {
+        const r = createDepthRing();
+        ingestBook(r, { ...book(tAt(B0), deepBids(45), [[PX + T, 5]]), maxLevels: 60 });
+        const slot = slotFor(r, B0);
+        expect(r.bidCount[slot]).toBe(45);
+        expect(r.flags[slot] & COL_BID_TRUNC).toBe(0);
+        expect(sizeAt(r, B0, PX - 45 * T)).toBe(10);
+        // The whole side is known: past its deepest level the book is empty.
+        expect(sizeAt(r, B0, PX - 46 * T)).toBe(0);
+    });
+
+    it("flags a side the venue cut at its own cap", () => {
+        const r = createDepthRing();
+        ingestBook(r, { ...book(tAt(B0), deepBids(60), [[PX + T, 5]]), maxLevels: 60 });
+        const slot = slotFor(r, B0);
+        expect(r.bidCount[slot]).toBe(60);
+        expect(r.flags[slot] & COL_BID_TRUNC).toBe(COL_BID_TRUNC);
+        expect(sizeAt(r, B0, PX - 61 * T)).toBeNull();
+    });
+
+    it("cuts a deeper venue book at the heatmap's own cap and flags it", () => {
+        const r = createDepthRing();
+        ingestBook(r, { ...book(tAt(B0), deepBids(150), [[PX + T, 5]]), maxLevels: 500 });
+        const slot = slotFor(r, B0);
+        expect(r.bidCount[slot]).toBe(HEATMAP_MAX_LEVELS);
+        expect(r.flags[slot] & COL_BID_TRUNC).toBe(COL_BID_TRUNC);
+        expect(sizeAt(r, B0, PX - HEATMAP_MAX_LEVELS * T)).toBe(10);
+        expect(sizeAt(r, B0, PX - (HEATMAP_MAX_LEVELS + 1) * T)).toBeNull();
     });
 });
 

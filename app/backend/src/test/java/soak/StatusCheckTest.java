@@ -32,6 +32,22 @@ class StatusCheckTest {
         assertNull(m.get(Bots.Owner.NOISE));
     }
 
+    /** P22-6: gate refusals and the NEWs and CANCELs sent, from the last line, with the line count. */
+    @Test
+    void activityTakesTheRunningTotalsOfTheLastLineAndCountsTheLines() {
+        String first = PREFIX + "STATUS MAKER phase=LIVE session=OPEN position=10 limit=17000 open=90 refused=0"
+                + " sentNew=300 sentCancel=210 reconnects=0 venueRefused=0 backoff=none lastSeq=900";
+        String second = PREFIX + "STATUS MAKER phase=LIVE session=OPEN position=20 limit=17000 open=90 refused=2"
+                + " sentNew=620 sentCancel=530 reconnects=0 venueRefused=0 backoff=none lastSeq=1900";
+        Map<Bots.Owner, StatusCheck.Activity> m = StatusCheck.activity(List.of(
+                first, "noise", line("TREND", -200, 729), second, PREFIX + "STATUS NOISE status unavailable"));
+        assertEquals(new StatusCheck.Activity(2, 620, 530, 2), m.get(Bots.Owner.MAKER));
+        assertEquals(310.0, m.get(Bots.Owner.MAKER).perLine(620));
+        assertEquals(new StatusCheck.Activity(0, 4, 0, 1), m.get(Bots.Owner.TREND));
+        assertNull(m.get(Bots.Owner.NOISE));
+        assertEquals(0.0, new StatusCheck.Activity(0, 0, 0, 0).perLine(5));
+    }
+
     @Test
     void theTapeIsComparedAsOfTheSeqTheStatusReports() {
         TapePositions tape = new TapePositions();

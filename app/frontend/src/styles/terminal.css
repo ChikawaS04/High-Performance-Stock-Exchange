@@ -1050,10 +1050,12 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
     --depth-row-h: round(calc(var(--fs-table) * 22 / 11), 1px);
 }
 
-/* Book Reader header band: the title only (P21-2 removed the depth selector; no
+/* Book Reader header band: the title and the Panel settings gear (P22-6; no
    counters or badges, §9), bled to the panel's top and side edges (the panel keeps
-   its 12px padding). Mirrors the blotter's header band. */
+   its 12px padding). Mirrors the blotter's header band; positioned so the settings
+   popup anchors under the gear, as on the Trades band. */
 .depth-ladder__controls {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 8px;
@@ -1148,6 +1150,26 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
 }
 .depth-ladder__side--ask {
     justify-content: flex-end;
+}
+
+/* Windowing (P22-6): a spacer at the exact height of the rows it stands in for, so
+   the scroll range and every computed position are unchanged. Never shrinks. */
+.depth-ladder__pad {
+    flex: 0 0 auto;
+}
+
+/* L1 (P22-6, D9): the best ask, the spread bar and the best bid, no scroll. Bleeds
+   to the panel's side edges like the L2 viewport. */
+.depth-ladder__top {
+    display: flex;
+    flex-direction: column;
+    flex: 0 0 auto;
+    margin: 0 -12px;
+}
+.depth-ladder__top-side {
+    display: flex;
+    flex-direction: column;
+    min-height: var(--depth-row-h);
 }
 
 /* Back to mid (D7): the §16.10 Latest pattern, smaller. A §4 raised charcoal control

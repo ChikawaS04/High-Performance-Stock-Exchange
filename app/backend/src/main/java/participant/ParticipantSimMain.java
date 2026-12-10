@@ -159,8 +159,8 @@ public final class ParticipantSimMain {
         int band = cfg.bandPercent();
         List<Bot> out = new ArrayList<>();
         if (cfg.enabled().contains("maker")) {
-            long[] qtys = MarketMakerStrategy.Config.levelQtys(cfg.makerLevels());
-            RiskLimits risk = new RiskLimits(openUnits, band, cfg.makerMaxPositionResolved());
+            long[] qtys = cfg.makerLevelQtys();
+            RiskLimits risk = new RiskLimits(openUnits, band, cfg.makerMaxPosition());
             MarketMakerStrategy.Config d = MarketMakerStrategy.Config.defaults(openUnits);
             MarketMakerStrategy.Config c = new MarketMakerStrategy.Config(openUnits, cfg.makerHalfSpreadTicks(),
                     qtys, d.volMultiplier(), cfg.makerRequoteMoveTicks(), scaled(cfg.makerRequoteIntervalMillis(), speed),

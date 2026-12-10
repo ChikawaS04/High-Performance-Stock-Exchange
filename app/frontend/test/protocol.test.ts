@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 
-import { BOOK_MAX_LEVELS, isExecType, isFill, parseServerFrame, SYMBOL } from "../src/protocol/messages";
+import {
+    BOOK_MAX_LEVELS,
+    bookMaxLevels,
+    isExecType,
+    isFill,
+    LEGACY_BOOK_MAX_LEVELS,
+    parseServerFrame,
+    SYMBOL,
+} from "../src/protocol/messages";
 import type { BookFrame, ExecFrame, OrderIntent, Side, TimeInForce } from "../src/protocol/messages";
 import {
     cancelOrderFrame,
@@ -108,12 +116,14 @@ describe("parseServerFrame — BOOK", () => {
     });
 });
 
-// P22-5: the venue may send up to 500 levels a side; the terminal keeps the inside 20.
+// P22-5 kept the inside 20 of a deeper venue book; P22-6 windows the Book Reader, so
+// the terminal keeps up to 1,000 levels a side (the venue's own maximum) and records
+// the venue's cap, the frame's maxLevels.
 describe("parseServerFrame — BOOK depth cap", () => {
     const BID = 10_000_000;
     const ASK = 10_000_100;
     const TICK = 100;
-    function bookOf(n: number): string {
+    function bookOf(n: number, maxLevels?: unknown): string {
         const bids = Array.from({ length: n }, (_, i) => [BID - i * TICK, i + 1]);
         const asks = Array.from({ length: n }, (_, i) => [ASK + i * TICK, i + 1]);
         return JSON.stringify({
@@ -123,36 +133,58 @@ describe("parseServerFrame — BOOK depth cap", () => {
             bids,
             asks,
             timestamp: 7,
+            ...(maxLevels === undefined ? {} : { maxLevels }),
         });
     }
 
-    it("is 20, the depth the terminal had before P22-5", () => {
-        expect(BOOK_MAX_LEVELS).toBe(20);
+    it("is 1,000, the venue's largest BOOK_DEPTH_LEVELS", () => {
+        expect(BOOK_MAX_LEVELS).toBe(1_000);
     });
 
-    it.each([21, 500])("keeps the inside 20 of %i levels a side, best first, tops unchanged", (n) => {
-        const book = parseServerFrame(bookOf(n)) as BookFrame;
-        expect(book.bids).toHaveLength(BOOK_MAX_LEVELS);
-        expect(book.asks).toHaveLength(BOOK_MAX_LEVELS);
-        expect(book.bids[0]).toEqual([BID, 1]);
-        expect(book.asks[0]).toEqual([ASK, 1]);
-        expect(book.bids[19]).toEqual([BID - 19 * TICK, 20]);
-        expect(book.asks[19]).toEqual([ASK + 19 * TICK, 20]);
-        expect(book.bestBid).toBe(BID);
-        expect(book.bestAsk).toBe(ASK);
-    });
-
-    it.each([0, 1, 20])("passes %i levels a side through unchanged", (n) => {
-        const raw = JSON.parse(bookOf(n)) as { bids: number[][]; asks: number[][] };
-        const book = parseServerFrame(bookOf(n)) as BookFrame;
+    it.each([0, 1, 20, 21, 500, 1_000])("passes %i levels a side through unchanged", (n) => {
+        const raw = JSON.parse(bookOf(n, 1_000)) as { bids: number[][]; asks: number[][] };
+        const book = parseServerFrame(bookOf(n, 1_000)) as BookFrame;
         expect(book.bids).toEqual(raw.bids);
         expect(book.asks).toEqual(raw.asks);
     });
 
+    it("keeps the inside 1,000 of a longer side, best first, tops unchanged", () => {
+        const book = parseServerFrame(bookOf(1_001)) as BookFrame;
+        expect(book.bids).toHaveLength(BOOK_MAX_LEVELS);
+        expect(book.asks).toHaveLength(BOOK_MAX_LEVELS);
+        expect(book.bids[0]).toEqual([BID, 1]);
+        expect(book.asks[999]).toEqual([ASK + 999 * TICK, 1_000]);
+        expect(book.bestBid).toBe(BID);
+        expect(book.bestAsk).toBe(ASK);
+    });
+
     it("still rejects a frame whose malformed level lies past the cut", () => {
-        const raw = JSON.parse(bookOf(30)) as { asks: unknown[] };
-        raw.asks[25] = [ASK, "x"];
+        const raw = JSON.parse(bookOf(1_010)) as { asks: unknown[] };
+        raw.asks[1_005] = [ASK, "x"];
         expect(parseServerFrame(JSON.stringify(raw))).toBeNull();
+    });
+
+    it.each([20, 60, 500])("reads the venue's cap from maxLevels %i", (cap) => {
+        const book = parseServerFrame(bookOf(3, cap)) as BookFrame;
+        expect(book.maxLevels).toBe(cap);
+        expect(bookMaxLevels(book)).toBe(cap);
+    });
+
+    it.each([
+        ["missing", undefined],
+        ["zero", 0],
+        ["negative", -5],
+        ["not a number", "60"],
+        ["fractional", 60.5],
+    ])("reads a %s maxLevels as the legacy 20", (_label, sent) => {
+        const book = parseServerFrame(bookOf(3, sent)) as BookFrame;
+        expect(book.maxLevels).toBe(LEGACY_BOOK_MAX_LEVELS);
+        expect(LEGACY_BOOK_MAX_LEVELS).toBe(20);
+    });
+
+    it("gives a frame built without maxLevels the legacy cap", () => {
+        const frame: BookFrame = { type: "BOOK", bestBid: -1, bestAsk: -1, bids: [], asks: [], timestamp: 1 };
+        expect(bookMaxLevels(frame)).toBe(20);
     });
 });
 

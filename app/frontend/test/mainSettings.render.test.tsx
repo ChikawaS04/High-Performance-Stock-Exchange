@@ -79,7 +79,7 @@ describe("the footer entry (F6)", () => {
 });
 
 describe("folders and breadcrumbs", () => {
-    it("opens at the root listing Appearance, Trading, Charts and Windows; the Book Reader is hidden", () => {
+    it("opens at the root listing Appearance, Trading, Charts and Windows; the Book Reader shows from P22-6", () => {
         renderApp();
         openMain();
         expect(shown()).toBe("");
@@ -89,7 +89,7 @@ describe("folders and breadcrumbs", () => {
         expect(screen.getByTestId("sv-folder-appearance-theme")).not.toBeNull();
         expect(screen.getByTestId("sv-folder-appearance-fonts")).not.toBeNull();
         expect(screen.getByTestId("sv-folder-appearance-colours")).not.toBeNull();
-        expect(screen.queryByTestId("sv-folder-trading-bookReader")).toBeNull();
+        expect(screen.getByTestId("sv-folder-trading-bookReader")).not.toBeNull();
     });
 
     it("entries and crumbs navigate, and the last folder is remembered for the session", () => {

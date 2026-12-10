@@ -24,10 +24,11 @@ import type { SettingDef } from "../src/settings/registry";
 const KEYS = Object.values(SETTING_KEYS);
 
 describe("the registry holds every persisted key exactly once", () => {
-    it("has 41 entries, one per SETTING_KEYS member, and no other key", () => {
-        // 30 to P21-5, plus nine font keys and two per-theme colour keys (P21-6).
-        expect(KEYS).toHaveLength(41);
-        expect(SETTINGS).toHaveLength(41);
+    it("has 42 entries, one per SETTING_KEYS member, and no other key", () => {
+        // 30 to P21-5, plus nine font keys and two per-theme colour keys (P21-6), plus
+        // the Book Reader's Depth (P22-6).
+        expect(KEYS).toHaveLength(42);
+        expect(SETTINGS).toHaveLength(42);
         for (const k of KEYS) expect(SETTINGS.filter((d) => d.key === k)).toHaveLength(1);
         for (const d of SETTINGS) expect(KEYS).toContain(d.key);
     });
@@ -65,6 +66,12 @@ describe("defaults and values", () => {
         expect(settingDef("headerLabelMode").default).toBe("white");
         expect(settingDef("tapeLevels").default).toBe("all");
         expect(settingDef("tapeTimeUnits").default).toBe("ms");
+        // P22-6 D9: the Book Reader opens on the whole book.
+        expect(settingDef("bookReaderLevel").default).toBe("L2");
+        expect(settingDef("bookReaderLevel").key).toBe("hpse.v1.bookReader.level");
+        expect(settingDef("bookReaderLevel").validate("L1")).toBe(true);
+        expect(settingDef("bookReaderLevel").validate("L3")).toBe(false);
+        expect(settingDef("bookReaderLevel").validate(20)).toBe(false);
         expect(settingDef("blotterTab").default).toBe("orders");
         // P21-5: the chart backgrounds default to Match theme; the stored values stay valid.
         expect(settingDef("depthChartBackground").default).toBe("theme");
@@ -101,11 +108,12 @@ describe("internal and rowless entries", () => {
         }
     });
 
-    it("rowless entries never render a row; 36 entries do", () => {
-        // 25 to P21-5, plus nine font rows and the two colour sets (one shows per theme).
+    it("rowless entries never render a row; 37 entries do", () => {
+        // 25 to P21-5, plus nine font rows and the two colour sets (one shows per theme),
+        // plus the Book Reader's Depth (P22-6).
         const all = FOLDERS.flatMap((f) => rowsIn(f.path));
         expect(all.some(isRowless)).toBe(false);
-        expect(all).toHaveLength(36);
+        expect(all).toHaveLength(37);
     });
 
     it("only recent colours and the two window geometries reset with their own folder alone", () => {
@@ -139,9 +147,8 @@ describe("folders", () => {
         }
     });
 
-    it("the main tree hides folders with no rows: the Book Reader (Fonts and Colours show from P21-6)", () => {
+    it("the main tree shows every folder with rows: the Book Reader from P22-6", () => {
         const shown = flatten(mainTree()).map((x) => x.folder.path);
-        expect(shown).not.toContain("trading/bookReader");
         expect(shown).toEqual([
             "appearance",
             "appearance/theme",
@@ -151,6 +158,7 @@ describe("folders", () => {
             "trading/header",
             "trading/blotter",
             "trading/tape",
+            "trading/bookReader",
             "charts",
             "charts/display",
             "charts/display/chart",
@@ -176,6 +184,7 @@ describe("folders", () => {
         expect(count("trading/header")).toBe(1);
         expect(count("trading/blotter")).toBe(3);
         expect(count("trading/tape")).toBe(2);
+        expect(count("trading/bookReader")).toBe(1);
         expect(count("charts/display/chart")).toBe(1);
         expect(count("charts/display/candles")).toBe(3);
         expect(count("charts/display/line")).toBe(3);

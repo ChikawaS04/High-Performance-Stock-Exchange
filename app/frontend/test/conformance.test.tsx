@@ -103,11 +103,14 @@ describe("§11.5 dropdown lists escape their card", () => {
 });
 
 describe("Book Reader (P21-2, §9, §4)", () => {
-    it("holds only its title in the header band: no picker, list, select or counter", () => {
+    it("holds only its title and the Panel settings gear in the header band: no picker, list, select or counter", () => {
+        // P22-6 D9: the gear, as on the Trades band; Depth lives in its popup.
         const { container } = render(<DepthLadder book={BOOK} />);
         const band = container.querySelector(".depth-ladder__controls") as HTMLElement;
-        expect(band.children).toHaveLength(1);
+        expect(band.children).toHaveLength(2);
         expect(band.textContent).toBe("Book Reader");
+        expect(band.children[1].classList.contains("term-gear")).toBe(true);
+        expect(band.children[1].getAttribute("aria-label")).toBe("Panel settings");
         expect(container.querySelector(".field-menu")).toBeNull();
         expect(container.querySelector("select")).toBeNull();
         expect(screen.queryByRole("listbox")).toBeNull();

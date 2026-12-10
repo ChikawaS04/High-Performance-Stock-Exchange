@@ -343,6 +343,36 @@ class WebSocketPublisherTest {
         assertEquals(-1L, n.get("bestAsk").asLong());
     }
 
+    /**
+     * P22-6: every BOOK frame names the venue's levels-per-side cap, the slot's capacity, so a client can
+     * tell a complete side from one cut at the cap. The level count stays authoritative.
+     */
+    @Test
+    void bookCarriesTheVenuesLevelCapAsMaxLevels() throws Exception {
+        WebSocketPublisher pub = new WebSocketPublisher(
+                new DefaultChannelGroup(GlobalEventExecutor.INSTANCE), mapper);
+        for (int cap : new int[] {BookSnapshotEvent.MIN_DEPTH_LEVELS, 60, BookSnapshotEvent.DEFAULT_DEPTH_LEVELS}) {
+            BookSnapshotEvent s = new BookSnapshotEvent(cap);
+            for (int i = 0; i < cap; i++) {
+                s.bidPrices[i] = 1_500_000L - 100L * (i + 1); s.bidQtys[i] = 100L;
+            }
+            s.bidLevelCount = cap;
+            s.askLevelCount = 0;
+            s.bestBid = s.bidPrices[0];
+            s.bestAsk = -1L;
+            JsonNode n = parse(pub.serializeSnapshot(s));
+            assertEquals(cap, n.get("maxLevels").asInt(), "cap " + cap);
+            assertEquals(cap, n.get("bids").size(), "a full side: as many levels as the cap");
+            assertEquals(0, n.get("asks").size());
+        }
+        BookSnapshotEvent shallow = new BookSnapshotEvent(60);
+        shallow.bidLevelCount = 0;
+        shallow.askLevelCount = 0;
+        shallow.bestBid = -1L;
+        shallow.bestAsk = -1L;
+        assertEquals(60, parse(pub.serializeSnapshot(shallow)).get("maxLevels").asInt(), "an empty book too");
+    }
+
     // --- (2) ChannelGroup write path ----------------------------------------------------
 
     @Test

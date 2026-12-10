@@ -33,10 +33,20 @@ const CENTRE = 316; // askBlock 440 - half band 124 (bookScroll.logic.test.ts)
 
 const isScroll = (el: Element): boolean => el.classList.contains("depth-ladder__scroll");
 
-/** The browser's scroll range for the rows currently in the DOM. */
+/** Rows a side block lays out: those rendered plus those its windowing spacers (P22-6) stand in for. */
+function rowsOf(side: Element | null): number {
+    if (side === null) return 0;
+    let rows = side.querySelectorAll(".depth-ladder__row").length;
+    side.querySelectorAll<HTMLElement>(".depth-ladder__pad").forEach((p) => {
+        rows += parseFloat(p.style.height) / GEO.rowH;
+    });
+    return rows;
+}
+
+/** The browser's scroll range for the content currently in the DOM, spacers included. */
 function domMax(el: Element): number {
-    const asks = el.querySelectorAll('[data-testid="ask-row"]').length;
-    const bids = el.querySelectorAll('[data-testid="bid-row"]').length;
+    const asks = rowsOf(el.querySelector(".depth-ladder__side--ask"));
+    const bids = rowsOf(el.querySelector(".depth-ladder__side--bid"));
     return maxScrollTop({ asks: new Array<number>(asks).fill(0), bids: new Array<number>(bids).fill(0), geo: GEO });
 }
 

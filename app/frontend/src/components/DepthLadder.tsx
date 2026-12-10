@@ -7,13 +7,27 @@
  * or hook and never reads EXEC or anything derived from EXEC ordering (the
  * load-bearing Phase-4 constraint).
  *
- * Layout (P21-2, D5): the "Book Reader" title band, then ONE scroll container with
- * one scrollbar (.term-scroll) holding, top to bottom, the sticky Price / Size /
- * Total header, the asks (deepest on top, best ask touching the spread bar), the
- * spread / mid / last bar as a row in the content, then the bids (best on top).
- * Every level the terminal holds renders: the venue sends at most 20 per side
- * (P21-0 F7), so there is no cap, no selector and no windowing. Each side block is
- * at least half the band tall, so the spread bar can always be centred.
+ * Layout (P21-2, D5): the "Book Reader" title band with its Panel settings gear
+ * (P22-6), then ONE scroll container with one scrollbar (.term-scroll) holding, top
+ * to bottom, the sticky Price / Size / Total header, the asks (deepest on top, best
+ * ask touching the spread bar), the spread / mid / last bar as a row in the content,
+ * then the bids (best on top). Each side block is at least half the band tall, so
+ * the spread bar can always be centred.
+ *
+ * Depth (P22-6, D9): the gear's one row, Depth, is L1 or L2
+ * (hpse.v1.bookReader.level, shared with Settings > Trading > Book Reader). L1 shows
+ * the best bid and best ask only, one row a side around the spread bar, with no
+ * scroll and so no Back to mid. L2 is the whole book in the one scroll; switching to
+ * it mounts the scroll afresh, so it opens centred and following. Display only.
+ *
+ * Windowing (P22-6, D8): the venue's depth is a setting (up to 1,000 a side), so the
+ * L2 scroll renders only the rows near the visible band (bookWindow.ts), with spacers
+ * standing in for the rest at their exact height; the scroll range and every
+ * position bookScroll.ts computes are unchanged. The first frame, before anything is
+ * measured, windows the rows around the mid on a nominal geometry, so the view opens
+ * centred; geometry the DOM reports as zero (a hidden panel, jsdom) renders every
+ * row. The row height is always measured from a real row (.depth-ladder__row), never
+ * from a spacer (.depth-ladder__pad), and every non-empty side renders at least one.
  *
  * Scroll state (D6, D7), all local and never persisted (§13): the view starts
  * FOLLOWING, keeping the spread bar centred on every BOOK frame. Any user scroll
@@ -34,11 +48,12 @@
  * each guarded before formatting.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, type Ref } from "react";
 
 import { cumulate, type CumLevel } from "../depth";
 import {
     anchorShift,
+    askBlock,
     centredScrollTop,
     clampScrollTop,
     halfBand,
@@ -47,12 +62,29 @@ import {
     type LadderGeometry,
     type LadderLayout,
 } from "../bookScroll";
+import { sameWindow, visibleRows, type RowWindow } from "../bookWindow";
 import { formatPrice, EMPTY_PRICE, midpointLabel } from "../format";
+import {
+    BOOK_READER_LEVEL_OPTIONS,
+    DEFAULT_BOOK_READER_LEVEL,
+    isBookReaderLevel,
+    type BookReaderLevel,
+} from "../settings/panelSettings";
+import { SETTING_KEYS } from "../settings/persist";
+import { usePersistentSetting } from "../settings/usePersistentSetting";
 import type { BookState } from "../state/reducer";
 import type { Level } from "../protocol/messages";
 
 /** The row height before any row has been measured (terminal.css --depth-row-h). */
 const NOMINAL_ROW_H = 22;
+/**
+ * The geometry the first frame windows on, before the DOM can be measured: nominal
+ * rows, header and spread bar, and a band about as tall as the panel's on a laptop
+ * screen. Only which rows render depends on it; the first layout pass measures.
+ */
+const NOMINAL_GEO: LadderGeometry = { rowH: NOMINAL_ROW_H, headH: NOMINAL_ROW_H, dividerH: NOMINAL_ROW_H, clientH: 640 };
+/** Rows rendered beyond each edge of the band (P22-6): a fast wheel stays covered between frames. */
+export const OVERSCAN_ROWS = 20;
 /** Rest detection where the browser has no scrollend event (P21-2 greenlight amendment 1). */
 export const REST_MS = 150;
 
@@ -170,7 +202,97 @@ function layoutOf(book: BookState, geo: LadderGeometry): LadderLayout {
     return { asks: book.asks.map((l) => l[0]), bids: book.bids.map((l) => l[0]), geo };
 }
 
-export function DepthLadder({ book, lastPx = -1 }: DepthLadderProps) {
+/** The two side windows of one frame. */
+interface LadderWindows {
+    readonly ask: RowWindow;
+    readonly bid: RowWindow;
+}
+
+/**
+ * The rows to render for a book, a geometry and a scrollTop (content coordinates).
+ * The ask block's rows are in display order (deepest first) and packed against the
+ * spread bar, so its first row starts askBlock - rows * rowH below the header.
+ */
+export function ladderWindows(book: BookState, geo: LadderGeometry, scrollTop: number): LadderWindows {
+    const layout = layoutOf(book, geo);
+    const nAsk = book.asks.length;
+    const nBid = book.bids.length;
+    const askTop = geo.headH + askBlock(layout) - nAsk * geo.rowH;
+    const bidTop = geo.headH + askBlock(layout) + geo.dividerH;
+    const common = { rowH: geo.rowH, viewportH: geo.clientH, overscan: OVERSCAN_ROWS };
+    return {
+        ask: visibleRows({ ...common, rowCount: nAsk, scrollTop: scrollTop - askTop }),
+        bid: visibleRows({ ...common, rowCount: nBid, scrollTop: scrollTop - bidTop }),
+    };
+}
+
+function sameWindows(a: LadderWindows, b: LadderWindows): boolean {
+    return sameWindow(a.ask, b.ask) && sameWindow(a.bid, b.bid);
+}
+
+/** A spacer standing in for rows that are not rendered; never a row, so never measured as one. */
+function pad(height: number, where: "top" | "bottom") {
+    return height > 0 ? (
+        <div className="depth-ladder__pad" style={{ height: `${height}px` }} aria-hidden="true" data-testid={`pad-${where}`} />
+    ) : null;
+}
+
+/** L1 (D9): the best ask and best bid only, around the spread bar; no scroll, no Back to mid. */
+function BookTop({ book, lastPx }: { readonly book: BookState; readonly lastPx: number }) {
+    const { asks, bids } = buildLadder(book.bids, book.asks);
+    return (
+        <div className="depth-ladder__top" data-testid="book-top">
+            <div className="depth-ladder__head" aria-hidden="true">
+                <span className="depth-ladder__head-price">Price</span>
+                <span className="depth-ladder__head-qty">Size</span>
+                <span className="depth-ladder__head-cum">Total</span>
+            </div>
+            <div className="depth-ladder__top-side">{asks.length > 0 ? renderRow(asks[0], "ask") : null}</div>
+            <SpreadBar book={book} lastPx={lastPx} />
+            <div className="depth-ladder__top-side">{bids.length > 0 ? renderRow(bids[0], "bid") : null}</div>
+        </div>
+    );
+}
+
+/** The spread / mid / last bar. */
+function SpreadBar({
+    book,
+    lastPx,
+    barRef,
+}: {
+    readonly book: BookState;
+    readonly lastPx: number;
+    readonly barRef?: Ref<HTMLDivElement>;
+}) {
+    const spread = spreadLabel(book.bestBid, book.bestAsk);
+    const mid = midpointLabel(book.bestBid, book.bestAsk);
+    const last = lastPx > 0 ? formatPrice(lastPx) : EMPTY_PRICE;
+    return (
+        <div className="depth-ladder__divider" ref={barRef}>
+            <span className="depth-ladder__divider-cell">
+                <span className="depth-ladder__divider-label">Spread</span>
+                <span className="depth-ladder__divider-value" data-testid="spread-value">
+                    {spread}
+                </span>
+            </span>
+            <span className="depth-ladder__divider-cell">
+                <span className="depth-ladder__divider-label">Mid</span>
+                <span className="depth-ladder__divider-value" data-testid="mid-value">
+                    {mid}
+                </span>
+            </span>
+            <span className="depth-ladder__divider-cell">
+                <span className="depth-ladder__divider-label">Last</span>
+                <span className="depth-ladder__divider-value" data-testid="last-value">
+                    {last}
+                </span>
+            </span>
+        </div>
+    );
+}
+
+/** L2: the whole book in one scroll, following, anchoring and windowed. */
+function BookScroll({ book, lastPx }: { readonly book: BookState; readonly lastPx: number }) {
     const viewportRef = useRef<HTMLDivElement>(null);
     const scrollRef = useRef<HTMLDivElement>(null);
     const headRef = useRef<HTMLDivElement>(null);
@@ -198,6 +320,21 @@ export function DepthLadder({ book, lastPx = -1 }: DepthLadderProps) {
     const userScrolledRef = useRef(false);
     const rowHRef = useRef(NOMINAL_ROW_H);
     const restTimerRef = useRef<number | null>(null);
+    /** The last measured geometry (null before the first layout pass) and the scrollTop seen with it. */
+    const measuredRef = useRef<{ geo: LadderGeometry; top: number } | null>(null);
+    /** The windows the last render used, to re-render only when the rows to show change. */
+    const renderedRef = useRef<LadderWindows | null>(null);
+    const frameRef = useRef<number | null>(null);
+    const [, rewindow] = useReducer((n: number) => n + 1, 0);
+
+    /** Re-render if the rows to show for this scrollTop differ from the ones on screen. */
+    const updateWindow = useCallback((top: number): void => {
+        const m = measuredRef.current;
+        if (m === null) return;
+        m.top = top;
+        const next = ladderWindows(bookRef.current, m.geo, top);
+        if (renderedRef.current === null || !sameWindows(next, renderedRef.current)) rewindow();
+    }, []);
 
     const setFollowing = useCallback((v: boolean): void => {
         followingRef.current = v;
@@ -295,7 +432,9 @@ export function DepthLadder({ book, lastPx = -1 }: DepthLadderProps) {
         }
         layoutRef.current = next;
         if (!followingRef.current) setDirection(midDirection(next, el.scrollTop));
-    }, [write, userScroll]);
+        measuredRef.current = { geo, top: el.scrollTop };
+        updateWindow(el.scrollTop);
+    }, [write, userScroll, updateWindow]);
 
     // Keyed on the book object: the reducer replaces it on every BOOK frame and keeps
     // it on every other frame, so this runs exactly once per book update.
@@ -309,6 +448,13 @@ export function DepthLadder({ book, lastPx = -1 }: DepthLadderProps) {
 
         const onScroll = (): void => {
             const top = el.scrollTop;
+            // The rows to show follow the scroll, at most once a frame.
+            if (frameRef.current === null) {
+                frameRef.current = window.requestAnimationFrame(() => {
+                    frameRef.current = null;
+                    updateWindow(el.scrollTop);
+                });
+            }
             // Our own write (or the browser's echo of it) is not a user scroll, and a
             // position a layout pass already handled is not a new one.
             if (writtenRef.current !== null && Math.abs(top - writtenRef.current) < 1) return;
@@ -326,8 +472,10 @@ export function DepthLadder({ book, lastPx = -1 }: DepthLadderProps) {
             if (scrollEnd) el.removeEventListener("scrollend", atRest);
             ro?.disconnect();
             if (restTimerRef.current !== null) window.clearTimeout(restTimerRef.current);
+            if (frameRef.current !== null) window.cancelAnimationFrame(frameRef.current);
+            frameRef.current = null;
         };
-    }, [apply, atRest, userScroll]);
+    }, [apply, atRest, userScroll, updateWindow]);
 
     const backToMid = (): void => {
         const el = scrollRef.current;
@@ -345,72 +493,168 @@ export function DepthLadder({ book, lastPx = -1 }: DepthLadderProps) {
 
     const { asks, bids } = buildLadder(book.bids, book.asks);
     const asksTopDown = asks.slice().reverse();
-    const spread = spreadLabel(book.bestBid, book.bestAsk);
-    const mid = midpointLabel(book.bestBid, book.bestAsk);
-    const last = lastPx > 0 ? formatPrice(lastPx) : EMPTY_PRICE;
+
+    // The rows to render. Before the first layout pass, the rows around the mid on the
+    // nominal geometry (so the view opens centred); after it, around the band: centred
+    // while following (where the layout pass is about to put it), else the reader's
+    // intended place (never a position the browser clamped for a thin frame). The
+    // layout pass re-renders if its final position needs other rows.
+    const m = measuredRef.current;
+    const geo = m === null ? NOMINAL_GEO : m.geo;
+    const top = m === null || followingRef.current ? centredScrollTop(layoutOf(book, geo)) : logicalRef.current;
+    const win = ladderWindows(book, geo, top);
+    renderedRef.current = win;
+
+    return (
+        <div className="depth-ladder__viewport" ref={viewportRef}>
+            <div
+                className="depth-ladder__scroll term-scroll"
+                ref={scrollRef}
+                tabIndex={-1}
+                data-testid="book-scroll"
+            >
+                <div className="depth-ladder__head" ref={headRef} aria-hidden="true">
+                    <span className="depth-ladder__head-price">Price</span>
+                    <span className="depth-ladder__head-qty">Size</span>
+                    <span className="depth-ladder__head-cum">Total</span>
+                </div>
+
+                <div className="depth-ladder__side depth-ladder__side--ask">
+                    {pad(win.ask.padTop, "top")}
+                    {asksTopDown.slice(win.ask.first, win.ask.last + 1).map((row) => renderRow(row, "ask"))}
+                    {pad(win.ask.padBottom, "bottom")}
+                </div>
+
+                <SpreadBar book={book} lastPx={lastPx} barRef={dividerRef} />
+
+                <div className="depth-ladder__side depth-ladder__side--bid">
+                    {pad(win.bid.padTop, "top")}
+                    {bids.slice(win.bid.first, win.bid.last + 1).map((row) => renderRow(row, "bid"))}
+                    {pad(win.bid.padBottom, "bottom")}
+                </div>
+            </div>
+
+            {!following ? (
+                <button
+                    type="button"
+                    className={`depth-ladder__to-mid depth-ladder__to-mid--${direction}`}
+                    data-testid="back-to-mid"
+                    aria-label="Back to mid"
+                    onClick={backToMid}
+                >
+                    Back to mid
+                    <span aria-hidden="true">{direction === "down" ? " ↓" : " ↑"}</span>
+                </button>
+            ) : null}
+        </div>
+    );
+}
+
+const GEAR_PATH =
+    "M19.14,12.94c0.04-0.3,0.06-0.61,0.06-0.94c0-0.32-0.02-0.64-0.07-0.94l2.03-1.58c0.18-0.14,0.23-0.41,0.12-0.61l-1.92-3.32c-0.12-0.22-0.37-0.29-0.59-0.22l-2.39,0.96c-0.5-0.38-1.03-0.7-1.62-0.94L14.4,2.81c-0.04-0.24-0.24-0.41-0.48-0.41h-3.84c-0.24,0-0.43,0.17-0.47,0.41L9.25,5.35C8.66,5.59,8.12,5.92,7.63,6.29L5.24,5.33c-0.22-0.08-0.47,0-0.59,0.22L2.74,8.87C2.62,9.08,2.66,9.34,2.86,9.48l2.03,1.58C4.84,11.36,4.82,11.69,4.82,12s0.02,0.64,0.07,0.94l-2.03,1.58c-0.18,0.14-0.23,0.41-0.12,0.61l1.92,3.32c0.12,0.22,0.37,0.29,0.59,0.22l2.39-0.96c0.5,0.38,1.03,0.7,1.62,0.94l0.36,2.54c0.05,0.24,0.24,0.41,0.48,0.41h3.84c0.24,0,0.44-0.17,0.47-0.41l0.36-2.54c0.59-0.24,1.13-0.56,1.62-0.94l2.39,0.96c0.22,0.08,0.47,0,0.59-0.22l1.92-3.32c0.12-0.22,0.07-0.47-0.12-0.61L19.14,12.94z M12,15.6c-1.98,0-3.6-1.62-3.6-3.6s1.62-3.6,3.6-3.6s3.6,1.62,3.6,3.6S13.98,15.6,12,15.6z";
+
+export function DepthLadder({ book, lastPx = -1 }: DepthLadderProps) {
+    // Depth, L1 or L2 (P22-6, D9): persisted, and in step with the main Settings view.
+    const [level, setLevel] = usePersistentSetting<BookReaderLevel>(
+        SETTING_KEYS.bookReaderLevel,
+        DEFAULT_BOOK_READER_LEVEL,
+        isBookReaderLevel,
+    );
+    const [settingsOpen, setSettingsOpen] = useState(false);
+    const [displayOpen, setDisplayOpen] = useState(true);
 
     return (
         <div className="depth-ladder">
             <div className="depth-ladder__controls">
                 <span className="depth-ladder__panel-title">Book Reader</span>
-            </div>
-
-            <div className="depth-ladder__viewport" ref={viewportRef}>
-                <div
-                    className="depth-ladder__scroll term-scroll"
-                    ref={scrollRef}
-                    tabIndex={-1}
-                    data-testid="book-scroll"
+                <button
+                    type="button"
+                    className="term-gear"
+                    aria-label="Panel settings"
+                    title="Panel settings"
+                    aria-haspopup="dialog"
+                    aria-expanded={settingsOpen}
+                    data-testid="book-settings-gear"
+                    onClick={() => setSettingsOpen((open) => !open)}
                 >
-                    <div className="depth-ladder__head" ref={headRef} aria-hidden="true">
-                        <span className="depth-ladder__head-price">Price</span>
-                        <span className="depth-ladder__head-qty">Size</span>
-                        <span className="depth-ladder__head-cum">Total</span>
-                    </div>
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path fill="currentColor" d={GEAR_PATH} />
+                    </svg>
+                </button>
 
-                    <div className="depth-ladder__side depth-ladder__side--ask">
-                        {asksTopDown.map((row) => renderRow(row, "ask"))}
-                    </div>
+                {settingsOpen && (
+                    <>
+                        <div
+                            className="settings-pop__backdrop"
+                            onClick={() => setSettingsOpen(false)}
+                            data-testid="book-settings-backdrop"
+                        />
+                        <div className="settings-pop" role="dialog" aria-label="Panel settings" data-testid="book-settings">
+                            <div className="settings-pop__head">
+                                <span className="settings-pop__title">Panel settings</span>
+                                <button
+                                    type="button"
+                                    className="settings-pop__x"
+                                    aria-label="Close"
+                                    onClick={() => setSettingsOpen(false)}
+                                    data-testid="book-settings-close"
+                                >
+                                    {"×"}
+                                </button>
+                            </div>
 
-                    <div className="depth-ladder__divider" ref={dividerRef}>
-                        <span className="depth-ladder__divider-cell">
-                            <span className="depth-ladder__divider-label">Spread</span>
-                            <span className="depth-ladder__divider-value" data-testid="spread-value">
-                                {spread}
-                            </span>
-                        </span>
-                        <span className="depth-ladder__divider-cell">
-                            <span className="depth-ladder__divider-label">Mid</span>
-                            <span className="depth-ladder__divider-value" data-testid="mid-value">
-                                {mid}
-                            </span>
-                        </span>
-                        <span className="depth-ladder__divider-cell">
-                            <span className="depth-ladder__divider-label">Last</span>
-                            <span className="depth-ladder__divider-value" data-testid="last-value">
-                                {last}
-                            </span>
-                        </span>
-                    </div>
+                            <div className="settings-pop__body">
+                                <button
+                                    type="button"
+                                    className="settings-pop__cat"
+                                    aria-expanded={displayOpen}
+                                    aria-controls="book-settings-display"
+                                    onClick={() => setDisplayOpen((open) => !open)}
+                                    data-testid="book-settings-display-toggle"
+                                >
+                                    <span>Display</span>
+                                    <span className="settings-pop__caret" aria-hidden="true">{"▸"}</span>
+                                </button>
 
-                    <div className="depth-ladder__side depth-ladder__side--bid">
-                        {bids.map((row) => renderRow(row, "bid"))}
-                    </div>
-                </div>
+                                {displayOpen && (
+                                    <div className="settings-pop__panel" id="book-settings-display">
+                                        <div className="settings-pop__row">
+                                            <span className="settings-pop__name">Depth</span>
+                                            <span className="settings-toggle" role="group" aria-label="Book depth">
+                                                {BOOK_READER_LEVEL_OPTIONS.map((o) => (
+                                                    <button
+                                                        key={o.value}
+                                                        type="button"
+                                                        className="settings-toggle__opt"
+                                                        aria-pressed={level === o.value}
+                                                        onClick={() => setLevel(o.value)}
+                                                        data-testid={`book-level-${o.value}`}
+                                                    >
+                                                        {o.label}
+                                                    </button>
+                                                ))}
+                                            </span>
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
 
-                {!following ? (
-                    <button
-                        type="button"
-                        className={`depth-ladder__to-mid depth-ladder__to-mid--${direction}`}
-                        data-testid="back-to-mid"
-                        aria-label="Back to mid"
-                        onClick={backToMid}
-                    >
-                        Back to mid
-                        <span aria-hidden="true">{direction === "down" ? " ↓" : " ↑"}</span>
-                    </button>
-                ) : null}
+                            <div className="settings-pop__foot">
+                                <button
+                                    type="button"
+                                    className="settings-pop__done"
+                                    onClick={() => setSettingsOpen(false)}
+                                    data-testid="book-settings-done"
+                                >
+                                    Done
+                                </button>
+                            </div>
+                        </div>
+                    </>
+                )}
             </div>
+
+            {level === "L1" ? <BookTop book={book} lastPx={lastPx} /> : <BookScroll book={book} lastPx={lastPx} />}
         </div>
     );
 }

@@ -49,6 +49,19 @@ public final class RunReport {
                                  Map<Bots.Owner, SoakValues.Limit> limits, int makerLevels,
                                  Map<Bots.Owner, StatusCheck.Status> statuses, List<String> problems,
                                  boolean portFreeAtEnd) {
+        return compute(header, obs, windowStart, windowEnd, limits, makerLevels, statuses, Map.of(), problems,
+                portFreeAtEnd);
+    }
+
+    /**
+     * As above, with each bot's STATUS activity (P22-6): its gate refusals, and the NEWs and CANCELs it
+     * sent per minute over the bots' whole run (totals at its last STATUS line over the lines logged).
+     */
+    public static Result compute(Header header, SoakObserver obs, long windowStart, long windowEnd,
+                                 Map<Bots.Owner, SoakValues.Limit> limits, int makerLevels,
+                                 Map<Bots.Owner, StatusCheck.Status> statuses,
+                                 Map<Bots.Owner, StatusCheck.Activity> activity, List<String> problems,
+                                 boolean portFreeAtEnd) {
         Map<String, Double> m = new LinkedHashMap<>();
         double minutes = (double) (windowEnd - windowStart) / MINUTE;
 
@@ -96,6 +109,12 @@ public final class RunReport {
             m.put(k + ".position.max", (double) pos.percentile(1));
             m.put(k + ".position.end", (double) obs.tape.series(l.owner()).valueAt(windowEnd));
             if (l.taker()) takers.put(l.owner().name(), lt); else maker = lt;
+            StatusCheck.Activity a = activity.get(l.owner());
+            if (a != null) {
+                m.put(k + ".gateRefused", (double) a.refused());
+                m.put(k + ".sentNew.perMinute", a.perLine(a.sentNew()));
+                m.put(k + ".sentCancel.perMinute", a.perLine(a.sentCancel()));
+            }
         }
 
         long trades = obs.price.tradesBetween(windowStart, windowEnd);

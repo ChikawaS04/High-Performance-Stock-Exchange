@@ -214,7 +214,7 @@ public final class SoakRunner {
         RunReport.Header header = new RunReport.Header(a.label(), a.screening(), index, seed, a.minutes(),
                 SoakValues.lines(botEnv), settings.toString(), venueConfig);
         return RunReport.compute(header, obs, start, end, limits, settings.makerLevels(),
-                StatusCheck.lastStatus(botLog), problems, free);
+                StatusCheck.lastStatus(botLog), StatusCheck.activity(botLog), problems, free);
     }
 
     // --- processes -------------------------------------------------------------------------

@@ -8,6 +8,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -28,7 +29,7 @@ class BotSettingsTest {
     }
 
     @Test
-    void theDefaultsAreTheDevelopmentValuesFromBeforePhase16() {
+    void theDefaultsAreTheDevelopmentValuesEqualToProduction() {
         BotSettings s = parse();
         assertEquals(URI.create("http://localhost:8080"), s.venue());
         assertEquals(URI.create("ws://localhost:8080/ws"), s.wsUri());
@@ -44,25 +45,27 @@ class BotSettingsTest {
         assertEquals("", s.csv(), "the timestamped CSV under run-output, as before");
         assertEquals(60_000, s.statusIntervalMillis());
         assertEquals(20, s.bandPercent());
-        assertEquals(30_000, s.maxOrderQty());
-        assertEquals(50, s.maxOpenOrders());
-        assertEquals(20, s.makerLevels());
+        assertEquals(6_000, s.maxOrderQty());
+        assertEquals(100, s.maxOpenOrders());
+        assertEquals(45, s.makerLevels());
+        assertEquals(300, s.makerLevelMaxQty());
         assertEquals(2, s.makerHalfSpreadTicks());
         assertEquals(2, s.makerRequoteMoveTicks());
         assertEquals(10_000, s.makerRequoteIntervalMillis());
         assertEquals(1_000, s.makerMinRequoteGapMillis());
-        assertEquals(18_500, s.makerMaxPositionResolved());
+        assertEquals(17_000, s.makerMaxPosition());
         assertEquals(400, s.makerSkewClip());
         assertEquals(8, s.makerMaxSkewTicks());
         assertEquals(5, s.makerAnchorMaxPullTicks());
         assertEquals(25, s.makerFairAnchorWeightPct());
-        assertEquals(60, s.makerSoftLimitPct());
+        assertEquals(30, s.makerSoftLimitPct());
         assertEquals(50, s.makerSizeSkewPct());
         assertEquals(50, s.trendQty());
-        assertEquals(1_500, s.trendMinIntervalMillis());
-        assertEquals(3_000, s.trendMaxIntervalMillis());
+        // P22-6: the trend and revert intervals equal production too.
+        assertEquals(3_000, s.trendMinIntervalMillis());
+        assertEquals(6_000, s.trendMaxIntervalMillis());
         assertEquals(1_500, s.trendMaxPosition());
-        assertEquals(4_000, s.revertRequoteIntervalMillis());
+        assertEquals(8_000, s.revertRequoteIntervalMillis());
         assertEquals(2_000, s.revertMaxPosition());
         assertEquals(1_200, s.noiseMeanArrivalMillis());
         assertEquals(1_000, s.noiseMaxPosition());
@@ -108,10 +111,10 @@ class BotSettingsTest {
         env.put("BOTS_MAKER_SOFT_LIMIT_PCT", "70");
         env.put("BOTS_MAKER_SIZE_SKEW_PCT", "30");
         env.put("BOTS_TREND_QTY", "40");
-        env.put("BOTS_TREND_MIN_INTERVAL_MS", "3000");
-        env.put("BOTS_TREND_MAX_INTERVAL_MS", "6000");
+        env.put("BOTS_TREND_MIN_INTERVAL_MS", "2500");
+        env.put("BOTS_TREND_MAX_INTERVAL_MS", "5000");
         env.put("BOTS_TREND_MAX_POSITION", "1200");
-        env.put("BOTS_REVERT_REQUOTE_INTERVAL_MS", "8000");
+        env.put("BOTS_REVERT_REQUOTE_INTERVAL_MS", "9000");
         env.put("BOTS_REVERT_MAX_POSITION", "1800");
         env.put("BOTS_NOISE_MEAN_ARRIVAL_MS", "2400");
         env.put("BOTS_NOISE_MAX_POSITION", "900");
@@ -137,7 +140,7 @@ class BotSettingsTest {
         assertEquals(4, s.makerRequoteMoveTicks());
         assertEquals(30_000, s.makerRequoteIntervalMillis());
         assertEquals(1_000, s.makerMinRequoteGapMillis());
-        assertEquals(8_500, s.makerMaxPositionResolved());
+        assertEquals(8_500, s.makerMaxPosition());
         assertEquals(250, s.makerSkewClip());
         assertEquals(7, s.makerMaxSkewTicks());
         assertEquals(5, s.makerAnchorMaxPullTicks());
@@ -145,10 +148,10 @@ class BotSettingsTest {
         assertEquals(70, s.makerSoftLimitPct());
         assertEquals(30, s.makerSizeSkewPct());
         assertEquals(40, s.trendQty());
-        assertEquals(3_000, s.trendMinIntervalMillis());
-        assertEquals(6_000, s.trendMaxIntervalMillis());
+        assertEquals(2_500, s.trendMinIntervalMillis());
+        assertEquals(5_000, s.trendMaxIntervalMillis());
         assertEquals(1_200, s.trendMaxPosition());
-        assertEquals(8_000, s.revertRequoteIntervalMillis());
+        assertEquals(9_000, s.revertRequoteIntervalMillis());
         assertEquals(1_800, s.revertMaxPosition());
         assertEquals(2_400, s.noiseMeanArrivalMillis());
         assertEquals(900, s.noiseMaxPosition());
@@ -183,12 +186,51 @@ class BotSettingsTest {
         BotSettings s = parse(Map.of("BOTS_TICK_MS", "  ", "BOTS_OPEN_PX", "", "BOTS_MAKER_LEVELS", ""));
         assertEquals(250, s.tickMillis());
         assertEquals(Prices.NA, s.openPxUnits());
-        assertEquals(20, s.makerLevels());
+        assertEquals(45, s.makerLevels());
     }
 
+    /** P22-6: the ladder grows one lot a level from the touch and holds at the largest level size. */
     @Test
-    void aDerivedMakerLimitFollowsTheLadder() {
-        assertEquals(5_500 + 3_000, parse(Map.of("BOTS_MAKER_LEVELS", "10")).makerMaxPositionResolved());
+    void theMakerLadderIsBuiltFromLevelsAndTheLargestLevelSize() {
+        long[] q = parse().makerLevelQtys();
+        assertEquals(45, q.length);
+        assertEquals(100, q[0]);
+        assertEquals(200, q[1]);
+        assertEquals(300, q[2]);
+        long side = 0;
+        for (int i = 0; i < q.length; i++) {
+            if (i >= 2) assertEquals(300, q[i], "level " + i);
+            side += q[i];
+        }
+        assertEquals(13_200, side);
+        long[] legacy = parse(Map.of("BOTS_MAKER_LEVELS", "10", "BOTS_MAKER_LEVEL_MAX_QTY", "1000")).makerLevelQtys();
+        assertArrayEquals(MarketMakerStrategy.Config.levelQtys(10), legacy, "the pre-P22-6 shape");
+    }
+
+    /** P22-6: whole lots only, failing fast with the key named. */
+    @Test
+    void theLargestLevelSizeIsAtLeastOneLotAndWholeLots() {
+        assertEquals(500, parse(Map.of("BOTS_MAKER_LEVEL_MAX_QTY", "500")).makerLevelMaxQty());
+        assertEquals(100, parse(Map.of("BOTS_MAKER_LEVEL_MAX_QTY", "100")).makerLevelMaxQty());
+        for (String bad : List.of("0", "99", "150", "250", "-100", "lots")) {
+            assertTrue(error(Map.of("BOTS_MAKER_LEVEL_MAX_QTY", bad)).startsWith("BOTS_MAKER_LEVEL_MAX_QTY"), bad);
+        }
+    }
+
+    /**
+     * P22-6: the open-order cap must hold the whole ladder on both sides plus two, checked at start-up
+     * with both values named, so a later env edit cannot quietly starve the ladder.
+     */
+    @Test
+    void theOpenOrderCapMustHoldTheWholeLadder() {
+        assertEquals(92, parse(Map.of("BOTS_MAX_OPEN_ORDERS", "92")).maxOpenOrders(), "exactly 2 x 45 + 2");
+        String e = error(Map.of("BOTS_MAX_OPEN_ORDERS", "91"));
+        assertTrue(e.contains("BOTS_MAX_OPEN_ORDERS (91)") && e.contains("BOTS_MAKER_LEVELS 45") && e.contains("92"), e);
+        e = error(Map.of("BOTS_MAKER_LEVELS", "20", "BOTS_MAX_OPEN_ORDERS", "41"));
+        assertTrue(e.contains("41") && e.contains("20"), e);
+        assertEquals(42, parse(Map.of("BOTS_MAKER_LEVELS", "20", "BOTS_MAX_OPEN_ORDERS", "42")).maxOpenOrders());
+        assertEquals(30, parse(Map.of("BOTS_MAX_OPEN_ORDERS", "30", "BOTS_ENABLED", "trend,noise")).maxOpenOrders(),
+                "no maker, no ladder to hold");
     }
 
     @Test
