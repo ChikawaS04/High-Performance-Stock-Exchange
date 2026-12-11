@@ -62,7 +62,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * <p><b>Single-writer discipline (§5.2).</b> Each ring and stream has one producer: the gateway
  * on inbound (called only from the single Netty worker), the sequencer on the recorded inbound
  * stream, and {@code MatchingEngineHandler} on both outbound rings (on the engine agent's
- * thread). This class never touches the book: every order enters through the gateway.
+ * thread), which also produces the L3 ring (P23-2) consumed by the L3 book builder on its own thread.
+ * This class never touches the book: every order enters through the gateway.
  *
  * <p><b>Startup order</b> ({@link JournaledPipeline} documents its part): journal, outbound
  * recording (its last seq is the replay publish floor), newest valid snapshot, inbound
@@ -199,8 +200,9 @@ public final class Main {
         if (ignition != null) {
             ignition.start();
         }
+        // The L3 channel (P23-2): the pipeline owns the builder; the server queues subscribe requests to it.
         WebSocketServer server = new WebSocketServer(config.port(), gateway, clock, resend, pipeline, api, ignition,
-                access);
+                access, pipeline.l3Publisher());
         WebSocketPublisher publisher = new WebSocketPublisher(server.getChannelGroup(), server.getBookFrameCache());
 
         // --- 4. Subscribers (must precede start). Independent consumers, each with its own
@@ -254,6 +256,7 @@ public final class Main {
                 + "\"price\":1500000,\"qty\":10,\"symbol\":\"ASML\"}");
         log.info("Cancel an order:  {}", "{\"type\":\"CANCEL\",\"clOrdId\":2,\"origClOrdId\":1}");
         log.info("Resend history:   {}", "{\"type\":\"RESEND\",\"fromSeq\":1}");
+        log.info("Market by order:  {}", "{\"type\":\"L3_SUBSCRIBE\"}");
         log.info("Ctrl+C to stop.");
 
         awaitShutdown(scheduler, dbRetention, clearing, reporter, server, pipeline, disk);

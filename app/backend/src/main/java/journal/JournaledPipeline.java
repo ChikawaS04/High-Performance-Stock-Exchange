@@ -14,6 +14,7 @@ import event.ExecutionEventType;
 import event.ExecutionHistory;
 import event.FailStopExceptionHandler;
 import event.InboundPipeline;
+import event.L3Pipeline;
 import event.OrderEvent;
 import event.OrderEventType;
 import event.OutboundPipeline;
@@ -25,6 +26,7 @@ import org.agrona.concurrent.BackoffIdleStrategy;
 import org.agrona.concurrent.IdleStrategy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import publisher.L3Publisher;
 import recovery.RecoveryException;
 import recovery.RestoredSnapshot;
 import recovery.SnapshotScheduler;
@@ -36,6 +38,7 @@ import util.ClearingStatus;
 import util.DatabaseRetentionStatus;
 import util.DiskStatus;
 import util.JournalStatus;
+import util.L3Status;
 import util.ReporterStatus;
 import util.VenueStatus;
 
@@ -56,6 +59,7 @@ import java.util.function.Supplier;
  *       --> MatchingEngineHandler --> [outbound ring] --> OutboundRecorder --> recorded stream 1002
  *                                                     --> subscribers (publisher, TradeLogger)
  *                                 --> [snapshot ring] --> subscribers
+ *                                 --> [L3 ring] --> L3Publisher (book builder, L3 channel)
  * </pre>
  *
  * Construction (SRS §3.10, D13):
@@ -73,7 +77,9 @@ import java.util.function.Supplier;
  *       fail-stop policy), the snapshot writer and scheduler, and the {@link CommandApplier};
  *       restore the snapshot into the engine and handler.</li>
  * </ol>
- * {@link #start()}: the outbound and snapshot consumers start, so the recorder is consuming; then
+ * {@link #start()}: the outbound, snapshot and L3 consumers start (P23-2: the L3 builder runs before
+ * the engine publishes its L3 image, and start-up also waits for the image to be consumed), so the
+ * recorder is consuming; then
  * the engine thread replays the inbound recording from the snapshot through the applier with
  * every event at or below {@code L} suppressed and the recorded event at {@code L} checked, so
  * events produced before a stop but never recorded are published (and recorded) exactly once;
@@ -144,6 +150,9 @@ public final class JournaledPipeline implements AutoCloseable, VenueStatus {
     private final InboundPipeline inbound;
     private final OutboundPipeline outbound;
     private final SnapshotPipeline snapshots;
+    /** P23-2: the L3 ring and its one consumer, the L3 book builder and channel. Always wired. */
+    private final L3Publisher l3Publisher;
+    private final L3Pipeline l3;
     private final MatchingEngine engine;
     private final MatchingEngineHandler handler;
     private final CommandApplier applier;
@@ -255,7 +264,10 @@ public final class JournaledPipeline implements AutoCloseable, VenueStatus {
             this.outbound = new OutboundPipeline(WaitStrategies.ringWait(config.ringWait()));
             this.outbound.handleEventsWith(recorder, new FailStopExceptionHandler<>("outbound-recorder", this.failStop));
             this.snapshots = new SnapshotPipeline(WaitStrategies.ringWait(config.ringWait()), config.bookDepthLevels());
-            this.handler = new MatchingEngineHandler(engine, outbound.getRingBuffer(), snapshots.getRingBuffer());
+            this.l3Publisher = new L3Publisher();
+            this.l3 = new L3Pipeline(l3Publisher);
+            this.handler = new MatchingEngineHandler(engine, outbound.getRingBuffer(), snapshots.getRingBuffer(),
+                    l3.getRingBuffer());
             // Without this the engine reports nothing: fills surface through the listener seam.
             engine.setExecutionListener(handler);
 
@@ -498,6 +510,17 @@ public final class JournaledPipeline implements AutoCloseable, VenueStatus {
         return snapshots;
     }
 
+    /** The L3 book builder and channel (P23-2): hand it to the WebSocket server. */
+    public L3Publisher l3Publisher() {
+        return l3Publisher;
+    }
+
+    /** P23-2: the L3 builder's state, seq and subscriber count for {@code /health}. */
+    @Override
+    public L3Status l3() {
+        return l3Publisher;
+    }
+
     public Journal journal() {
         return journal;
     }
@@ -663,6 +686,7 @@ public final class JournaledPipeline implements AutoCloseable, VenueStatus {
         started = true;
         outbound.start();
         snapshots.start();
+        l3.start();   // P23-2: before the engine thread, so the L3 image at endReplay always has its consumer
         engineThread = new Thread(this::runEngine, "engine-agent");
         engineThread.setDaemon(true);   // a forgotten close must not wedge the JVM
         engineThread.start();
@@ -680,8 +704,8 @@ public final class JournaledPipeline implements AutoCloseable, VenueStatus {
             }
             throw new IllegalStateException("The venue failed during recovery (fail-stop reported)");
         }
-        await(() -> fatal || (outbound.isDrained() && snapshots.isDrained()),
-                "the recovered events and book to reach every subscriber", () -> "recorded seq " + recorder.recordedSeq());
+        await(() -> fatal || (outbound.isDrained() && snapshots.isDrained() && l3.isDrained()),
+                "the recovered events, book and L3 image to reach every subscriber", () -> "recorded seq " + recorder.recordedSeq());
         inbound.start();
         retention.start();
     }
@@ -742,6 +766,7 @@ public final class JournaledPipeline implements AutoCloseable, VenueStatus {
             engineStopped = closeAgent();
             outbound.halt();
             snapshots.halt();
+            l3.halt();
         } finally {
             snapshotWriter.close();
             closeJournalUnless(!engineStopped || !retentionStopped);
@@ -813,6 +838,7 @@ public final class JournaledPipeline implements AutoCloseable, VenueStatus {
                     clean &= await(outbound::isDrained, "the outbound ring to drain",
                             () -> "recorded outbound seq " + recorder.recordedSeq());
                     clean &= await(snapshots::isDrained, "the snapshot ring to drain", () -> "not drained");
+                    clean &= await(l3::isDrained, "the L3 ring to drain", () -> "L3 seq " + l3Publisher.seq());
                 }
 
                 if (!fatal) {
@@ -835,6 +861,7 @@ public final class JournaledPipeline implements AutoCloseable, VenueStatus {
 
                 outbound.halt();
                 snapshots.halt();
+                l3.halt();
                 log.info("Pipeline drained: journaled seq {}, applied seq {}, recorded outbound seq {}",
                         sequencer.journaledSeq(), agent.appliedSeq(), recorder.recordedSeq());
             }

@@ -72,6 +72,11 @@ public interface VenueStatus {
         return null;
     }
 
+    /** The L3 builder (P23-2), or null when this venue runs none. Informational in {@code /health}. */
+    default L3Status l3() {
+        return null;
+    }
+
     /**
      * Packs a session state into one long: {@code 0} when no session was ever opened or closed,
      * {@code +businessDate} while open on that day, {@code -lastClosedBusinessDate} while closed.

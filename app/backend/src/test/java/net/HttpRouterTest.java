@@ -279,6 +279,46 @@ class HttpRouterTest {
         assertTrue(r.path("lastPurgeTs").isNull());
     }
 
+    private static util.L3Status l3(String state, long seq, int subscribers) {
+        return new util.L3Status() {
+            @Override public String state() { return state; }
+            @Override public long seq() { return seq; }
+            @Override public int subscribers() { return subscribers; }
+        };
+    }
+
+    /** P23-2: the L3 builder is informational; its state never changes the status code. */
+    @Test
+    void healthReportsTheL3BuilderWithoutChangingTheStatus() throws Exception {
+        assertTrue(healthBody().path("l3").isMissingNode(), "absent when no builder runs");
+
+        status.l3 = l3("UP", 4_217, 3);
+        JsonNode up = healthBody().path("l3");
+        assertEquals("UP", up.path("state").asText());
+        assertEquals(4_217, up.path("seq").asLong());
+        assertEquals(3, up.path("subscribers").asInt());
+        assertEquals(3, up.size());
+
+        status.l3 = l3("UNAVAILABLE", 4_300, 0);
+        JsonNode down = healthBody().path("l3");   // healthBody asserts 200
+        assertEquals("UNAVAILABLE", down.path("state").asText());
+        assertEquals(4_300, down.path("seq").asLong());
+        assertEquals(0, down.path("subscribers").asInt());
+    }
+
+    @Test
+    void anUpL3BuilderDoesNotTurnAStoppedVenueInto200() throws Exception {
+        status.running = false;
+        status.l3 = l3("UP", 1, 0);
+        FullHttpResponse response = exchange(get("/health"));
+        try {
+            assertEquals(HttpResponseStatus.SERVICE_UNAVAILABLE, response.status());
+            assertEquals("UP", mapper.readTree(bytes(response)).path("l3").path("state").asText());
+        } finally {
+            response.release();
+        }
+    }
+
     private JsonNode healthBody() throws Exception {
         FullHttpResponse response = exchange(get("/health"));
         try {
@@ -795,7 +835,9 @@ class HttpRouterTest {
         JournalStatus journal;
         util.DiskStatus disk;
         util.DatabaseRetentionStatus dbRetention;
+        util.L3Status l3;
 
+        @Override public util.L3Status l3() { return l3; }
         @Override public util.DiskStatus disk() { return disk; }
         @Override public util.DatabaseRetentionStatus databaseRetention() { return dbRetention; }
         @Override public boolean running() { return running; }

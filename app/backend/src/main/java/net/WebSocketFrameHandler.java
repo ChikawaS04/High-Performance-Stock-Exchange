@@ -85,6 +85,9 @@ public class WebSocketFrameHandler extends SimpleChannelInboundHandler<WebSocket
     /** Serializes the refusal of a NEW under the disk guard's hard stop (P16-8). */
     private final ExecutionFrames frames;
 
+    /** L3_SUBSCRIBE / L3_UNSUBSCRIBE (P23-2), shared by the server's channels; never null. */
+    private final L3Requests l3;
+
     /** Per-channel echo counter; single-thread-confined to this channel's event loop. */
     private long fixSeqNum;
 
@@ -109,6 +112,17 @@ public class WebSocketFrameHandler extends SimpleChannelInboundHandler<WebSocket
                                  LongSupplier clock,
                                  BookFrameCache bookCache,
                                  ResendService resend) {
+        this(channelGroup, gateway, objectMapper, clock, bookCache, resend, new L3Requests(null));
+    }
+
+    /** P23-2: with the server's L3 request gate (its publisher may be null: subscribes are then refused). */
+    WebSocketFrameHandler(ChannelGroup channelGroup,
+                          OrderGateway gateway,
+                          ObjectMapper objectMapper,
+                          LongSupplier clock,
+                          BookFrameCache bookCache,
+                          ResendService resend,
+                          L3Requests l3) {
         this.channelGroup = channelGroup;
         this.gateway = gateway;
         this.objectMapper = objectMapper;
@@ -116,6 +130,7 @@ public class WebSocketFrameHandler extends SimpleChannelInboundHandler<WebSocket
         this.bookCache = bookCache;
         this.resend = resend;
         this.frames = new ExecutionFrames(objectMapper);
+        this.l3 = l3;
     }
 
     @Override
@@ -243,6 +258,12 @@ public class WebSocketFrameHandler extends SimpleChannelInboundHandler<WebSocket
             } else if ("RESEND".equals(type)) {
                 handleResend(channel, node, json);
                 return;   // not an order: no gateway call, no FIX echo
+            } else if ("L3_SUBSCRIBE".equals(type)) {
+                l3.subscribe(channel);   // P23-2: other keys are ignored
+                return;
+            } else if ("L3_UNSUBSCRIBE".equals(type)) {
+                l3.unsubscribe(channel);
+                return;
             } else {
                 log.warn("Dropping WS frame with unknown type '{}'", type);
                 return;

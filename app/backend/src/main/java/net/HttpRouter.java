@@ -28,6 +28,7 @@ import util.ClearingStatus;
 import util.DatabaseRetentionStatus;
 import util.DiskStatus;
 import util.JournalStatus;
+import util.L3Status;
 import util.ReporterStatus;
 import util.VenueStatus;
 
@@ -476,6 +477,15 @@ public final class HttpRouter extends SimpleChannelInboundHandler<FullHttpReques
             putNullable(node, "lastPurgeTs", dbRetention.lastPurgeTs());
             node.put("rowsDeleted", dbRetention.rowsDeleted());
             node.put("asOfTs", dbRetention.asOfTs());
+        }
+
+        // The L3 builder (P23-2): informational only, never part of the status code.
+        L3Status l3 = status.l3();
+        if (l3 != null) {
+            ObjectNode node = body.putObject("l3");
+            node.put("state", l3.state());
+            node.put("seq", l3.seq());
+            node.put("subscribers", l3.subscribers());
         }
 
         // The public access limits (P16-9): counters kept on this worker thread, read here on it.

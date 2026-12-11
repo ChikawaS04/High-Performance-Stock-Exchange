@@ -27,6 +27,7 @@ import java.net.InetSocketAddress;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 
+import publisher.L3Publisher;
 import util.BookFrameCache;
 import util.VenueStatus;
 
@@ -83,6 +84,9 @@ public final class WebSocketServer {
     /** The public access limits (P16-9); null when this server applies none. */
     private final AccessControl access;
 
+    /** L3_SUBSCRIBE / L3_UNSUBSCRIBE (P23-2): the worker-side gate in front of the L3 publisher. */
+    private final L3Requests l3Requests;
+
     public WebSocketServer(int port, OrderGateway gateway, LongSupplier clock) {
         this(port, gateway, clock, null);
     }
@@ -134,6 +138,18 @@ public final class WebSocketServer {
      */
     public WebSocketServer(int port, OrderGateway gateway, LongSupplier clock, ResendService resend,
                            VenueStatus status, ApiHandler api, IgnitionService ignition, AccessControl access) {
+        this(port, gateway, clock, resend, status, api, ignition, access, null);
+    }
+
+    /**
+     * @param access the public access limits, as in the eight-argument constructor
+     * @param l3     the L3 channel (P23-2): clients may send {@code L3_SUBSCRIBE} and {@code L3_UNSUBSCRIBE};
+     *               null means every subscribe is answered {@code L3_REJECTED UNAVAILABLE}
+     */
+    public WebSocketServer(int port, OrderGateway gateway, LongSupplier clock, ResendService resend,
+                           VenueStatus status, ApiHandler api, IgnitionService ignition, AccessControl access,
+                           L3Publisher l3) {
+        this.l3Requests = new L3Requests(l3);
         this.access = access;
         this.port = port;
         this.gateway = gateway;
@@ -214,7 +230,7 @@ public final class WebSocketServer {
                         p.addLast(new WebSocketServerProtocolHandler(WEBSOCKET_PATH));
                         p.addLast(new WebSocketHeartbeatHandler(HEARTBEAT_INTERVAL_SECONDS));
                         p.addLast(new WebSocketFrameHandler(channelGroup, gateway, objectMapper, clock, bookFrameCache,
-                                resend));
+                                resend, l3Requests));
                     }
                 });
 

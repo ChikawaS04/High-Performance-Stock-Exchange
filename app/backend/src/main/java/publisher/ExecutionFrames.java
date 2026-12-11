@@ -10,7 +10,7 @@ import event.ExecutionEventType;
  * The one serializer of an {@link ExecutionEvent} into its JSON wire frame (SRS §3.6). The live
  * {@link WebSocketPublisher} and RESEND both use it, so a resent frame is byte-identical to the
  * original, seq included. Session events become SESSION frames here (D5, P15-8), so resend
- * carries them too.
+ * carries them too. An ACCEPTED also carries {@code ref}, the order's public L3 reference (P23-2, D3).
  *
  * Boundary code: allocation per frame is fine (SRS §5.1). Thread-safe: {@link ObjectMapper} is,
  * and nothing else is shared.
@@ -53,6 +53,10 @@ public final class ExecutionFrames {
         n.put("aggressorSide", (accepted || e.aggressorSide == null) ? null : e.aggressorSide.name());
         if (accepted) {
             n.put("side", (e.aggressorSide == null) ? null : e.aggressorSide.name());
+            // P23-2 (D3): the order's public L3 reference, the inbound seq of its NEW. From the event's
+            // commandSeq, which the recording keeps, so a resent ACCEPTED carries the same bytes. -1 when
+            // the event has none (a recording from before schema version 1, or an unjournaled engine).
+            n.put("ref", e.commandSeq);
         }
         n.put("aggressorParticipantId", e.aggressorParticipantId);
         n.put("passiveParticipantId", e.passiveParticipantId);

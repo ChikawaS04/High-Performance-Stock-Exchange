@@ -51,6 +51,9 @@ final class ChannelAccess {
         /** The last accepted public RESEND, valid when {@link #resent}. */
         long lastResendNanos;
         boolean resent;
+        /** The last served public L3_SUBSCRIBE (P23-2), valid when {@link #l3Subscribed}. */
+        long lastL3SubscribeNanos;
+        boolean l3Subscribed;
 
         ClientState(ClientKey key, long now) {
             this.key = key;
