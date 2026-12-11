@@ -146,7 +146,6 @@ describe("depthRing columns", () => {
         const r = createDepthRing();
         const refs = [r.bucket, r.anchor, r.flags, r.bidCount, r.askCount, r.offsets, r.sizes, r.stage.offsets, r.stage.sizes];
         for (let i = 0; i < 3 * HEATMAP_COLS; i++) ingestBook(r, simple(tAt(B0 + i)));
-        expect([r.bucket, r.anchor, r.flags, r.bidCount, r.askCount, r.offsets, r.sizes, r.stage.offsets, r.stage.sizes]).toEqual(refs);
         refs.forEach((a, i) => expect(a).toBe([r.bucket, r.anchor, r.flags, r.bidCount, r.askCount, r.offsets, r.sizes, r.stage.offsets, r.stage.sizes][i]));
     });
 });

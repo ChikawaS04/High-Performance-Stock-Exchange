@@ -207,14 +207,18 @@ No symbol/heartbeat/session fields on outbound server frames (no FIX session man
 ### Server → client
 
 ```jsonc
-// BOOK — authoritative, wholesale book state; top-10 levels/side, valid prefix only.
+// BOOK: authoritative, wholesale book state (a full snapshot every frame), at most
+// maxLevels levels a side (the venue's BOOK_DEPTH_LEVELS, 60 in production), best first.
 // -1 tops and empty arrays on an empty side. bids highest-first, asks lowest-first.
+// lastSeq is the last EXEC seq the book reflects. A frame without maxLevels reads as 20.
 {
   "type": "BOOK",
   "bestBid": 1500000,
   "bestAsk": -1,
+  "maxLevels": 60,
   "bids": [[1500000, 10]],
   "asks": [],
+  "lastSeq": 7,
   "timestamp": 123456789
 }
 
@@ -560,9 +564,10 @@ If every step behaves as above, the round-trip is proven end to end and Phase 5 
   high and low can legitimately disagree. Candle mode reads the bars slice, which is
   independent of the tape and holds 500 closed bars per size, which bounds how far a pan
   can go back.
-- **The heatmap holds 10 minutes and the top 20 levels.** Older columns drop off, a side
-  deeper than 20 populated levels is cut at its 20th (`beyond depth`), and levels more than
-  200 ticks from the mid are not kept.
+- **The heatmap holds 10 minutes and up to 100 levels a side.** Older columns drop off. A side
+  with at least `min(maxLevels, 100)` levels (cut by the venue at its cap or by the heatmap at
+  100) shows `beyond depth` past its deepest level, and levels more than 200 ticks from the mid
+  are not kept.
 - **No bar backfill.** Bars and VWAP start when the tab connects. The Phase 15 RESEND
   replay is the future route to backfilling them and is not wired into the terminal.
 - **Session stats are connect-anchored.** High, low, trade count, volume and the first-trade

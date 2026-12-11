@@ -128,7 +128,7 @@ on a one-cent tick (100 units).
 
 **Outbound side.** The outbound ring feeds the outbound recorder (the only writer of the recorded
 outbound stream, fail-stop on error), the WebSocket publisher and the trade logger. The snapshot
-ring carries depth (20 levels a side) to the publisher and `MarketDataService`. Publisher and logger
+ring carries depth (`BOOK_DEPTH_LEVELS` a side, 60 in production) to the publisher and `MarketDataService`. Publisher and logger
 errors are logged and never stall the engine.
 
 **Off the critical path.** RESEND, the Reporter and clearing each read the Archive recordings or the
@@ -570,11 +570,21 @@ malformed value refuses startup (exit 2) naming the variable.
 | `JOURNAL_SEGMENT_LENGTH` | `16777216` (16 MiB) | Archive segment file size; a power of two, at least the term length (preallocated) |
 | `ENGINE_IDLE_STRATEGY` | `backoff` | how the engine agent waits: `backoff`, `sleeping`, `yielding` or `busy-spin` (benchmarks only) |
 | `JOURNAL_ARCHIVE_THREADING` | `shared` | Archive threads: `shared` (one) or `dedicated` (three) |
+| `BOOK_DEPTH_LEVELS` | `500` | levels a side in each BOOK frame, 20 to 1,000; production `60` (see below) |
 
 Test-only variables, read by the test suite and never by the venue: `TEST_DB_URL`, `TEST_DB_USER`,
 `TEST_DB_PASSWORD`. They must point at `exchange_test`; the suite refuses to clean any database whose
 server-reported name is not exactly `exchange_test`. With `TEST_DB_URL` unset the database test
 classes are skipped and the skip is reported.
+
+**Book depth.** `BOOK_DEPTH_LEVELS` caps the levels a side the snapshot ring carries and every BOOK
+frame sends, best first; a deeper side keeps its best levels and drops the rest. Each slot of the ring is preallocated
+at the cap at startup (about 16.5 MB for the 1,024 slots at 500, about 0.8 MB at 20), so publishing a
+snapshot still allocates nothing, and the work per snapshot follows the levels actually copied, not the
+cap. Production runs `60` (`credo.env`), a little above the bots' 45-level ladder, which bounds the
+frame one participant can force by resting a very deep book (about 1.85 KB a frame); the code default
+`500` carries full depth for development. The value is read at startup: changing it on the server takes
+effect when the exchange restarts, with no new image.
 
 **The JVM flag.** Agrona needs `--add-exports java.base/jdk.internal.misc=ALL-UNNAMED` on every JVM
 that runs the venue, on JDK 21 and 25 alike. Without it the first buffer access fails with
@@ -616,7 +626,8 @@ section is the overview.
   - `migrate`, a one-shot `db.MigrateCommand` that must exit 0 before the venue starts (the venue only validates);
   - `exchange`, the image `credo-exchange:<first 12 hex of the commit>`, with its embedded Aeron media driver and
     Archive, the journal and snapshots on `/srv/credo/data`, publishing only `127.0.0.1:8080`;
-  - `bots`, the same image running the five strategies, at the fixed address `172.30.0.10`.
+  - `bots`, the same image running the five strategies, at the fixed address `172.30.0.10` (how they quote, their
+    settings and the soak harness: [`app/backend/BotsREADME.md`](app/backend/BotsREADME.md)).
 - Exactly one exchange instance ever exists: no replicas, and a deploy stops the old venue (graceful shutdown,
   snapshot) before the new one recovers. The firewall allows 22, 80 and 443 only.
 
@@ -827,7 +838,7 @@ logged and dropped.
 
 ```json
 {"type":"EXEC","seq":7,"execType":"ORDER_PARTIALLY_FILLED","orderId":1006,"tradeId":1,"price":1510000,"filledQuantity":15,"remainingQuantity":5,"aggressorOrderId":1006,"passiveOrderId":1003,"aggressorSide":"BUY","aggressorParticipantId":1,"passiveParticipantId":1,"timestamp":1794253914685663800}
-{"type":"BOOK","bestBid":1490000,"bestAsk":1510000,"bids":[[1490000,20],[1480000,30]],"asks":[[1510000,20],[1520000,10]],"lastSeq":8,"timestamp":1794253914685663700}
+{"type":"BOOK","bestBid":1490000,"bestAsk":1510000,"maxLevels":60,"bids":[[1490000,20],[1480000,30]],"asks":[[1510000,20],[1520000,10]],"lastSeq":8,"timestamp":1794253914685663700}
 {"type":"SESSION","seq":19,"state":"OPEN","businessDate":20261110,"timestamp":1794254415957247200}
 {"type":"RESEND_COMPLETE","fromSeq":17,"toSeq":20,"count":4}
 {"type":"RESEND_REJECTED","fromSeq":17,"reason":"BUSY"}
@@ -837,7 +848,11 @@ logged and dropped.
   `ORDER_PARTIALLY_FILLED`, `ORDER_CANCELLED`, `ORDER_REJECTED`, `ORDER_EXPIRED`. One EXEC per trade,
   naming the aggressor; the passive order gets no EXEC of its own.
 - **BOOK** is sent on connect (the cached latest book) and after every command; `lastSeq` is the last
-  EXEC seq it reflects.
+  EXEC seq it reflects. Every BOOK frame is a **full snapshot** of the book to the venue's depth cap,
+  never an update: a client replaces its book wholesale. `maxLevels` is that cap (`BOOK_DEPTH_LEVELS`),
+  so a side with fewer levels is the whole side, and a side with exactly `maxLevels` may have been cut.
+  A client that meets a frame without `maxLevels` (a venue before P22-6) reads it as 20. BOOK frames are
+  not journaled and not replayed by RESEND.
 - **FIX** (`{"type":"FIX","direction":"INBOUND","raw":...,"seqNum":N,"timestamp":T}`) echoes, to the
   sending channel only, the exact FIX bytes the parser consumed, SOH delimiters included.
 - **SESSION** carries `SESSION_OPENED` and `SESSION_CLOSED` with their seq; EXEC and SESSION share one
@@ -1121,11 +1136,11 @@ app/
 │       │   ├── net/                 WebSocketServer, HttpRouter (/ws, /health, /api), frame handler, ResendService
 │       │   ├── publisher/           WebSocketPublisher, ExecutionFrames, TradeLogger
 │       │   ├── market/              MarketDataService
-│       │   ├── participant/         simple bot participants that connect over WebSocket
+│       │   ├── participant/         the five bots, ordinary participants over WebSocket (see app/backend/BotsREADME.md)
 │       │   └── util/                EpochNanoClock, FailStop, VenueStatus, BookFrameCache, status views
 │       ├── main/resources/
 │       │   ├── sbe/                 exchange-schema.xml (journal), snapshot-schema.xml
-│       │   └── db/migration/        V1 to V8
+│       │   └── db/migration/        V1 to V9
 │       └── test/java/               unit, integration, database and benchmark sources
 └── frontend/                        Vite and React participant terminal (independent build)
 ```
