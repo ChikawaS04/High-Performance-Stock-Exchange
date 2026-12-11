@@ -31,12 +31,19 @@
     date whose SESSION_CLOSE requested this snapshot (-1 for every other snapshot). Retention counts
     closed business days by the close snapshots and takes its window start from them. Version 0 and
     1 snapshots decode with these at -1.
+    Version 3 (P23-1, market by order) adds publicRef to RestingOrder with sinceVersion="3", after the
+    enums so a version 2 order block is a prefix: the order's public reference, the inbound seq of its
+    NEW command (positive), or -1 for an order that never had one. A version 2 snapshot carries no
+    reference, so decode assigns each of its orders a stand-in, -2, -3, -4 and so on in restore order:
+    negative, so it can never equal an inbound seq, and never -1. Stand-ins are written back as they are
+    in every later version 3 snapshot, so this happens once, at the first start of a version 3 build.
+    A build older than version 3 refuses a version 3 snapshot as newer than itself.
 -->
 <sbe:messageSchema xmlns:sbe="http://fixprotocol.io/2016/sbe"
                    package="codec.snapshot"
                    id="2"
-                   version="2"
-                   semanticVersion="16.7"
+                   version="3"
+                   semanticVersion="23.1"
                    description="High Performance Stock Exchange engine snapshot"
                    byteOrder="littleEndian">
     <types>
@@ -118,5 +125,7 @@
         <field name="status" id="10" type="StatusCode"/>
         <field name="tif" id="11" type="TimeInForceCode"/>
         <field name="ordType" id="12" type="OrdTypeCode"/>
+        <field name="publicRef" id="13" type="int64" sinceVersion="3"
+               description="The public order reference (P23-1): the NEW's inbound seq, a stand-in of -2 or below, or -1"/>
     </sbe:message>
 </sbe:messageSchema>

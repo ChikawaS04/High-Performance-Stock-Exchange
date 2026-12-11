@@ -5,6 +5,8 @@ import com.lmax.disruptor.RingBuffer;
 import event.BookSnapshotEvent;
 import event.ExecutionEvent;
 import event.ExecutionEventType;
+import event.L3Event;
+import event.L3EventType;
 import event.OrderEvent;
 import model.Order;
 import model.OrdType;
@@ -59,8 +61,19 @@ import java.util.concurrent.atomic.AtomicLong;
  * other command. The outcome depends only on the command and this state, so replay reproduces it.
  * Other threads read the state through {@link #sessionWord()}, which this thread publishes in one
  * atomic store so it can never tear.
+ *
+ * P23-1 market by order. With an L3 ring wired, the handler is also the engine's
+ * {@link DisplayedBookListener} and the L3 ring's sole producer: every displayed-book change becomes one
+ * {@link L3Event}. A NEW's order gets its public reference here, the command's inbound seq (D2). No L3
+ * event is published during replay; {@link #endReplay} publishes RESET and then one ADD per lit resting
+ * order in queue order, so RESET is always the first L3 event (amendment c). A handler driven without
+ * replay publishes the same image before its first command. Each L3 event carries the seq of the
+ * execution report of the same change ({@link L3Event#execSeq}): the engine fires adds and executes after
+ * the ACCEPTED or fill they belong to, and the delete a cancel causes is held until the ORDER_CANCELLED is
+ * published, then released with that seq.
  */
-public final class MatchingEngineHandler implements EventHandler<OrderEvent>, CommandHandler, ExecutionListener {
+public final class MatchingEngineHandler
+        implements EventHandler<OrderEvent>, CommandHandler, ExecutionListener, DisplayedBookListener {
 
     /** Demo simplification: the FIX subset carries no participant; the gateway is stateless. */
     public static final long GATEWAY_PARTICIPANT_ID = 1L;
@@ -70,6 +83,24 @@ public final class MatchingEngineHandler implements EventHandler<OrderEvent>, Co
     private final RingBuffer<ExecutionEvent> outbound;
     /** Nullable: null means "no depth feed wired" (pre-Phase-4 callers, engine-only tests). */
     private final RingBuffer<BookSnapshotEvent> snapshots;
+    /** Nullable: null means no L3 consumer is wired, and no L3 event is published (P23-1). */
+    private final RingBuffer<L3Event> l3;
+
+    /** True once the L3 image (RESET and the resting lit orders) has been published. */
+    private boolean l3Imaged;
+
+    /** Reference source for a NEW with no journal behind it (tests, benchmarks): never used live. */
+    private long unjournaledRef;
+
+    /** A cancel's displayed delete, held until its ORDER_CANCELLED has a seq (amendment d). */
+    private boolean deletePending;
+    private long pendingDeleteRef;
+    private Side pendingDeleteSide;
+    private long pendingDeletePrice;
+    private long pendingDeleteQty;
+
+    /** Publishes each resting lit order as an image ADD; allocated once. */
+    private final RestingOrderVisitor imageWriter = this::publishImageAdd;
 
     /** Timestamp of the command being processed; stamps every EXEC and the BOOK it causes. */
     private long commandTimestamp;
@@ -115,9 +146,24 @@ public final class MatchingEngineHandler implements EventHandler<OrderEvent>, Co
     public MatchingEngineHandler(MatchingEngine engine,
                                  RingBuffer<ExecutionEvent> outbound,
                                  RingBuffer<BookSnapshotEvent> snapshots) {
+        this(engine, outbound, snapshots, null);
+    }
+
+    /**
+     * Phase 23 form: also the L3 ring (P23-1). A non-null ring makes this handler the engine's
+     * displayed-book listener; null publishes no L3 event, exactly as the three-ring form.
+     */
+    public MatchingEngineHandler(MatchingEngine engine,
+                                 RingBuffer<ExecutionEvent> outbound,
+                                 RingBuffer<BookSnapshotEvent> snapshots,
+                                 RingBuffer<L3Event> l3) {
         this.engine = engine;
         this.outbound = outbound;
         this.snapshots = snapshots;
+        this.l3 = l3;
+        if (l3 != null) {
+            engine.setDisplayedBookListener(this);
+        }
     }
 
     /** Outbound seq of the last published execution event; 0 before the first. */
@@ -240,6 +286,7 @@ public final class MatchingEngineHandler implements EventHandler<OrderEvent>, Co
         this.publishFloor = lastSeq;
         this.expectedAtFloor = null;
         this.replaying = false;
+        publishL3Image();
         if (publishBook) {
             publishSnapshot();
         }
@@ -267,6 +314,9 @@ public final class MatchingEngineHandler implements EventHandler<OrderEvent>, Co
     /** The journaled form: every event this command causes carries {@code seq} (P15-10). */
     @Override
     public void onCommand(OrderEvent event, long seq) {
+        if (l3 != null && !l3Imaged && !replaying) {
+            publishL3Image();   // a handler never put through replay: the image comes before any change
+        }
         commandSeq = seq;
         commandTimestamp = event.timestamp;
         process(event);
@@ -286,6 +336,7 @@ public final class MatchingEngineHandler implements EventHandler<OrderEvent>, Co
                 boolean cancelled = engine.cancelOrder(event.originalOrderId);
                 publish(cancelled ? ExecutionEventType.ORDER_CANCELLED : ExecutionEventType.ORDER_REJECTED,
                         event.originalOrderId, NA, NA, NA, NA, NA, NA, null, NA, NA, (int) NA);
+                releasePendingDelete();   // the L3 DELETE, now that its ORDER_CANCELLED has a seq
                 return;
             case SESSION_OPEN:
                 openSession(event);
@@ -374,6 +425,9 @@ public final class MatchingEngineHandler implements EventHandler<OrderEvent>, Co
             publish(ExecutionEventType.ORDER_REJECTED, event.orderId, NA, NA, NA, NA, NA, NA, null, NA, NA, (int) NA);
             return;
         }
+        // D2: the public reference is the NEW's inbound seq. Live and replayed commands both carry it, so
+        // replay assigns the same references. With no journal (seq -1) a local counter keeps them unique.
+        order.assignPublicRef(commandSeq > 0 ? commandSeq : ++unjournaledRef);
 
         engine.addOrder(order);   // drives matching; fires onFill / onAccepted below
     }
@@ -404,6 +458,83 @@ public final class MatchingEngineHandler implements EventHandler<OrderEvent>, Co
         // ORDER_EXPIRED carries the order id and the quantity that expired unexecuted in
         // remainingQuantity; every other field is the NA sentinel (Phase 14 D5, SRS §3.4).
         publish(ExecutionEventType.ORDER_EXPIRED, orderId, NA, NA, NA, expiredQuantity, NA, NA, null, NA, NA, (int) NA);
+    }
+
+    // --- DisplayedBookListener: fired synchronously by the engine (P23-1) ---
+
+    @Override
+    public void onDisplayedAdd(long ref, Side side, long price, long displayQty) {
+        if (l3 == null || replaying) return;
+        // Fired after the ACCEPTED (a rest) or the fill (an iceberg refresh) it belongs to: lastSeq is that report.
+        publishL3(L3EventType.ADD, ref, side, price, displayQty, NA, lastSeq, commandSeq);
+    }
+
+    @Override
+    public void onDisplayedExecute(long ref, Side side, long price, long executedQty, long tradeId) {
+        if (l3 == null || replaying) return;
+        publishL3(L3EventType.EXECUTE, ref, side, price, executedQty, tradeId, lastSeq, commandSeq);
+    }
+
+    @Override
+    public void onDisplayedDelete(long ref, Side side, long price, long displayQty) {
+        if (l3 == null || replaying) return;
+        // Fired inside cancelOrder, before the ORDER_CANCELLED exists: held until it has a seq.
+        if (deletePending) {
+            throw new IllegalStateException("Second displayed delete in one cancel, ref " + ref);
+        }
+        deletePending = true;
+        pendingDeleteRef = ref;
+        pendingDeleteSide = side;
+        pendingDeletePrice = price;
+        pendingDeleteQty = displayQty;
+    }
+
+    private void releasePendingDelete() {
+        if (!deletePending) return;
+        deletePending = false;
+        publishL3(L3EventType.DELETE, pendingDeleteRef, pendingDeleteSide, pendingDeletePrice, pendingDeleteQty,
+                NA, lastSeq, commandSeq);
+        pendingDeleteSide = null;
+    }
+
+    /**
+     * The L3 image: RESET, then one ADD per resting lit order in queue order (bids best-first, then asks),
+     * each carrying the current last execution seq. Published once, at {@link #endReplay} or before the
+     * first command of a handler never put through replay. Iterates the book like a snapshot does; runs
+     * only at start-up, never per command.
+     */
+    private void publishL3Image() {
+        if (l3 == null) return;
+        publishL3(L3EventType.RESET, NA, null, NA, NA, NA, lastSeq, NA);
+        engine.visitDisplayed(imageWriter);
+        l3Imaged = true;
+    }
+
+    /** One image ADD: a resting lit order as it stands, tied to the last execution seq. */
+    private void publishImageAdd(Order order, boolean pegged) {
+        publishL3(L3EventType.ADD, order.getPublicRef(), order.getSide(), order.getPrice(),
+                order.getVisibleQty(), NA, lastSeq, NA);
+    }
+
+    /** The single L3 publish point: writes every field (slot-reuse discipline). */
+    private void publishL3(L3EventType type, long ref, Side side, long price, long qty, long tradeId,
+                           long execSeq, long causeSeq) {
+        long slot = l3.next();
+        try {
+            L3Event e = l3.get(slot);
+            e.type         = type;
+            e.ref          = ref;
+            e.side         = side;
+            e.price        = price;
+            e.qty          = qty;
+            e.tradeId      = tradeId;
+            e.execSeq      = execSeq;
+            e.businessDate = businessDate;
+            e.timestamp    = commandTimestamp;
+            e.commandSeq   = causeSeq;
+        } finally {
+            l3.publish(slot);
+        }
     }
 
     // --- single outbound publish point: writes EVERY field (slot-reuse discipline) ---

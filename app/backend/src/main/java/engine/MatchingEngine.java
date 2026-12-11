@@ -23,6 +23,9 @@ public class MatchingEngine implements BookView {
 
     private ExecutionListener executionListener = ExecutionListener.NO_OP;
 
+    /** Told of every displayed-book change (P23-1); NO_OP unless an L3 consumer is wired. */
+    private DisplayedBookListener displayedBookListener = DisplayedBookListener.NO_OP;
+
     /**
      * The next trade id to assign (D2, SRS §3.3). Engine state, never shared: it is part of every
      * snapshot (P15-5) and replaces the former JVM-global counter, so two engines fed the same
@@ -33,6 +36,26 @@ public class MatchingEngine implements BookView {
     /** Wire the outbound adapter in Step 7.5; defaults to NO_OP for the console/demo path. */
     public void setExecutionListener(ExecutionListener listener) {
         this.executionListener = (listener == null) ? ExecutionListener.NO_OP : listener;
+    }
+
+    /** Wire the displayed-book (L3) listener (P23-1); null restores the no-op. */
+    public void setDisplayedBookListener(DisplayedBookListener listener) {
+        this.displayedBookListener = (listener == null) ? DisplayedBookListener.NO_OP : listener;
+    }
+
+    /**
+     * Hands every resting LIT order to {@code visitor} in queue order: bids best-first, each level
+     * front to back, then asks the same way. Pegs are never displayed and are not visited. The L3 image
+     * the handler publishes at the end of recovery (P23-1). Engine thread only; allocates iterators
+     * like {@link #visitResting}, and runs only then.
+     */
+    public void visitDisplayed(RestingOrderVisitor visitor) {
+        for (Deque<Order> level : bids.values()) {
+            for (Order o : level) visitor.onRestingOrder(o, false);
+        }
+        for (Deque<Order> level : asks.values()) {
+            for (Order o : level) visitor.onRestingOrder(o, false);
+        }
     }
 
     /** The trade id the next fill will carry. */
@@ -172,6 +195,7 @@ public class MatchingEngine implements BookView {
                     buyOrder.getParticipantID(),
                     askOrder.getParticipantID()
             );
+            displayedBookListener.onDisplayedExecute(askOrder.getPublicRef(), Side.SELL, askPrice, quantityMatched, tradeID);
 
             if (askOrder.getQuantity() == 0) {
                 bestAskQueue.removeFirst();
@@ -185,6 +209,8 @@ public class MatchingEngine implements BookView {
                 bestAskQueue.pollFirst();
                 askOrder.refreshDisplay();
                 bestAskQueue.addLast(askOrder);
+                // The same order, so the same reference, now at the back with a fresh tip (P23-1).
+                displayedBookListener.onDisplayedAdd(askOrder.getPublicRef(), Side.SELL, askPrice, askOrder.getVisibleQty());
             }
         }
     }
@@ -215,6 +241,7 @@ public class MatchingEngine implements BookView {
                     sellOrder.getParticipantID(),
                     bidOrder.getParticipantID()
             );
+            displayedBookListener.onDisplayedExecute(bidOrder.getPublicRef(), Side.BUY, bidPrice, quantityMatched, tradeID);
 
             if (bidOrder.getQuantity() == 0) {
                 bestBidQueue.removeFirst();
@@ -228,6 +255,8 @@ public class MatchingEngine implements BookView {
                 bestBidQueue.pollFirst();
                 bidOrder.refreshDisplay();
                 bestBidQueue.addLast(bidOrder);
+                // The same order, so the same reference, now at the back with a fresh tip (P23-1).
+                displayedBookListener.onDisplayedAdd(bidOrder.getPublicRef(), Side.BUY, bidPrice, bidOrder.getVisibleQty());
             }
         }
     }
@@ -355,6 +384,9 @@ public class MatchingEngine implements BookView {
             if (tif == TimeInForce.GTC) {
                 addToBook((order.getSide() == Side.BUY) ? bids : asks, order);
                 executionListener.onAccepted(order.getOrderID(), order.getSide(), order.getPrice(), order.getQuantity());
+                // After the ACCEPTED, so the L3 add can name the report it belongs to (P23-1 amendment d).
+                displayedBookListener.onDisplayedAdd(order.getPublicRef(), order.getSide(), order.getPrice(),
+                        order.getVisibleQty());
             } else {
                 order.expire();
                 executionListener.onExpired(order.getOrderID(), order.getQuantity());
@@ -503,6 +535,8 @@ public class MatchingEngine implements BookView {
                 queue.remove(order);
                 if (queue.isEmpty()) book.remove(order.getPrice());
             }
+            displayedBookListener.onDisplayedDelete(order.getPublicRef(), order.getSide(), order.getPrice(),
+                    order.getVisibleQty());
         }
         return true;
     }

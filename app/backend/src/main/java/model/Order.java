@@ -13,6 +13,13 @@ public class Order {
     private int peak;         // iceberg display size (FIX 111 MaxFloor); 0 = not an iceberg (Phase 14)
     private int visibleQty;   // currently displayed slice; always == quantity for a plain order
     private OrdType ordType;  // LIMIT or PEG_MID (FIX 40); a peg carries price == Prices.NA (Phase 14)
+    private long publicRef = NO_REF;   // public order reference (P23-1, D2); NO_REF until assigned
+
+    /**
+     * The public reference of an order that has none yet (P23-1). A real reference is the inbound
+     * seq of the order's NEW command (positive); a stand-in from a schema 2 snapshot is -2 or below.
+     */
+    public static final long NO_REF = -1L;
 
     /**
      * Legacy constructor (pre-Phase-14). Kept so no existing caller or test changes
@@ -135,6 +142,19 @@ public class Order {
      */
     public static Order restore(long orderID, long timeStamp, Side side, int quantity, long price, Status status,
                                 long participantID, TimeInForce tif, int peak, int visibleQty, OrdType ordType) {
+        return restore(orderID, timeStamp, side, quantity, price, status, participantID, tif, peak, visibleQty,
+                ordType, NO_REF);
+    }
+
+    /**
+     * As {@link #restore(long, long, Side, int, long, Status, long, TimeInForce, int, int, OrdType)}, with the
+     * order's public reference (P23-1, snapshot schema 3). {@link #NO_REF} restores an order without one; 0 is
+     * never a reference and is rejected.
+     */
+    public static Order restore(long orderID, long timeStamp, Side side, int quantity, long price, Status status,
+                                long participantID, TimeInForce tif, int peak, int visibleQty, OrdType ordType,
+                                long publicRef) {
+        if (publicRef == 0) { throw new IllegalArgumentException("A public reference is never 0"); }
         if (orderID <= 0) { throw new IllegalArgumentException("Order ID must be positive: " + orderID); }
         if (timeStamp <= 0) { throw new IllegalArgumentException("Timestamp must be positive: " + timeStamp); }
         if (participantID <= 0) { throw new IllegalArgumentException("Participant ID must be positive: " + participantID); }
@@ -161,7 +181,26 @@ public class Order {
             if (price != Prices.NA) { throw new IllegalArgumentException("A midpoint peg order carries no price: " + price); }
             if (peak != 0) { throw new IllegalArgumentException("A midpoint peg order cannot be an iceberg"); }
         }
-        return new Order(orderID, timeStamp, side, quantity, price, status, participantID, tif, peak, visibleQty, ordType);
+        Order restored = new Order(orderID, timeStamp, side, quantity, price, status, participantID, tif, peak,
+                visibleQty, ordType);
+        restored.publicRef = publicRef;
+        return restored;
+    }
+
+    /**
+     * Sets the order's public reference, once (P23-1, D2). The handler assigns the inbound seq of the order's
+     * NEW command before the order reaches the engine; L3 events name the order only by this value, never by
+     * its order id.
+     *
+     * @throws IllegalArgumentException for {@link #NO_REF} or 0, which are never references
+     * @throws IllegalStateException    if the order already has one
+     */
+    public void assignPublicRef(long ref) {
+        if (ref == NO_REF || ref == 0) { throw new IllegalArgumentException("Not a public reference: " + ref); }
+        if (this.publicRef != NO_REF) {
+            throw new IllegalStateException("Order " + orderID + " already has public reference " + publicRef);
+        }
+        this.publicRef = ref;
     }
 
     public void fill(int fillQty) {
@@ -211,6 +250,7 @@ public class Order {
     public int getPeak() { return peak; }
     public int getVisibleQty() { return visibleQty; }
     public OrdType getOrdType() { return ordType; }
+    public long getPublicRef() { return publicRef; }
 
     @Override
     public String toString() {

@@ -32,4 +32,26 @@ public final class SnapshotFiles {
         file.put(body).putLong(body.length).putInt((int) crc.getValue());
         return file.array();
     }
+
+    /**
+     * A version 3 snapshot body as version 2 wrote it (P23-1): version 2 in the root header, and every
+     * RestingOrder without its trailing public reference, at version 2 with the shorter block. The root
+     * block is the same in both versions.
+     */
+    public static byte[] asVersion2Body(byte[] v3Body) {
+        int orders = (v3Body.length - SnapshotCodec.HEADER_LENGTH) / SnapshotCodec.ORDER_LENGTH;
+        int v2Order = MESSAGE_HEADER + SnapshotCodec.V2_ORDER_BLOCK_LENGTH;
+        byte[] body = new byte[SnapshotCodec.HEADER_LENGTH + orders * v2Order];
+        System.arraycopy(v3Body, 0, body, 0, SnapshotCodec.HEADER_LENGTH);
+        ByteBuffer out = ByteBuffer.wrap(body).order(ByteOrder.LITTLE_ENDIAN);
+        out.putShort(6, (short) 2);                                                  // root version
+        for (int i = 0; i < orders; i++) {
+            int from = SnapshotCodec.HEADER_LENGTH + i * SnapshotCodec.ORDER_LENGTH;
+            int to = SnapshotCodec.HEADER_LENGTH + i * v2Order;
+            System.arraycopy(v3Body, from, body, to, v2Order);                       // the reference is last: dropped
+            out.putShort(to, (short) SnapshotCodec.V2_ORDER_BLOCK_LENGTH);           // blockLength
+            out.putShort(to + 6, (short) 2);                                         // version
+        }
+        return body;
+    }
 }

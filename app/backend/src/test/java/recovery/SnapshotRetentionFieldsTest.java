@@ -58,7 +58,7 @@ class SnapshotRetentionFieldsTest {
         int length = new SnapshotCodec().encode(buffer, engine, 42L, 4_096L, 7L, 99L, 1L, false, -1, DAY,
                 Sessions.symbol(), 8L, 12_345L, DAY);
         RestoredSnapshot s = SnapshotCodec.decode(buffer, length);
-        assertEquals(2, s.schemaVersion());
+        assertEquals(3, s.schemaVersion());   // P23-1: written at the current schema version
         assertEquals(8L, s.outboundRecordingId());
         assertEquals(12_345L, s.outboundPosition());
         assertEquals(DAY, s.closeDate());

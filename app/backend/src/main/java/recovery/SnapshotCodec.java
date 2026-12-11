@@ -42,6 +42,10 @@ import java.util.Set;
  *
  * Decode validates everything before returning, and builds every {@link Order} through
  * {@link Order#restore}, so a snapshot that decodes is one recovery can apply without failing.
+ *
+ * Version 3 (P23-1) writes each order's public reference. Decoding an older snapshot gives its orders
+ * stand-in references ({@link #standInRef}) in restore order, so the same file always restores the same
+ * references, and the next snapshot writes them back unchanged.
  */
 public final class SnapshotCodec {
 
@@ -56,6 +60,18 @@ public final class SnapshotCodec {
     static final int V0_BLOCK_LENGTH = 7 * Long.BYTES;
     /** Bytes each order occupies. */
     static final int ORDER_LENGTH = MessageHeaderEncoder.ENCODED_LENGTH + RestingOrderEncoder.BLOCK_LENGTH;
+
+    /** The RestingOrder block before version 3 (P23-1): every field but the public reference. */
+    static final int V2_ORDER_BLOCK_LENGTH = RestingOrderEncoder.BLOCK_LENGTH - Long.BYTES;
+
+    /**
+     * The stand-in public reference of the order at {@code index} in restore order, for a snapshot written
+     * before version 3 (P23-1): -2, -3, -4 and so on. Negative, so it can never equal an inbound seq, which
+     * starts at 1; never -1 ({@link Order#NO_REF}).
+     */
+    static long standInRef(long index) {
+        return -2L - index;
+    }
 
     /** The version 1 root block (P15-8): version 0 plus the session state. */
     static final int V1_BLOCK_LENGTH = V0_BLOCK_LENGTH + 2 * Integer.BYTES + 1 + 8;
@@ -141,7 +157,8 @@ public final class SnapshotCodec {
                     .side(o.getSide() == Side.BUY ? SideCode.BUY : SideCode.SELL)
                     .status(toCode(o.getStatus()))
                     .tif(toCode(o.getTimeInForce()))
-                    .ordType(o.getOrdType() == OrdType.PEG_MID ? OrdTypeCode.PEG_MID : OrdTypeCode.LIMIT);
+                    .ordType(o.getOrdType() == OrdType.PEG_MID ? OrdTypeCode.PEG_MID : OrdTypeCode.LIMIT)
+                    .publicRef(o.getPublicRef());
             offset += ORDER_LENGTH;
             count++;
         }
@@ -175,9 +192,12 @@ public final class SnapshotCodec {
         EngineSnapshotDecoder snapshot = new EngineSnapshotDecoder()
                 .wrap(buffer, MessageHeaderDecoder.ENCODED_LENGTH, header.blockLength(), header.version());
 
+        // Orders gained the public reference at version 3 (P23-1); an older order block is shorter.
+        final int orderBlock = (header.version() >= 3) ? RestingOrderDecoder.BLOCK_LENGTH : V2_ORDER_BLOCK_LENGTH;
+        final int orderLength = MessageHeaderDecoder.ENCODED_LENGTH + orderBlock;
         long orderCount = snapshot.orderCount();
         int ordersStart = MessageHeaderDecoder.ENCODED_LENGTH + header.blockLength();
-        if (orderCount < 0 || orderCount > (length - ordersStart) / ORDER_LENGTH) {
+        if (orderCount < 0 || orderCount > (length - ordersStart) / orderLength) {
             throw new InvalidSnapshotException("order count " + orderCount + " cannot fit a body of "
                     + length + " bytes");
         }
@@ -222,15 +242,16 @@ public final class SnapshotCodec {
 
         List<RestoredSnapshot.RestoredOrder> orders = new ArrayList<>((int) orderCount);
         Set<Long> ids = new HashSet<>();
+        Set<Long> refs = new HashSet<>();
         RestingOrderDecoder order = new RestingOrderDecoder();
         int offset = ordersStart;
         LocationCode previous = LocationCode.BID;
         for (long i = 0; i < orderCount; i++) {
-            if (offset + ORDER_LENGTH > length) {
+            if (offset + orderLength > length) {
                 throw new InvalidSnapshotException("order " + i + " runs past the end of the body");
             }
             header.wrap(buffer, offset);
-            checkHeader(header, RestingOrderDecoder.TEMPLATE_ID, RestingOrderDecoder.BLOCK_LENGTH);
+            checkHeader(header, RestingOrderDecoder.TEMPLATE_ID, orderBlock);
             if (offset + MessageHeaderDecoder.ENCODED_LENGTH + header.blockLength() > length) {
                 throw new InvalidSnapshotException("order " + i + " runs past the end of the body");
             }
@@ -252,16 +273,21 @@ public final class SnapshotCodec {
             if (ordType != null && (ordType == OrdType.PEG_MID) != pegged) {
                 throw new InvalidSnapshotException("order " + order.orderId() + " of type " + ordType + " in " + location);
             }
+            // P23-1: the public reference, or a stand-in for an order written before version 3.
+            long publicRef = (header.version() >= 3) ? order.publicRef() : standInRef(i);
             Order restored;
             try {
                 restored = Order.restore(order.orderId(), order.timeStamp(), side, order.quantity(), order.price(),
                         toStatus(order.status()), order.participantId(), toTif(order.tif()), order.peak(),
-                        order.visibleQty(), ordType);
+                        order.visibleQty(), ordType, publicRef);
             } catch (IllegalArgumentException e) {
                 throw new InvalidSnapshotException("order " + order.orderId() + ": " + e.getMessage(), e);
             }
             if (!ids.add(restored.getOrderID())) {
                 throw new InvalidSnapshotException("duplicate order id " + restored.getOrderID());
+            }
+            if (publicRef != Order.NO_REF && !refs.add(publicRef)) {
+                throw new InvalidSnapshotException("duplicate public reference " + publicRef);
             }
             orders.add(new RestoredSnapshot.RestoredOrder(restored, pegged));
         }

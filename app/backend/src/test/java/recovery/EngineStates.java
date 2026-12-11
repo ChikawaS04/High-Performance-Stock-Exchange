@@ -34,6 +34,7 @@ public final class EngineStates {
                 + " status=" + o.getStatus()
                 + " tif=" + o.getTimeInForce()
                 + " type=" + o.getOrdType()
-                + " participant=" + o.getParticipantID();
+                + " participant=" + o.getParticipantID()
+                + " ref=" + o.getPublicRef();   // P23-1: references survive snapshot and replay
     }
 }
