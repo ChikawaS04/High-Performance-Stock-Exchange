@@ -19,7 +19,15 @@
  */
 
 import { NA, SYMBOL } from "./messages";
-import type { CancelOrderFrame, ClientFrame, NewOrderFrame, OrderIntent } from "./messages";
+import type {
+    CancelOrderFrame,
+    ClientFrame,
+    L3ClientFrame,
+    L3SubscribeFrame,
+    L3UnsubscribeFrame,
+    NewOrderFrame,
+    OrderIntent,
+} from "./messages";
 
 function requirePositiveInt(value: number, label: string): void {
     if (!Number.isSafeInteger(value) || value <= 0) {
@@ -97,5 +105,21 @@ export function cancelOrderFrame(clOrdId: number, origClOrdId: number): CancelOr
 }
 
 export function serializeClientFrame(frame: ClientFrame): string {
+    return JSON.stringify(frame);
+}
+
+/**
+ * The L3 channel's client frames (P23-3). They carry no id and never touch the
+ * ClOrdID source or the FIX MsgSeqNum: they are not orders.
+ */
+export function l3SubscribeFrame(): L3SubscribeFrame {
+    return { type: "L3_SUBSCRIBE" };
+}
+
+export function l3UnsubscribeFrame(): L3UnsubscribeFrame {
+    return { type: "L3_UNSUBSCRIBE" };
+}
+
+export function serializeL3ClientFrame(frame: L3ClientFrame): string {
     return JSON.stringify(frame);
 }
