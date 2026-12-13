@@ -37,6 +37,23 @@
  * while not following; it, or coming to rest within one row of centre, resumes
  * following.
  *
+ * L3, market by order (P23-4, P23-5; Phase 23 D9): the same scroll and row model, one
+ * row per price level, so following, anchoring, windowing and Back to mid are the L2
+ * code unchanged. BookScroll is fed a BookState-shaped model built from the L3 levels
+ * (price and level total, l3View.ts) and only the row renderer changes: PRICE, then the
+ * level's orders as size cells in queue order (the first nearest the price), then SIZE,
+ * the level total. Cells are sized to their text with hairlines between them; when they
+ * do not all fit, the last visible cell reads +N and a tooltip lists the queue. How many
+ * fit is computed (fitCells) from widths the layout pass measures once from probe cells
+ * and one row's ORDERS track, never by measuring every row. Hovering a cell shows its
+ * size, its place in the queue and the size ahead. Own orders (refs from this terminal's
+ * ORDER_ACCEPTEDs, passed in as ownRefs) are outlined in the focus colour. The L3 view,
+ * own refs and the channel's acquire arrive as props: DepthLadder still owns no socket
+ * and reads no EXEC. Outside LIVE (l3Display): while connected, the live L2 levels in the
+ * L3 row model with an empty ORDERS track (the fallback never invents orders) and a
+ * status beside the title; while disconnected, the last LIVE L3 book frozen, or the
+ * frozen L2 fallback when there was none. The spread / mid / last bar always reads BOOK.
+ *
  * Bar scaling: SHARED max across both sides of the full book (P9-2), the scale the
  * DepthCurve uses too. buildLadder exposes the raw 0..1 shadeFraction and a 0..100
  * widthPct; the component sizes the bar from widthPct.
@@ -48,7 +65,7 @@
  * each guarded before formatting.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, type Ref } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactElement, type Ref } from "react";
 
 import { cumulate, type CumLevel } from "../depth";
 import {
@@ -73,7 +90,22 @@ import {
 import { SETTING_KEYS } from "../settings/persist";
 import { usePersistentSetting } from "../settings/usePersistentSetting";
 import type { BookState } from "../state/reducer";
-import type { Level } from "../protocol/messages";
+import type { Level, Side } from "../protocol/messages";
+import type { L3Book, L3BookLevel } from "../state/l3";
+import {
+    cellTip,
+    fitCells,
+    groupInt,
+    INITIAL_L3_VIEW,
+    l3Display,
+    l3RowModel,
+    priceChars,
+    sizeChars,
+    queueTip,
+    sizesOf,
+    type CellGeometry,
+    type L3View,
+} from "../l3View";
 
 /** The row height before any row has been measured (terminal.css --depth-row-h). */
 const NOMINAL_ROW_H = 22;
@@ -181,6 +213,190 @@ function renderRow(row: LadderRow, side: "ask" | "bid") {
     );
 }
 
+/** The level at `index` of a side, or undefined (the fallback has none). */
+function levelAt(book: L3Book | null, side: "ask" | "bid", index: number): L3BookLevel | undefined {
+    if (book === null) return undefined;
+    return (side === "ask" ? book.asks : book.bids)[index];
+}
+
+/**
+ * Whether the own refs that touch a level differ between two sets: the only way a change
+ * of the own set (a new or finished own order) can change that level's cells.
+ */
+function ownChanged(level: L3BookLevel | undefined, a: ReadonlySet<number>, b: ReadonlySet<number>): boolean {
+    if (a === b || level === undefined) return false;
+    for (const [ref] of level.orders) if (a.has(ref) !== b.has(ref)) return true;
+    return false;
+}
+
+interface L3OrdersProps {
+    readonly level: L3BookLevel | undefined;
+    readonly cells: CellGeometry | null;
+    readonly ownRefs: ReadonlySet<number>;
+}
+
+/**
+ * A level's ORDERS track: its orders as size cells in queue order (the first nearest the
+ * price, then as many as fit, then +N). Empty for a fallback row (no level). Memoised on
+ * the level object (the L3 book shares every level an event did not touch), the fit
+ * geometry and the own refs touching the level (as-built item b), so a row whose bar or
+ * SIZE moved re-renders without rebuilding its cells.
+ */
+const L3Orders = memo(
+    function L3Orders({ level, cells, ownRefs }: L3OrdersProps) {
+        let content: ReactElement[] | null = null;
+        if (level !== undefined) {
+            const orders = level.orders;
+            const k = fitCells(sizesOf(orders), cells);
+            content = [];
+            for (let i = 0; i < k; i++) {
+                const [ref, qty] = orders[i]!;
+                content.push(
+                    <span
+                        key={ref}
+                        className={ownRefs.has(ref) ? "depth-ladder__cell depth-ladder__cell--own" : "depth-ladder__cell"}
+                        data-testid="l3-cell"
+                        data-ref={ref}
+                    >
+                        {qty}
+                    </span>,
+                );
+            }
+            if (k < orders.length) {
+                let hiddenOwn = false;
+                for (let i = k; i < orders.length && !hiddenOwn; i++) hiddenOwn = ownRefs.has(orders[i]![0]);
+                content.push(
+                    <span
+                        key="more"
+                        className={`depth-ladder__cell depth-ladder__cell--more${hiddenOwn ? " depth-ladder__cell--own" : ""}`}
+                        data-testid="l3-more"
+                        data-more="1"
+                    >
+                        {`+${orders.length - k}`}
+                    </span>,
+                );
+            }
+        }
+        return (
+            <span className="depth-ladder__orders" data-testid="l3-orders">
+                {content}
+            </span>
+        );
+    },
+    (a, b) => a.level === b.level && a.cells === b.cells && !ownChanged(b.level, a.ownRefs, b.ownRefs),
+);
+
+interface L3RowProps extends L3OrdersProps {
+    readonly side: "ask" | "bid";
+    readonly pricePx: number;
+    readonly qty: number;
+    readonly widthPct: number;
+}
+
+/**
+ * One L3 row (P23-4, D9): PRICE, the ORDERS track, and SIZE, the level total. Memoised
+ * on everything it reads (as-built item b): a level no event touched, with the same
+ * bar, SIZE, geometry and own refs, skips rendering entirely.
+ */
+const L3Row = memo(
+    function L3Row({ side, pricePx, qty, widthPct, level, cells, ownRefs }: L3RowProps) {
+        return (
+            <div
+                className={`depth-ladder__row depth-ladder__row--${side} depth-ladder__row--l3`}
+                data-testid={`${side}-row`}
+                data-side={side === "ask" ? "SELL" : "BUY"}
+                data-price={pricePx}
+            >
+                <div className="depth-ladder__bar" style={{ width: `${widthPct}%` }} aria-hidden="true" />
+                <span className="depth-ladder__price">{formatPrice(pricePx)}</span>
+                <L3Orders level={level} cells={cells} ownRefs={ownRefs} />
+                <span className="depth-ladder__qty">{qty}</span>
+            </div>
+        );
+    },
+    (a, b) =>
+        a.side === b.side &&
+        a.pricePx === b.pricePx &&
+        a.qty === b.qty &&
+        a.widthPct === b.widthPct &&
+        a.level === b.level &&
+        a.cells === b.cells &&
+        !ownChanged(b.level, a.ownRefs, b.ownRefs),
+);
+
+function renderL3Row(row: LadderRow, side: "ask" | "bid", level: L3BookLevel | undefined, cells: CellGeometry | null, ownRefs: ReadonlySet<number>) {
+    return (
+        <L3Row
+            key={row.pricePx}
+            side={side}
+            pricePx={row.pricePx}
+            qty={row.qty}
+            widthPct={row.widthPct}
+            level={level}
+            cells={cells}
+            ownRefs={ownRefs}
+        />
+    );
+}
+
+/** The column captions: Price / Size / Total (L1, L2) or Price / Orders / Size (L3, P23-4 amendment c). */
+function Head({ l3, headRef }: { readonly l3: boolean; readonly headRef?: Ref<HTMLDivElement> }) {
+    return l3 ? (
+        <div className="depth-ladder__head depth-ladder__head--l3" ref={headRef} aria-hidden="true">
+            <span className="depth-ladder__head-price">Price</span>
+            <span className="depth-ladder__head-orders">Orders</span>
+            <span className="depth-ladder__head-qty">Size</span>
+        </div>
+    ) : (
+        <div className="depth-ladder__head" ref={headRef} aria-hidden="true">
+            <span className="depth-ladder__head-price">Price</span>
+            <span className="depth-ladder__head-qty">Size</span>
+            <span className="depth-ladder__head-cum">Total</span>
+        </div>
+    );
+}
+
+/** The hover tooltip's content for a target, from the current book (null when it is gone). */
+function tipContent(target: TipTarget, book: L3Book, ownRefs: ReadonlySet<number>): ReactElement | null {
+    if (target.ref !== null) {
+        const tip = cellTip(book, target.ref, target.side, target.price, ownRefs);
+        if (tip === null) return null;
+        return (
+            <dl className="depth-ladder__tip-facts">
+                <dt>Size</dt>
+                <dd data-testid="tip-size">{groupInt(tip.qty)}</dd>
+                <dt>Queue</dt>
+                <dd data-testid="tip-queue">{`${tip.position} of ${tip.of}`}</dd>
+                <dt>Ahead</dt>
+                <dd data-testid="tip-ahead">{groupInt(tip.sizeAhead)}</dd>
+                {tip.own ? <dd className="depth-ladder__tip-own" data-testid="tip-own">Your order</dd> : null}
+            </dl>
+        );
+    }
+    const levels = target.side === "BUY" ? book.bids : book.asks;
+    const level = levels.find((l) => l.price === target.price);
+    if (level === undefined) return null;
+    const q = queueTip(level.orders, ownRefs);
+    const entry = (e: { position: number; qty: number; own: boolean }) => (
+        <li key={e.position} className={e.own ? "depth-ladder__tip-order depth-ladder__tip-order--own" : "depth-ladder__tip-order"} data-testid="tip-order">
+            <span className="depth-ladder__tip-pos">{`#${e.position}`}</span>
+            <span>{groupInt(e.qty)}</span>
+        </li>
+    );
+    return (
+        <>
+            <div className="depth-ladder__tip-head" data-testid="tip-queue-head">
+                {`${formatPrice(level.price)} · ${q.of} orders · ${groupInt(q.total)}`}
+            </div>
+            <ol className="depth-ladder__tip-queue">{q.entries.map(entry)}</ol>
+            {q.ownBeyond.length > 0 ? <ol className="depth-ladder__tip-queue">{q.ownBeyond.map(entry)}</ol> : null}
+            {q.more > 0 ? (
+                <div className="depth-ladder__tip-more" data-testid="tip-more">{`and ${q.more} more`}</div>
+            ) : null}
+        </>
+    );
+}
+
 interface DepthLadderProps {
     readonly book: BookState;
     /**
@@ -190,6 +406,39 @@ interface DepthLadderProps {
      * renders blank, so the ladder is still valid before the first trade.
      */
     readonly lastPx?: number;
+    /** The L3 view (P23-5), published by the hook; absent, L3 shows the L2 fallback. */
+    readonly l3?: L3View;
+    /** Public refs of this terminal's working orders (Phase 23 D3), outlined at L3. */
+    readonly ownRefs?: ReadonlySet<number>;
+    /** Wants the L3 channel while set to L3; the returned release unsubscribes. */
+    readonly onL3Want?: () => () => void;
+}
+
+/**
+ * The L3 rows' inputs (P23-4): the L3 book whose levels align index for index with the
+ * row model (null for the fallback, whose ORDERS track stays empty), and the own refs.
+ */
+interface L3Rows {
+    readonly book: L3Book | null;
+    readonly ownRefs: ReadonlySet<number>;
+}
+
+const NO_REFS: ReadonlySet<number> = new Set<number>();
+
+/** The SIZE column's least width, as .depth-ladder__qty's min-width in terminal.css. */
+const SIZE_MIN_W = 48;
+
+/** What the pointer is over: one order's cell, or a level's +N cell. */
+interface TipTarget {
+    readonly side: Side;
+    readonly price: number;
+    /** The order's ref, or null for the +N cell. */
+    readonly ref: number | null;
+    /** The cell's box relative to the viewport. */
+    readonly left: number;
+    readonly right: number;
+    readonly top: number;
+    readonly bottom: number;
 }
 
 /** Whether the browser fires scrollend; where it does not, rest is a 150 ms quiet timer. */
@@ -242,11 +491,7 @@ function BookTop({ book, lastPx }: { readonly book: BookState; readonly lastPx: 
     const { asks, bids } = buildLadder(book.bids, book.asks);
     return (
         <div className="depth-ladder__top" data-testid="book-top">
-            <div className="depth-ladder__head" aria-hidden="true">
-                <span className="depth-ladder__head-price">Price</span>
-                <span className="depth-ladder__head-qty">Size</span>
-                <span className="depth-ladder__head-cum">Total</span>
-            </div>
+            <Head l3={false} />
             <div className="depth-ladder__top-side">{asks.length > 0 ? renderRow(asks[0], "ask") : null}</div>
             <SpreadBar book={book} lastPx={lastPx} />
             <div className="depth-ladder__top-side">{bids.length > 0 ? renderRow(bids[0], "bid") : null}</div>
@@ -291,9 +536,29 @@ function SpreadBar({
     );
 }
 
-/** L2: the whole book in one scroll, following, anchoring and windowed. */
-function BookScroll({ book, lastPx }: { readonly book: BookState; readonly lastPx: number }) {
+/**
+ * L2 and L3: the whole book in one scroll, following, anchoring and windowed. `book` is
+ * the row model (BOOK at L2; the L3 levels, or BOOK for the fallback, at L3) and
+ * `spreadBook` feeds the spread bar, which always reads BOOK.
+ */
+function BookScroll({
+    book,
+    lastPx,
+    spreadBook = book,
+    l3 = null,
+}: {
+    readonly book: BookState;
+    readonly lastPx: number;
+    readonly spreadBook?: BookState;
+    readonly l3?: L3Rows | null;
+}) {
     const viewportRef = useRef<HTMLDivElement>(null);
+    const probeRef = useRef<HTMLDivElement>(null);
+    /** The cell widths (P23-4 item g), measured in the layout pass; null until measured. */
+    const cellsRef = useRef<CellGeometry | null>(null);
+    const l3Ref = useRef(l3);
+    l3Ref.current = l3;
+    const [tip, setTip] = useState<TipTarget | null>(null);
     const scrollRef = useRef<HTMLDivElement>(null);
     const headRef = useRef<HTMLDivElement>(null);
     const dividerRef = useRef<HTMLDivElement>(null);
@@ -383,6 +648,56 @@ function BookScroll({ book, lastPx }: { readonly book: BookState; readonly lastP
     );
 
     /**
+     * L3 (P23-4 item g): the widths fitCells needs, from three probe cells and one row's
+     * ORDERS track, plus the PRICE and SIZE column widths from two more probes and the
+     * longest value of each in the model. Both columns are set before the track is
+     * read, so every row's ORDERS track is the same width (as-built item a). Six reads
+     * per pass, never one per row. True when the cell geometry changed.
+     */
+    const measureCells = useCallback((el: HTMLElement, vp: HTMLElement): boolean => {
+        const probe = probeRef.current;
+        const track = el.querySelector<HTMLElement>(".depth-ladder__orders");
+        let next: CellGeometry | null = null;
+        if (probe !== null && probe.children.length === 5) {
+            const w = (i: number): number => (probe.children[i] as HTMLElement).getBoundingClientRect().width;
+            const one = w(0);
+            const ten = w(1);
+            const plus = w(2);
+            const priceTen = w(3);
+            const sizeTen = w(4);
+            // The PRICE and SIZE columns first, each from the longest value in the model,
+            // so every row's ORDERS track is the same width before it is read below.
+            vp.style.setProperty("--l3-price-w", priceTen > 0 ? `${Math.ceil((priceTen / 10) * priceChars(bookRef.current))}px` : "auto");
+            vp.style.setProperty(
+                "--l3-size-w",
+                sizeTen > 0 ? `${Math.max(SIZE_MIN_W, Math.ceil((sizeTen / 10) * sizeChars(bookRef.current)))}px` : "auto",
+            );
+            const digitW = (ten - one) / 9;
+            const padW = one - digitW;
+            const trackW = track?.clientWidth ?? 0;
+            if (digitW > 0 && trackW > 0) {
+                // A pixel of slack so rounding never lets the last cell clip.
+                next = { trackW: trackW - 1, digitW, plusW: plus - digitW - padW, padW };
+            }
+        } else {
+            vp.style.setProperty("--l3-price-w", "auto");
+            vp.style.setProperty("--l3-size-w", "auto");
+        }
+        const prev = cellsRef.current;
+        const same =
+            prev === next ||
+            (prev !== null &&
+                next !== null &&
+                Math.abs(prev.trackW - next.trackW) < 0.5 &&
+                Math.abs(prev.digitW - next.digitW) < 0.01 &&
+                Math.abs(prev.plusW - next.plusW) < 0.5 &&
+                Math.abs(prev.padW - next.padW) < 0.5);
+        // An unchanged geometry keeps its object, so the memoised rows see the same prop.
+        if (!same) cellsRef.current = next;
+        return !same;
+    }, []);
+
+    /**
      * One pass per BOOK frame and per resize, after the DOM commit and before paint:
      * measure, size the half-band spacers, then centre (following) or apply the
      * anchor correction (anchored).
@@ -401,6 +716,8 @@ function BookScroll({ book, lastPx }: { readonly book: BookState; readonly lastP
         };
         vp.style.setProperty("--ladder-half", `${halfBand(geo)}px`);
         vp.style.setProperty("--ladder-head-h", `${geo.headH}px`);
+        let cellsChanged = false;
+        if (l3Ref.current !== null) cellsChanged = measureCells(el, vp);
 
         const next = layoutOf(bookRef.current, geo);
         const prev = layoutRef.current;
@@ -434,7 +751,8 @@ function BookScroll({ book, lastPx }: { readonly book: BookState; readonly lastP
         if (!followingRef.current) setDirection(midDirection(next, el.scrollTop));
         measuredRef.current = { geo, top: el.scrollTop };
         updateWindow(el.scrollTop);
-    }, [write, userScroll, updateWindow]);
+        if (cellsChanged) rewindow();
+    }, [write, userScroll, updateWindow, measureCells]);
 
     // Keyed on the book object: the reducer replaces it on every BOOK frame and keeps
     // it on every other frame, so this runs exactly once per book update.
@@ -448,6 +766,7 @@ function BookScroll({ book, lastPx }: { readonly book: BookState; readonly lastP
 
         const onScroll = (): void => {
             const top = el.scrollTop;
+            setTip(null);
             // The rows to show follow the scroll, at most once a frame.
             if (frameRef.current === null) {
                 frameRef.current = window.requestAnimationFrame(() => {
@@ -491,8 +810,58 @@ function BookScroll({ book, lastPx }: { readonly book: BookState; readonly lastP
         el.focus({ preventScroll: true });
     };
 
+    /** Delegated hover (P23-4 item h): the cell under the pointer, its box relative to the viewport. */
+    const onHover = (e: ReactMouseEvent<HTMLDivElement>): void => {
+        const rows = l3Ref.current;
+        const vp = viewportRef.current;
+        const target = e.target instanceof Element ? e.target.closest<HTMLElement>("[data-testid='l3-cell'], [data-testid='l3-more']") : null;
+        const row = target?.closest<HTMLElement>(".depth-ladder__row--l3") ?? null;
+        if (rows === null || rows.book === null || vp === null || target === null || row === null) {
+            if (tip !== null) setTip(null);
+            return;
+        }
+        const side: Side = row.dataset.side === "SELL" ? "SELL" : "BUY";
+        const price = Number(row.dataset.price);
+        const ref = target.dataset.ref !== undefined ? Number(target.dataset.ref) : null;
+        if (tip !== null && tip.side === side && tip.price === price && tip.ref === ref) return;
+        const box = target.getBoundingClientRect();
+        const at = vp.getBoundingClientRect();
+        setTip({ side, price, ref, left: box.left - at.left, right: box.right - at.left, top: box.top - at.top, bottom: box.bottom - at.top });
+    };
+
     const { asks, bids } = buildLadder(book.bids, book.asks);
     const asksTopDown = asks.slice().reverse();
+    const nAsk = asks.length;
+    const cells = cellsRef.current;
+    const ownRefs = l3?.ownRefs ?? NO_REFS;
+    const askRow = (row: LadderRow, i: number) =>
+        l3 === null ? renderRow(row, "ask") : renderL3Row(row, "ask", levelAt(l3.book, "ask", nAsk - 1 - i), cells, ownRefs);
+    const bidRow = (row: LadderRow, i: number) =>
+        l3 === null ? renderRow(row, "bid") : renderL3Row(row, "bid", levelAt(l3.book, "bid", i), cells, ownRefs);
+
+    // The tooltip, placed by the cell: below it in the top half of the band, above it in
+    // the bottom half; from its left edge in the left half, its right edge in the right.
+    let tipEl: ReactElement | null = null;
+    if (tip !== null && l3 !== null && l3.book !== null) {
+        const vp = viewportRef.current;
+        const vw = vp?.clientWidth ?? 0;
+        const vh = vp?.clientHeight ?? 0;
+        const centreX = (tip.left + tip.right) / 2;
+        const style: Record<string, string> = {};
+        if (centreX <= vw / 2) style.left = `${Math.max(0, tip.left)}px`;
+        else style.right = `${Math.max(0, vw - tip.right)}px`;
+        if ((tip.top + tip.bottom) / 2 <= vh / 2) style.top = `${tip.bottom + 2}px`;
+        else style.bottom = `${vh - tip.top + 2}px`;
+        // Plain function (no hooks): null when the order or level has gone since the hover.
+        const content = tipContent(tip, l3.book, ownRefs);
+        if (content !== null) {
+            tipEl = (
+                <div className="depth-ladder__tip" role="tooltip" style={style} data-testid="l3-tip">
+                    {content}
+                </div>
+            );
+        }
+    }
 
     // The rows to render. Before the first layout pass, the rows around the mid on the
     // nominal geometry (so the view opens centred); after it, around the band: centred
@@ -506,33 +875,46 @@ function BookScroll({ book, lastPx }: { readonly book: BookState; readonly lastP
     renderedRef.current = win;
 
     return (
-        <div className="depth-ladder__viewport" ref={viewportRef}>
+        <div className={l3 === null ? "depth-ladder__viewport" : "depth-ladder__viewport depth-ladder__viewport--l3"} ref={viewportRef}>
             <div
                 className="depth-ladder__scroll term-scroll"
                 ref={scrollRef}
                 tabIndex={-1}
                 data-testid="book-scroll"
+                onMouseOver={l3 === null ? undefined : onHover}
+                onMouseLeave={l3 === null ? undefined : () => setTip(null)}
             >
-                <div className="depth-ladder__head" ref={headRef} aria-hidden="true">
-                    <span className="depth-ladder__head-price">Price</span>
-                    <span className="depth-ladder__head-qty">Size</span>
-                    <span className="depth-ladder__head-cum">Total</span>
-                </div>
+                <Head l3={l3 !== null} headRef={headRef} />
 
                 <div className="depth-ladder__side depth-ladder__side--ask">
                     {pad(win.ask.padTop, "top")}
-                    {asksTopDown.slice(win.ask.first, win.ask.last + 1).map((row) => renderRow(row, "ask"))}
+                    {asksTopDown.slice(win.ask.first, win.ask.last + 1).map((row, j) => askRow(row, win.ask.first + j))}
                     {pad(win.ask.padBottom, "bottom")}
                 </div>
 
-                <SpreadBar book={book} lastPx={lastPx} barRef={dividerRef} />
+                <SpreadBar book={spreadBook} lastPx={lastPx} barRef={dividerRef} />
 
                 <div className="depth-ladder__side depth-ladder__side--bid">
                     {pad(win.bid.padTop, "top")}
-                    {bids.slice(win.bid.first, win.bid.last + 1).map((row) => renderRow(row, "bid"))}
+                    {bids.slice(win.bid.first, win.bid.last + 1).map((row, j) => bidRow(row, win.bid.first + j))}
                     {pad(win.bid.padBottom, "bottom")}
                 </div>
             </div>
+
+            {l3 !== null ? (
+                // Probe cells for the widths fitCells needs: "0", "0000000000", "+0" in the
+                // cells' style, and "0000000000" in the price's and in SIZE's. Never seen,
+                // never a row.
+                <div className="depth-ladder__probe" ref={probeRef} aria-hidden="true">
+                    <span className="depth-ladder__cell">0</span>
+                    <span className="depth-ladder__cell">0000000000</span>
+                    <span className="depth-ladder__cell depth-ladder__cell--more">+0</span>
+                    <span className="depth-ladder__price">0000000000</span>
+                    <span className="depth-ladder__qty">0000000000</span>
+                </div>
+            ) : null}
+
+            {tipEl}
 
             {!following ? (
                 <button
@@ -553,7 +935,7 @@ function BookScroll({ book, lastPx }: { readonly book: BookState; readonly lastP
 const GEAR_PATH =
     "M19.14,12.94c0.04-0.3,0.06-0.61,0.06-0.94c0-0.32-0.02-0.64-0.07-0.94l2.03-1.58c0.18-0.14,0.23-0.41,0.12-0.61l-1.92-3.32c-0.12-0.22-0.37-0.29-0.59-0.22l-2.39,0.96c-0.5-0.38-1.03-0.7-1.62-0.94L14.4,2.81c-0.04-0.24-0.24-0.41-0.48-0.41h-3.84c-0.24,0-0.43,0.17-0.47,0.41L9.25,5.35C8.66,5.59,8.12,5.92,7.63,6.29L5.24,5.33c-0.22-0.08-0.47,0-0.59,0.22L2.74,8.87C2.62,9.08,2.66,9.34,2.86,9.48l2.03,1.58C4.84,11.36,4.82,11.69,4.82,12s0.02,0.64,0.07,0.94l-2.03,1.58c-0.18,0.14-0.23,0.41-0.12,0.61l1.92,3.32c0.12,0.22,0.37,0.29,0.59,0.22l2.39-0.96c0.5,0.38,1.03,0.7,1.62,0.94l0.36,2.54c0.05,0.24,0.24,0.41,0.48,0.41h3.84c0.24,0,0.44-0.17,0.47-0.41l0.36-2.54c0.59-0.24,1.13-0.56,1.62-0.94l2.39,0.96c0.22,0.08,0.47,0,0.59-0.22l1.92-3.32c0.12-0.22,0.07-0.47-0.12-0.61L19.14,12.94z M12,15.6c-1.98,0-3.6-1.62-3.6-3.6s1.62-3.6,3.6-3.6s3.6,1.62,3.6,3.6S13.98,15.6,12,15.6z";
 
-export function DepthLadder({ book, lastPx = -1 }: DepthLadderProps) {
+export function DepthLadder({ book, lastPx = -1, l3, ownRefs, onL3Want }: DepthLadderProps) {
     // Depth, L1 or L2 (P22-6, D9): persisted, and in step with the main Settings view.
     const [level, setLevel] = usePersistentSetting<BookReaderLevel>(
         SETTING_KEYS.bookReaderLevel,
@@ -563,10 +945,27 @@ export function DepthLadder({ book, lastPx = -1 }: DepthLadderProps) {
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [displayOpen, setDisplayOpen] = useState(true);
 
+    // The L3 channel is wanted only while this Book Reader is set to L3 (P23-4): switching
+    // to L3 subscribes, switching to L1 or L2 or unmounting (leaving the page) releases.
+    useEffect(() => {
+        if (level !== "L3" || onL3Want === undefined) return undefined;
+        return onL3Want();
+    }, [level, onL3Want]);
+
+    const display = level === "L3" ? l3Display(l3 ?? INITIAL_L3_VIEW) : null;
+    const l3Book = display !== null && display.kind === "l3" ? display.book : null;
+    const l3Model = useMemo(() => (l3Book === null ? null : l3RowModel(l3Book)), [l3Book]);
+    const l3Rows = useMemo<L3Rows>(() => ({ book: l3Book, ownRefs: ownRefs ?? NO_REFS }), [l3Book, ownRefs]);
+
     return (
         <div className="depth-ladder">
             <div className="depth-ladder__controls">
                 <span className="depth-ladder__panel-title">Book Reader</span>
+                {display !== null && display.status !== null ? (
+                    <span className="depth-ladder__status" data-testid="l3-status">
+                        {display.status}
+                    </span>
+                ) : null}
                 <button
                     type="button"
                     className="term-gear"
@@ -654,7 +1053,16 @@ export function DepthLadder({ book, lastPx = -1 }: DepthLadderProps) {
                 )}
             </div>
 
-            {level === "L1" ? <BookTop book={book} lastPx={lastPx} /> : <BookScroll book={book} lastPx={lastPx} />}
+            {level === "L1" ? (
+                <BookTop book={book} lastPx={lastPx} />
+            ) : level === "L3" ? (
+                // Keyed by level: switching to L3 (or back to L2) opens the scroll afresh,
+                // centred and following, as L1 to L2 does. The fallback and the L3 rows
+                // share one instance, so a phase change keeps the reader's place.
+                <BookScroll key="L3" book={l3Model ?? book} spreadBook={book} lastPx={lastPx} l3={l3Rows} />
+            ) : (
+                <BookScroll key="L2" book={book} lastPx={lastPx} />
+            )}
         </div>
     );
 }

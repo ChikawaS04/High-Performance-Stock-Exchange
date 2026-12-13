@@ -262,6 +262,12 @@ export interface MyOrder {
      * inherits its original's.
      */
     readonly arrival?: Arrival;
+    /**
+     * The order's public L3 reference (P23-5, Phase 23 D3), from its ORDER_ACCEPTED
+     * (the inbound seq of its NEW). Absent until accepted, and on frames without one.
+     * The Book Reader outlines the L3 entries whose ref is an own working order's.
+     */
+    readonly ref?: number;
 }
 
 /** Which side of a trade an own fill was on (P18-1). */
@@ -705,6 +711,8 @@ function nextOrder(order: MyOrder, frame: ExecFrame): MyOrder {
                 ...order,
                 status: order.status === "PARTIALLY_FILLED" ? "PARTIALLY_FILLED" : "OPEN",
                 remainingQty: frame.remainingQuantity,
+                // The public L3 reference (P23-5): a trailing ACCEPTED carries the same one.
+                ...(frame.ref !== undefined ? { ref: frame.ref } : {}),
             };
         case "ORDER_PARTIALLY_FILLED":
             return { ...order, status: "PARTIALLY_FILLED", remainingQty: frame.remainingQuantity };

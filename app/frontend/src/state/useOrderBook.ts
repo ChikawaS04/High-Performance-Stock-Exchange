@@ -1,7 +1,7 @@
 /**
  * Socket lifecycle. The only impure module in the data layer: it owns the
  * WebSocket, reconnects with capped backoff, narrows every inbound frame through
- * parseServerFrame, and dispatches into the pure reducer.
+ * parseInboundFrame, and dispatches into the pure reducers.
  *
  * StrictMode-safe: the effect's cleanup detaches handlers, clears the pending
  * retry timer, and closes the socket, so a double-invoked mount cannot leave an
@@ -14,13 +14,25 @@
  * and one HEATMAP_TICK_MS interval moves the recorder's right edge through quiet
  * stretches. The recorder is created once per hook instance and survives reconnects
  * and StrictMode's double-invoked effect.
+ *
+ * P23-5 adds the L3 channel (Phase 23 D8, D10). Every inbound frame goes through
+ * parseInboundFrame once; an L3 frame goes to the L3 driver (l3Driver.ts), never to
+ * the main reducer, and every other frame takes the path it always took. The driver
+ * applies L3 frames synchronously outside React, writes the reducer's outbox with
+ * serializeL3ClientFrame (never `send`, so the FIX MsgSeqNum is untouched), keeps one
+ * timer for its deadline and retry, and publishes its view at most once per animation
+ * frame, the only point at which the L3 state reaches React. The socket's open and
+ * close reach it as L3_CONNECTION_UP / DOWN. `acquireL3` is how a Book Reader set to
+ * L3 says it wants the channel (reference counted; its release unsubscribes).
  */
 
-import { useCallback, useEffect, useReducer, useRef } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 
-import { parseServerFrame } from "../protocol/messages";
+import { isL3Frame, parseInboundFrame } from "../protocol/messages";
 import type { ClientFrame } from "../protocol/messages";
-import { serializeClientFrame } from "../protocol/encode";
+import { l3SubscribeFrame, l3UnsubscribeFrame, serializeClientFrame, serializeL3ClientFrame } from "../protocol/encode";
+import { INITIAL_L3_VIEW, type L3View } from "../l3View";
+import { L3Driver } from "./l3Driver";
 import { DEFAULT_WS_PATH, resolveWsUrl } from "../protocol/wsUrl";
 import { initialState, reducer } from "./reducer";
 import { DepthRecorder, HEATMAP_TICK_MS } from "../heatmap/depthRecorder";
@@ -41,6 +53,10 @@ export interface OrderBookApi {
     readonly dispatchLocal: (action: LocalAction) => void;
     /** The session's depth history for the heatmap (P20-1). */
     readonly depth: DepthRecorder;
+    /** The L3 view (P23-5), published at most once per animation frame. */
+    readonly l3: L3View;
+    /** Wants the L3 channel until the returned release is called (P23-5). */
+    readonly acquireL3: () => () => void;
 }
 
 /** Wall clock in epoch nanoseconds (a double: about 256 ns resolution, ample for 250 ms buckets). */
@@ -61,6 +77,28 @@ export function useOrderBook(url: string = import.meta.env.VITE_WS_URL ?? DEFAUL
         attachDepth(depthRef.current); // dev-only: P20-6 reads its dropped counter
     }
     const depth = depthRef.current;
+
+    const [l3, setL3] = useState<L3View>(INITIAL_L3_VIEW);
+    const l3Ref = useRef<L3Driver | null>(null);
+    if (l3Ref.current === null) {
+        l3Ref.current = new L3Driver({
+            write: (frame) => {
+                const ws = socketRef.current;
+                if (ws === null || ws.readyState !== WebSocket.OPEN) return false;
+                ws.send(serializeL3ClientFrame(frame === "SUBSCRIBE" ? l3SubscribeFrame() : l3UnsubscribeFrame()));
+                return true;
+            },
+            isOpen: () => socketRef.current !== null && socketRef.current.readyState === WebSocket.OPEN,
+            now: () => Date.now(),
+            setTimer: (fn, ms) => setTimeout(fn, ms),
+            clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+            requestFrame: (fn) => window.requestAnimationFrame(fn),
+            cancelFrame: (h) => window.cancelAnimationFrame(h as number),
+            defer: (fn) => queueMicrotask(fn),
+            publish: (view) => setL3(view),
+        });
+    }
+    const l3Driver = l3Ref.current;
 
     useEffect(() => {
         let disposed = false;
@@ -90,14 +128,19 @@ export function useOrderBook(url: string = import.meta.env.VITE_WS_URL ?? DEFAUL
                 attempt = 0;
                 depth.connected();
                 dispatch({ type: "CONNECTION", status: "open" });
+                l3Driver.onConnectionUp();
             };
 
             ws.onmessage = (event: MessageEvent) => {
                 if (disposed) return;
                 if (typeof event.data !== "string") return; // server only ever sends text frames
-                const frame = parseServerFrame(event.data);
+                const frame = parseInboundFrame(event.data);
                 if (frame === null) {
                     console.warn("dropping unparseable server frame");
+                    return;
+                }
+                if (isL3Frame(frame)) {
+                    l3Driver.onFrame(frame);
                     return;
                 }
                 if (frame.type === "BOOK") depth.ingest(frame, wallNs());
@@ -119,6 +162,7 @@ export function useOrderBook(url: string = import.meta.env.VITE_WS_URL ?? DEFAUL
                 // The heatmap records a break: empty columns until that frame (P20-1).
                 depth.disconnected();
                 dispatch({ type: "CONNECTION", status: "reconnecting" });
+                l3Driver.onConnectionDown();
 
                 const delay = Math.min(BASE_BACKOFF_MS * 2 ** attempt, MAX_BACKOFF_MS);
                 attempt += 1;
@@ -137,8 +181,11 @@ export function useOrderBook(url: string = import.meta.env.VITE_WS_URL ?? DEFAUL
                 detach(socket);
                 socket.close();
             }
+            // The socket is gone with no close event: nothing sent on it can be answered.
+            l3Driver.onConnectionDown();
+            l3Driver.dispose();
         };
-    }, [url, depth]);
+    }, [url, depth, l3Driver]);
 
     const send = useCallback((frame: ClientFrame, meta?: SendMeta): boolean => {
         const ws = socketRef.current;
@@ -162,5 +209,7 @@ export function useOrderBook(url: string = import.meta.env.VITE_WS_URL ?? DEFAUL
 
     const dispatchLocal = useCallback((action: LocalAction): void => dispatch(action), []);
 
-    return { state, send, dispatchLocal, depth };
+    const acquireL3 = useCallback((): (() => void) => l3Driver.acquire(), [l3Driver]);
+
+    return { state, send, dispatchLocal, depth, l3, acquireL3 };
 }

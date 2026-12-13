@@ -187,6 +187,20 @@ describe("live in step with the panels", () => {
         expect(checked("sv-tapeLevels-all")).toBe(true);
     });
 
+    it("Trading > Book Reader offers Depth L1, L2 and L3, in step with the panel gear (P23-5)", () => {
+        renderApp();
+        fireEvent.click(screen.getByTestId("book-settings-gear"));
+        openMain();
+        folder("trading/bookReader");
+        expect(["L1", "L2", "L3"].map((v) => screen.getByTestId(`sv-bookReaderLevel-${v}`).textContent)).toEqual(["L1", "L2", "L3"]);
+        expect(pressed("sv-bookReaderLevel-L2")).toBe("true");
+        fireEvent.click(screen.getByTestId("sv-bookReaderLevel-L3"));
+        expect(stored(SETTING_KEYS.bookReaderLevel)).toBe("L3");
+        expect(pressed("book-level-L3")).toBe("true");
+        fireEvent.click(screen.getByTestId("book-level-L1"));
+        expect(pressed("sv-bookReaderLevel-L1")).toBe("true");
+    });
+
     it("a chart setting changed in the main view shows on the live chart and in its settings view", () => {
         renderApp("/charts");
         openMain();

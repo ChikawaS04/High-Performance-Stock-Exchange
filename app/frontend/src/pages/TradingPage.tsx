@@ -34,12 +34,18 @@
  * Tape TWS rework (2026-10): the trade tape now owns its own TRADES header band and
  * settings gear (the standard §11 gear + popup), so the loose "Trades" panel heading
  * is gone, matching the blotter. The panel wrapper just mounts the card.
+ *
+ * P23-5: the Book Reader's L3 view reaches DepthLadder as props, which still owns no
+ * socket and reads no EXEC (P23-0 F25): the L3 view the hook publishes, the set of
+ * this terminal's working-order refs (derived here from myOrders, memoised on it),
+ * and the hook's acquire, which DepthLadder calls while it is set to L3.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { AppState } from "../state/reducer";
 import { buildOwnExecutions } from "../ownExecutions";
+import { ownL3Refs, type L3View } from "../l3View";
 import { buildExecutionQuality } from "../executionQuality";
 import type { OrderIntent } from "../protocol/messages";
 
@@ -68,6 +74,10 @@ export interface TradingPageProps {
     readonly onReprice?: (origClOrdId: number, newPx: number) => void;
     /** Orders with a reprice in flight, which cannot be dragged (P18-5). */
     readonly repricing?: readonly number[];
+    /** The L3 view for the Book Reader (P23-5); absent, L3 shows the L2 fallback. */
+    readonly l3?: L3View;
+    /** Wants the L3 channel until the returned release is called (P23-5). */
+    readonly onL3Want?: () => () => void;
 }
 
 export function TradingPage({
@@ -79,11 +89,14 @@ export function TradingPage({
     onClosePriceOverlay,
     onReprice,
     repricing,
+    l3,
+    onL3Want,
 }: TradingPageProps) {
     useDocumentTitle(PAGE_NAMES.trading);
     const connected = state.connection === "open";
     // P18-2: the one own-execution model (P18 D1) feeds the floating chart's overlays.
     const own = buildOwnExecutions(state);
+    const ownRefs = useMemo(() => ownL3Refs(state.myOrders), [state.myOrders]);
     const [inspectorOpen, setInspectorOpen] = useState(false);
     const [depthMaxed, setDepthMaxed] = useState(false);
     const entryRef = useRef<OrderEntryHandle>(null);
@@ -130,6 +143,9 @@ export function TradingPage({
                     <DepthLadder
                         book={state.book}
                         lastPx={state.tape.length > 0 ? state.tape[0].pricePx : -1}
+                        l3={l3}
+                        ownRefs={ownRefs}
+                        onL3Want={onL3Want}
                     />
                 </section>
 

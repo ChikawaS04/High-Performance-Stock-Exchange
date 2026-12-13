@@ -270,6 +270,38 @@ describe("myOrders lifecycle", () => {
         expect(isCancellable(state.myOrders[0].status)).toBe(true);
     });
 
+    it("stores the public L3 ref from ORDER_ACCEPTED on the row (P23-5, D3)", () => {
+        const state = run(
+            initialState,
+            sent(nf(1, "BUY", 1500000, 10)),
+            frame(exec("ORDER_ACCEPTED", 1, { price: 1500000, remainingQuantity: 10, ref: 16620001 })),
+        );
+        expect(state.myOrders[0].ref).toBe(16620001);
+        // A later report keeps it.
+        const filled = run(state, frame(fill("ORDER_PARTIALLY_FILLED", 1, 9, { tradeId: 1, price: 1500000, filled: 4, remaining: 6 })));
+        expect(filled.myOrders[0].ref).toBe(16620001);
+    });
+
+    it("a trailing ACCEPTED after a partial fill carries the ref of the rested remainder", () => {
+        const state = run(
+            initialState,
+            sent(nf(2, "BUY", 1500000, 80)),
+            frame(fill("ORDER_PARTIALLY_FILLED", 2, 1, { tradeId: 1, price: 1500000, filled: 50, remaining: 30 })),
+            frame(exec("ORDER_ACCEPTED", 2, { price: 1500000, remainingQuantity: 30, ref: 77 })),
+        );
+        expect(state.myOrders[0].ref).toBe(77);
+        expect(state.myOrders[0].status).toBe("PARTIALLY_FILLED");
+    });
+
+    it("an ACCEPTED without a ref leaves the row with none, shaped as before", () => {
+        const state = run(
+            initialState,
+            sent(nf(1, "BUY", 1500000, 10)),
+            frame(exec("ORDER_ACCEPTED", 1, { price: 1500000, remainingQuantity: 10 })),
+        );
+        expect("ref" in state.myOrders[0]).toBe(false);
+    });
+
     it("OPEN -> CANCELLED, keyed on the cancelled order's id, not the request's", () => {
         const state = run(
             initialState,

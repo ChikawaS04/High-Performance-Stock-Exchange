@@ -36,16 +36,18 @@ export const TAPE_TIME_UNIT_OPTIONS: readonly { readonly value: TapeTimeUnits; r
 ];
 
 /**
- * The Book Reader's depth (P22-6, D9): L1 shows the best bid and ask only, L2 the whole
- * book in one scroll. Display only: the depth chart and heatmap always use the full book.
- * L3 is not offered until Phase 23 builds it.
+ * The Book Reader's depth (P22-6, D9; L3 from P23-5): L1 shows the best bid and ask
+ * only, L2 the whole book in one scroll, L3 every displayed order in queue order at its
+ * level (market by order, Phase 23 D9) in the same scroll. Display only: the depth
+ * chart and heatmap always use the full L2 book. Stored L1 and L2 values stay valid.
  */
-export type BookReaderLevel = "L1" | "L2";
+export type BookReaderLevel = "L1" | "L2" | "L3";
 export const DEFAULT_BOOK_READER_LEVEL: BookReaderLevel = "L2";
-export const isBookReaderLevel = oneOf<BookReaderLevel>(["L1", "L2"]);
+export const isBookReaderLevel = oneOf<BookReaderLevel>(["L1", "L2", "L3"]);
 export const BOOK_READER_LEVEL_OPTIONS: readonly { readonly value: BookReaderLevel; readonly label: string }[] = [
     { value: "L1", label: "L1" },
     { value: "L2", label: "L2" },
+    { value: "L3", label: "L3" },
 ];
 
 /** The blotter panel's two views (P18 D10), persisted as hpse.v1.blotter.tab. */

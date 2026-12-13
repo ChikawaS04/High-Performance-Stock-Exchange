@@ -62,6 +62,15 @@ describe("defaults and values", () => {
         }
     });
 
+    it("the Book Reader depth takes L3 (P23-5) and still takes the stored L1 and L2", () => {
+        const d = settingDef("bookReaderLevel");
+        for (const v of ["L1", "L2", "L3"]) expect(d.validate(v)).toBe(true);
+        for (const v of ["L4", "l3", "", null, 3]) expect(d.validate(v)).toBe(false);
+        expect(d.default).toBe("L2");
+        const c = d.control;
+        expect(c.kind === "toggle" ? c.options.map((o) => o.value) : null).toEqual(["L1", "L2", "L3"]);
+    });
+
     it("keeps the values each panel has always stored", () => {
         expect(settingDef("headerLabelMode").default).toBe("white");
         expect(settingDef("tapeLevels").default).toBe("all");
@@ -70,7 +79,7 @@ describe("defaults and values", () => {
         expect(settingDef("bookReaderLevel").default).toBe("L2");
         expect(settingDef("bookReaderLevel").key).toBe("hpse.v1.bookReader.level");
         expect(settingDef("bookReaderLevel").validate("L1")).toBe(true);
-        expect(settingDef("bookReaderLevel").validate("L3")).toBe(false);
+        expect(settingDef("bookReaderLevel").validate("L3")).toBe(true);
         expect(settingDef("bookReaderLevel").validate(20)).toBe(false);
         expect(settingDef("blotterTab").default).toBe("orders");
         // P21-5: the chart backgrounds default to Match theme; the stored values stay valid.

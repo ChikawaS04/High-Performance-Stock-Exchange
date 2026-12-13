@@ -1308,6 +1308,155 @@ button.terminal-footer__item:focus-visible { outline-offset: -2px; }
     color: var(--value);
 }
 
+/* --------------------------------------------------------------------------
+   P23-4 (Phase 23 D9): Book Reader L3, market by order. The L2 row box and height,
+   one row per price level; only the tracks change: PRICE (fixed, measured from a
+   probe so every row and the caption line up), ORDERS (the level's orders as size
+   cells in queue order, first nearest the price), SIZE (the level total). Existing
+   tokens only (F19): --line hairlines, --focus for own orders, the popup ground for
+   the tooltip.
+   -------------------------------------------------------------------------- */
+.depth-ladder__viewport {
+    /* Set inline each layout pass at L3, from the longest price and the longest SIZE
+       in the model; auto until measured. One width for every row, so every row's
+       ORDERS track is the same width. */
+    --l3-price-w: auto;
+    --l3-size-w: auto;
+}
+.depth-ladder__head--l3,
+.depth-ladder__row--l3 {
+    grid-template-columns: var(--l3-price-w) minmax(0, 1fr) var(--l3-size-w);
+}
+
+/* The ORDERS track: as tall as the row. Every row's is the same width, and fitCells
+   decides what fits in it, so nothing is clipped. */
+.depth-ladder__orders {
+    align-self: stretch;
+    display: flex;
+    align-items: stretch;
+    min-width: 0;
+    overflow: hidden;
+}
+
+/* One order: sized to its text, the orders-panel data type. A hairline on its left
+   separates it from the one before (an inset shadow, so it adds no width). */
+.depth-ladder__cell {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    margin: 2px 0;
+    padding: 0 4px;
+    font-family: var(--num);
+    font-variant-numeric: tabular-nums;
+    color: var(--value);
+    white-space: nowrap;
+    line-height: 1;
+}
+.depth-ladder__cell + .depth-ladder__cell {
+    box-shadow: inset 1px 0 0 var(--line);
+}
+/* +N: the orders that do not fit. */
+.depth-ladder__cell--more {
+    color: var(--dim);
+}
+/* Your own order (D3), or a +N hiding one: outlined in the focus colour. */
+.depth-ladder__orders > .depth-ladder__cell--own {
+    box-shadow: inset 0 0 0 1px var(--focus);
+}
+
+/* Probe cells for the fitting widths: laid out, never seen. */
+.depth-ladder__probe {
+    position: absolute;
+    top: 0;
+    left: 0;
+    display: flex;
+    visibility: hidden;
+    pointer-events: none;
+    white-space: nowrap;
+}
+
+/* Status beside the title while L3 is not LIVE (F17): plain dim text, no badge. */
+.depth-ladder__status {
+    font-family: var(--sans);
+    font-size: var(--fs-label);
+    font-weight: var(--fw-label-plain);
+    color: var(--dim);
+}
+
+/* Hover tooltip: a cell's size, queue position and size ahead, or a level's queue. */
+.depth-ladder__tip {
+    position: absolute;
+    z-index: 3;
+    max-width: 260px;
+    padding: 6px 8px;
+    background: var(--pop-body);
+    border: 1px solid var(--pop-edge);
+    box-shadow: 0 4px 12px var(--sunk-shade);
+    color: var(--label);
+    font-family: var(--sans);
+    font-size: var(--fs-table-sm);
+    font-weight: var(--fw-label-plain);
+    pointer-events: none;
+}
+.depth-ladder__tip-facts {
+    display: grid;
+    grid-template-columns: auto auto;
+    column-gap: 12px;
+    row-gap: 2px;
+    margin: 0;
+}
+.depth-ladder__tip-facts dd {
+    margin: 0;
+    text-align: right;
+    font-family: var(--num);
+    font-variant-numeric: tabular-nums;
+    color: var(--value);
+}
+.depth-ladder__tip-facts .depth-ladder__tip-own {
+    grid-column: 1 / -1;
+    text-align: left;
+    font-family: var(--sans);
+    color: var(--focus);
+}
+.depth-ladder__tip-head {
+    margin-bottom: 4px;
+    font-family: var(--num);
+    font-variant-numeric: tabular-nums;
+}
+.depth-ladder__tip-queue {
+    display: grid;
+    grid-template-columns: repeat(3, auto);
+    column-gap: 10px;
+    row-gap: 1px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-family: var(--num);
+    font-variant-numeric: tabular-nums;
+    color: var(--value);
+}
+.depth-ladder__tip-queue + .depth-ladder__tip-queue {
+    margin-top: 4px;
+    padding-top: 4px;
+    border-top: 1px solid var(--line);
+}
+.depth-ladder__tip-order {
+    display: flex;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 0 2px;
+}
+.depth-ladder__tip-order--own {
+    box-shadow: inset 0 0 0 1px var(--focus);
+}
+.depth-ladder__tip-pos,
+.depth-ladder__tip-more {
+    color: var(--dim);
+}
+.depth-ladder__tip-more {
+    margin-top: 4px;
+}
+
 /* The reworked Order Book and Depth Chart panels take the charcoal body and a
    charcoal hairline border (DESIGN_SYSTEM.md §5).
    They keep the 12px panel padding; their header bands and panes bleed to the edges

@@ -91,7 +91,7 @@ export default function App() {
     useThemeSync();
     // Fonts, sizes and text and market colours, live (P21-6, D12 and D13).
     useAppearanceSync();
-    const { state, send, dispatchLocal, depth } = useOrderBook();
+    const { state, send, dispatchLocal, depth, l3, acquireL3 } = useOrderBook();
     const { openPx } = useIgnitionPrice();
     const navigate = useNavigate();
     const [priceOverlayOpen, setPriceOverlayOpen] = useState(false);
@@ -177,6 +177,8 @@ export default function App() {
                             onClosePriceOverlay={() => setPriceOverlayOpen(false)}
                             onReprice={handleReprice}
                             repricing={repricing}
+                            l3={l3}
+                            onL3Want={acquireL3}
                         />
                     }
                 />

@@ -7,8 +7,8 @@ import { SETTING_KEYS } from "../src/settings/persist";
 import type { BookState } from "../src/state/reducer";
 import type { Level } from "../src/protocol/messages";
 
-// Book Reader Depth, L1 or L2 (P22-6, D9): the Panel settings gear, the persisted
-// level and the two views. jsdom has no layout, so L2 renders every row here.
+// Book Reader Depth, L1, L2 or L3 (P22-6, D9; L3 from P23-5): the Panel settings gear,
+// the persisted level and the views. jsdom has no layout, so L2 renders every row here.
 
 afterEach(() => {
     cleanup();
@@ -41,6 +41,41 @@ describe("Panel settings gear", () => {
         openGear();
         fireEvent.click(screen.getByTestId(id));
         expect(screen.queryByTestId("book-settings")).toBeNull();
+    });
+});
+
+describe("L3, market by order (P23-5)", () => {
+    it("the gear offers L1, L2 and L3, in that order", () => {
+        render(<DepthLadder book={BOOK} />);
+        openGear();
+        const opts = Array.from(screen.getByRole("group", { name: "Book depth" }).querySelectorAll("button")).map((b) => b.textContent);
+        expect(opts).toEqual(["L1", "L2", "L3"]);
+        expect(pressed("book-level-L3")).toBe("false");
+    });
+
+    it("choosing L3 persists it and shows every level in the L3 row model", () => {
+        render(<DepthLadder book={BOOK} />);
+        openGear();
+        fireEvent.click(screen.getByTestId("book-level-L3"));
+        expect(pressed("book-level-L3")).toBe("true");
+        expect(JSON.parse(localStorage.getItem(SETTING_KEYS.bookReaderLevel) ?? "null")).toBe("L3");
+        expect(screen.getByTestId("book-scroll")).not.toBeNull();
+        expect(screen.getAllByTestId("ask-row")).toHaveLength(30);
+        expect(screen.getAllByTestId("bid-row")[0]!.classList.contains("depth-ladder__row--l3")).toBe(true);
+    });
+
+    it("a stored L3 opens at L3, and stored L1 and L2 still open as before", () => {
+        localStorage.setItem(SETTING_KEYS.bookReaderLevel, JSON.stringify("L3"));
+        render(<DepthLadder book={BOOK} />);
+        expect(document.querySelector(".depth-ladder__head--l3")).not.toBeNull();
+        cleanup();
+        localStorage.setItem(SETTING_KEYS.bookReaderLevel, JSON.stringify("L1"));
+        render(<DepthLadder book={BOOK} />);
+        expect(screen.getByTestId("book-top")).not.toBeNull();
+        cleanup();
+        localStorage.setItem(SETTING_KEYS.bookReaderLevel, JSON.stringify("L2"));
+        render(<DepthLadder book={BOOK} />);
+        expect(screen.getAllByTestId("ask-row")[0]!.classList.contains("depth-ladder__row--l3")).toBe(false);
     });
 });
 

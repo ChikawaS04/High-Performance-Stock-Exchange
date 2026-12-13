@@ -2,7 +2,8 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { DepthLadder, OVERSCAN_ROWS } from "../src/components/DepthLadder";
+import { OVERSCAN_ROWS } from "../src/components/DepthLadder";
+import { Ladder, LEVELS, setLadderLevel } from "./ladderLevels";
 import { centredScrollTop, maxScrollTop, type LadderGeometry } from "../src/bookScroll";
 import { formatPrice } from "../src/format";
 import type { BookState } from "../src/state/reducer";
@@ -110,99 +111,104 @@ function userScroll(top: number): void {
     flushFrames();
 }
 
-describe("windowing at 500 levels a side", () => {
-    it("opens centred, rendering only the rows around the spread bar", () => {
-        render(<DepthLadder book={DEEP} />);
-        expect(scroller().scrollTop).toBe(CENTRE);
-        const asks = prices("ask");
-        const bids = prices("bid");
-        // The band (300px, about 14 rows) plus 20 rows of overscan each side, split
-        // across the spread bar: far fewer than the 1,000 levels.
-        expect(asks.length + bids.length).toBeLessThan(2 * (OVERSCAN_ROWS + 14));
-        expect(asks.length).toBeGreaterThan(0);
-        expect(bids.length).toBeGreaterThan(0);
-        // The touch renders; the deep ends do not.
-        expect(asks).toContain(formatPrice(ASK0));
-        expect(bids).toContain(formatPrice(BID0));
-        expect(asks).not.toContain(formatPrice(ASK0 + (N - 1) * 100));
-        expect(bids).not.toContain(formatPrice(BID0 - (N - 1) * 100));
+// P23-4: every test below runs at L2 and at L3 (one row per price level in both).
+describe.each(LEVELS)("%s", (level) => {
+    beforeEach(() => setLadderLevel(level));
+
+    describe("windowing at 500 levels a side", () => {
+        it("opens centred, rendering only the rows around the spread bar", () => {
+            render(<Ladder book={DEEP} />);
+            expect(scroller().scrollTop).toBe(CENTRE);
+            const asks = prices("ask");
+            const bids = prices("bid");
+            // The band (300px, about 14 rows) plus 20 rows of overscan each side, split
+            // across the spread bar: far fewer than the 1,000 levels.
+            expect(asks.length + bids.length).toBeLessThan(2 * (OVERSCAN_ROWS + 14));
+            expect(asks.length).toBeGreaterThan(0);
+            expect(bids.length).toBeGreaterThan(0);
+            // The touch renders; the deep ends do not.
+            expect(asks).toContain(formatPrice(ASK0));
+            expect(bids).toContain(formatPrice(BID0));
+            expect(asks).not.toContain(formatPrice(ASK0 + (N - 1) * 100));
+            expect(bids).not.toContain(formatPrice(BID0 - (N - 1) * 100));
+        });
+
+        it("keeps the full scroll range: spacers stand in for exactly the rows not rendered", () => {
+            render(<Ladder book={DEEP} />);
+            const el = scroller();
+            expect(rowsOf(el.querySelector(".depth-ladder__side--ask"))).toBe(N);
+            expect(rowsOf(el.querySelector(".depth-ladder__side--bid"))).toBe(N);
+            expect(screen.getAllByTestId("pad-top").length).toBeGreaterThan(0);
+            expect(screen.getAllByTestId("pad-bottom").length).toBeGreaterThan(0);
+        });
+
+        it("renders the deep asks when scrolled to the top, and leaves following", () => {
+            render(<Ladder book={DEEP} />);
+            userScroll(0);
+            const asks = prices("ask");
+            expect(asks[0]).toBe(formatPrice(ASK0 + (N - 1) * 100));
+            expect(asks).not.toContain(formatPrice(ASK0));
+            expect(screen.getByTestId("back-to-mid")).not.toBeNull();
+            // The bid block lies wholly below the band: one row stands in, so a row is always measurable.
+            expect(prices("bid")).toHaveLength(1);
+            expect(rowsOf(scroller().querySelector(".depth-ladder__side--ask"))).toBe(N);
+        });
+
+        it("renders the deep bids when scrolled to the bottom", () => {
+            render(<Ladder book={DEEP} />);
+            userScroll(domMax(scroller()));
+            expect(prices("bid").at(-1)).toBe(formatPrice(BID0 - (N - 1) * 100));
+            expect(prices("bid")).not.toContain(formatPrice(BID0));
+        });
+
+        it("Back to mid re-centres and renders the touch again", () => {
+            render(<Ladder book={DEEP} />);
+            userScroll(0);
+            fireEvent.click(screen.getByTestId("back-to-mid"));
+            expect(scroller().scrollTop).toBe(CENTRE);
+            expect(prices("ask")).toContain(formatPrice(ASK0));
+            expect(prices("bid")).toContain(formatPrice(BID0));
+        });
+
+        it("keeps the reader's place while anchored as a new frame arrives", () => {
+            const { rerender } = render(<Ladder book={DEEP} />);
+            userScroll(2_000);
+            const before = prices("ask");
+            rerender(<Ladder book={{ ...DEEP, timestamp: 2 }} />);
+            expect(scroller().scrollTop).toBe(2_000);
+            expect(prices("ask")).toEqual(before);
+        });
+
+        it("measures the row height from a real row, never a spacer", () => {
+            // A pad reports 999px: measuring one would wreck the centre.
+            render(<Ladder book={DEEP} />);
+            expect(scroller().scrollTop).toBe(CENTRE);
+            expect(screen.getAllByTestId("pad-top").length).toBeGreaterThan(0);
+        });
     });
 
-    it("keeps the full scroll range: spacers stand in for exactly the rows not rendered", () => {
-        render(<DepthLadder book={DEEP} />);
-        const el = scroller();
-        expect(rowsOf(el.querySelector(".depth-ladder__side--ask"))).toBe(N);
-        expect(rowsOf(el.querySelector(".depth-ladder__side--bid"))).toBe(N);
-        expect(screen.getAllByTestId("pad-top").length).toBeGreaterThan(0);
-        expect(screen.getAllByTestId("pad-bottom").length).toBeGreaterThan(0);
+    describe("the first frame, before any layout pass", () => {
+        it("renders the rows around the mid on the nominal geometry", () => {
+            // Server rendering runs no effect, so this is exactly the first render's output.
+            const html = renderToStaticMarkup(<Ladder book={DEEP} />);
+            const rows = html.match(/data-testid="(ask|bid)-row"/g) ?? [];
+            expect(rows.length).toBeGreaterThan(0);
+            expect(rows.length).toBeLessThan(200);
+            expect(html).toContain(formatPrice(ASK0));
+            expect(html).toContain(formatPrice(BID0));
+            expect(html).not.toContain(formatPrice(ASK0 + (N - 1) * 100));
+            expect(html).not.toContain(formatPrice(BID0 - (N - 1) * 100));
+            expect(html).toContain('data-testid="pad-top"');
+        });
     });
 
-    it("renders the deep asks when scrolled to the top, and leaves following", () => {
-        render(<DepthLadder book={DEEP} />);
-        userScroll(0);
-        const asks = prices("ask");
-        expect(asks[0]).toBe(formatPrice(ASK0 + (N - 1) * 100));
-        expect(asks).not.toContain(formatPrice(ASK0));
-        expect(screen.getByTestId("back-to-mid")).not.toBeNull();
-        // The bid block lies wholly below the band: one row stands in, so a row is always measurable.
-        expect(prices("bid")).toHaveLength(1);
-        expect(rowsOf(scroller().querySelector(".depth-ladder__side--ask"))).toBe(N);
-    });
-
-    it("renders the deep bids when scrolled to the bottom", () => {
-        render(<DepthLadder book={DEEP} />);
-        userScroll(domMax(scroller()));
-        expect(prices("bid").at(-1)).toBe(formatPrice(BID0 - (N - 1) * 100));
-        expect(prices("bid")).not.toContain(formatPrice(BID0));
-    });
-
-    it("Back to mid re-centres and renders the touch again", () => {
-        render(<DepthLadder book={DEEP} />);
-        userScroll(0);
-        fireEvent.click(screen.getByTestId("back-to-mid"));
-        expect(scroller().scrollTop).toBe(CENTRE);
-        expect(prices("ask")).toContain(formatPrice(ASK0));
-        expect(prices("bid")).toContain(formatPrice(BID0));
-    });
-
-    it("keeps the reader's place while anchored as a new frame arrives", () => {
-        const { rerender } = render(<DepthLadder book={DEEP} />);
-        userScroll(2_000);
-        const before = prices("ask");
-        rerender(<DepthLadder book={{ ...DEEP, timestamp: 2 }} />);
-        expect(scroller().scrollTop).toBe(2_000);
-        expect(prices("ask")).toEqual(before);
-    });
-
-    it("measures the row height from a real row, never a spacer", () => {
-        // A pad reports 999px: measuring one would wreck the centre.
-        render(<DepthLadder book={DEEP} />);
-        expect(scroller().scrollTop).toBe(CENTRE);
-        expect(screen.getAllByTestId("pad-top").length).toBeGreaterThan(0);
-    });
-});
-
-describe("the first frame, before any layout pass", () => {
-    it("renders the rows around the mid on the nominal geometry", () => {
-        // Server rendering runs no effect, so this is exactly the first render's output.
-        const html = renderToStaticMarkup(<DepthLadder book={DEEP} />);
-        const rows = html.match(/data-testid="(ask|bid)-row"/g) ?? [];
-        expect(rows.length).toBeGreaterThan(0);
-        expect(rows.length).toBeLessThan(200);
-        expect(html).toContain(formatPrice(ASK0));
-        expect(html).toContain(formatPrice(BID0));
-        expect(html).not.toContain(formatPrice(ASK0 + (N - 1) * 100));
-        expect(html).not.toContain(formatPrice(BID0 - (N - 1) * 100));
-        expect(html).toContain('data-testid="pad-top"');
-    });
-});
-
-describe("unmeasured geometry", () => {
-    it("renders every row when the scroll element reports no height (a hidden panel)", () => {
-        vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(() => 0);
-        render(<DepthLadder book={DEEP} />);
-        expect(screen.getAllByTestId("ask-row")).toHaveLength(N);
-        expect(screen.getAllByTestId("bid-row")).toHaveLength(N);
-        expect(screen.queryByTestId("pad-top")).toBeNull();
+    describe("unmeasured geometry", () => {
+        it("renders every row when the scroll element reports no height (a hidden panel)", () => {
+            vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(() => 0);
+            render(<Ladder book={DEEP} />);
+            expect(screen.getAllByTestId("ask-row")).toHaveLength(N);
+            expect(screen.getAllByTestId("bid-row")).toHaveLength(N);
+            expect(screen.queryByTestId("pad-top")).toBeNull();
+        });
     });
 });
