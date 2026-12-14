@@ -86,6 +86,7 @@ flowchart TD
     AG --> ME["MatchingEngineHandler and MatchingEngine<br/>single thread, deterministic"]
     ME -->|"single producer"| OUT["Outbound ring<br/>ExecutionEvent"]
     ME -->|"single producer"| SNAP["Snapshot ring<br/>BookSnapshotEvent"]
+    ME -->|"single producer"| L3R["L3 ring<br/>L3Event"]
     ME -.->|"at interval, at close, at shutdown"| SS["Snapshot writer<br/>snapshots on disk"]
     OUT --> REC["OutboundRecorder"]
     REC -->|"Aeron IPC stream 1002"| ARC
@@ -93,6 +94,7 @@ flowchart TD
     OUT --> TL["TradeLogger"]
     SNAP --> PUB2["WebSocketPublisher<br/>BOOK frames"]
     SNAP --> MDS["MarketDataService"]
+    L3R --> L3P["L3Publisher on l3-builder<br/>L3 book, L3 frames to subscribers"]
     ARC -->|"replay stream 1102"| RS["ResendService<br/>RESEND to one channel"]
     ARC -->|"replays 1103 and 1104"| REP["Reporter"]
     REP --> PG[("PostgreSQL")]
@@ -116,7 +118,7 @@ drops or reorders a command.
 **Engine agent.** An Agrona agent on its own thread that polls the inbound stream but never reads a
 command the Archive has not yet recorded. It checks every seq is exactly one more than the last,
 then drives `MatchingEngineHandler`, which owns the outbound seq, the session state and the
-publishing onto the two outbound rings; the trade id counter lives in `MatchingEngine`. The engine reads no clock, no database and no other
+publishing onto the three outbound rings (execution, BOOK and L3); the trade id counter lives in `MatchingEngine`. The engine reads no clock, no database and no other
 external state.
 
 **Matching engine.** A `TreeMap<Long, ArrayDeque<Order>>` per side (price-time priority, fills at
@@ -128,8 +130,11 @@ on a one-cent tick (100 units).
 
 **Outbound side.** The outbound ring feeds the outbound recorder (the only writer of the recorded
 outbound stream, fail-stop on error), the WebSocket publisher and the trade logger. The snapshot
-ring carries depth (`BOOK_DEPTH_LEVELS` a side, 60 in production) to the publisher and `MarketDataService`. Publisher and logger
-errors are logged and never stall the engine.
+ring carries depth (`BOOK_DEPTH_LEVELS` a side, 60 in production) to the publisher and `MarketDataService`. The L3 ring carries every change
+to the displayed book (ADD, EXECUTE, DELETE, RESET) to the L3 publisher, which keeps the
+market-by-order book on its own thread and serves the clients that subscribe (see
+[Wire protocol](#wire-protocol)). Publisher and logger errors are logged and never stall the
+engine.
 
 **Off the critical path.** RESEND, the Reporter and clearing each read the Archive recordings or the
 database on their own threads. `/api` runs its queries on a dedicated two-thread executor, never on
@@ -828,6 +833,8 @@ are `long` units of $0.0001.
 {"type":"NEW","clOrdId":1001,"side":"BUY","ordType":"LIMIT","tif":"GTC","price":1480000,"qty":30,"maxFloor":0,"symbol":"ASML"}
 {"type":"CANCEL","clOrdId":1008,"origClOrdId":1001}
 {"type":"RESEND","fromSeq":17}
+{"type":"L3_SUBSCRIBE"}
+{"type":"L3_UNSUBSCRIBE"}
 ```
 
 `ordType` is `LIMIT` or `PEG_MID` (price `-1`), `tif` is `GTC`, `IOC` or `FOK`, `maxFloor` above 0
@@ -842,11 +849,17 @@ logged and dropped.
 {"type":"SESSION","seq":19,"state":"OPEN","businessDate":20261110,"timestamp":1794254415957247200}
 {"type":"RESEND_COMPLETE","fromSeq":17,"toSeq":20,"count":4}
 {"type":"RESEND_REJECTED","fromSeq":17,"reason":"BUSY"}
+{"type":"L3_SNAPSHOT","seq":812,"execSeq":16620411,"businessDate":20261211,"timestamp":1797022800123456789,"bids":[[2301500,[[16619877,300],[-2,100]]]],"asks":[[2301600,[[16620001,500]]]]}
+{"type":"L3","seq":813,"event":"EXECUTE","ref":16620001,"side":"SELL","price":2301600,"qty":200,"tradeId":694301,"execSeq":16620412,"timestamp":1797022800223456789}
+{"type":"L3_DROPPED","reason":"SLOW","seq":813}
+{"type":"L3_REJECTED","reason":"INTERVAL","retryAfterMs":1400}
 ```
 
 - **EXEC** carries the outbound `seq`; execution types are `ORDER_ACCEPTED`, `ORDER_FILLED`,
   `ORDER_PARTIALLY_FILLED`, `ORDER_CANCELLED`, `ORDER_REJECTED`, `ORDER_EXPIRED`. One EXEC per trade,
-  naming the aggressor; the passive order gets no EXEC of its own.
+  naming the aggressor; the passive order gets no EXEC of its own. `ORDER_ACCEPTED` also carries
+  `"ref"`, the order's public reference (the inbound seq of its NEW), so a terminal can find its own
+  orders in L3; RESEND carries the same bytes.
 - **BOOK** is sent on connect (the cached latest book) and after every command; `lastSeq` is the last
   EXEC seq it reflects. Every BOOK frame is a **full snapshot** of the book to the venue's depth cap,
   never an update: a client replaces its book wholesale. `maxLevels` is that cap (`BOOK_DEPTH_LEVELS`),
@@ -862,6 +875,24 @@ logged and dropped.
   recording's last seq). A `fromSeq` below 1 resends from 1; one beyond the end sends `count` 0.
   `RESEND_REJECTED` reasons: `IN_PROGRESS` (this channel already has one pending), `BUSY` (more than 4
   queued venue-wide), `FAILED` (a stall or read error; retry from the last seq received).
+- **L3** (market by order) is opt-in: `L3_SUBSCRIBE` is answered with `L3_SNAPSHOT` (every displayed
+  resting order, levels best first, orders in queue order as `[ref, qty]`, correct as of L3 `seq`), then
+  every `L3` event from `seq` + 1. Events are `ADD` (joins the back of its level), `EXECUTE` (`qty`
+  executed, `tradeId`; at 0 displayed the order leaves its level, so a full fill has no DELETE),
+  `DELETE` (left by cancel) and `RESET` (never sent: it happens before the port binds). An iceberg
+  refresh is EXECUTE to 0, then ADD with the same `ref` at the back. Pegs never appear. Every event
+  carries every key; `tradeId` is -1 except on EXECUTE. The L3 `seq` is gap-free, starts at 1 when
+  the venue starts and does not reset at the date roll; `execSeq` is the EXEC seq reporting the same
+  change. No owner, ClOrdID or participant appears in any L3 frame. `L3_UNSUBSCRIBE` stops the stream.
+  `L3_DROPPED` ends a subscription: `SLOW` (unwritable continuously for 2 s), `UNAVAILABLE` (the
+  builder stopped serving L3), `RESET`. `L3_REJECTED` refuses a subscribe: `INTERVAL` (a public client
+  may subscribe once every 2 s per address; exempt addresses skip it) or `UNAVAILABLE`, each with
+  `retryAfterMs`. L3 frames pass the public access limits like any other frame.
+- **L3 client rule:** apply events in L3 seq order; buffer while the snapshot is awaited, discard
+  events at or below its `seq`; a gap or a seq going backwards means resubscribe, and so does a
+  reconnect. A BOOK with `lastSeq` S equals the L3 book after every event with `execSeq` up to S, but
+  BOOK and L3 reach a channel by separate paths: a BOOK can arrive before its own command's L3 events,
+  so never assume an order between the two streams.
 
 **Client rule: dedupe by seq.** Live and resent frames reach a channel from different threads with no
 ordering between them, so a client can see a seq twice, in either order. Frames with the same seq are
@@ -878,7 +909,11 @@ up to M has been delivered.
 {"running":true,"session":"OPEN","businessDate":20261110,
  "appliedInboundSeq":18,"journaledInboundSeq":18,"recordedOutboundSeq":19,"publishedOutboundSeq":19,
  "reporter":{"state":"RUNNING","inboundSeq":18,"outboundSeq":19,"outboundLag":0},
- "clearing":{"state":"IDLE","lastClearedDate":20261109,"pendingDate":null,"heldBy":null}}
+ "clearing":{"state":"IDLE","lastClearedDate":20261109,"pendingDate":null,"heldBy":null},
+ "journal":{"inbound":{...},"outbound":{...},"retention":{...}},
+ "database":{"retention":{...}},
+ "disk":{...},"access":{...},
+ "l3":{"state":"UP","seq":417,"subscribers":0}}
 ```
 
 | Field | Meaning |
@@ -890,10 +925,16 @@ up to M has been delivered.
 | `recordedOutboundSeq`, `publishedOutboundSeq` | last event offered to the outbound recording, and last published on the outbound ring |
 | `reporter` | `state` (STARTING, RUNNING, BACKING_OFF, FAILED, STOPPED), its checkpoint seqs, and `outboundLag` behind the recording; absent without `DB_URL` |
 | `clearing` | `state` (STARTING, IDLE, WAITING, HELD, BACKING_OFF, FAILED, STOPPED), `lastClearedDate`, `pendingDate`, and `heldBy` (the Reporter, when it is not RUNNING); absent without `DB_URL` |
+| `journal` | always: `inbound` and `outbound` (recordingId, startPosition, recordedPosition, bytesOnDisk) and `retention` (enabled, days, closesSeen, lastRunTs, outcome, skipReason, lastPurgeTs, lastPurge, asOfTs) |
+| `database` | with `DB_URL`: `retention` (enabled, days, lastRunTs, outcome, skipReason, purgedThrough, lastPurgeTs, rowsDeleted, asOfTs) |
+| `disk` | always: freeBytes, totalBytes, dataBytes, warnBelowBytes, stopBelowBytes, `state` (OK, LOW, STOP), newOrdersRefused, retentionHeld, asOfTs |
+| `access` | always: connections (public, exempt, clients, idleClients), framesDropped (channel, client, public), closed1008, upgradesRefused (venue, client), xffFallback, resendsRefused; in memory, so a restart zeroes them |
+| `l3` | the L3 builder: `state` (UP, or UNAVAILABLE once its book diverged from the engine's), `seq` (last L3 seq, 0 before the first event), `subscribers`; informational |
 
 **200 versus 503.** 200 while `running` is true, 503 with the same body otherwise. In production a
 fatal error halts the JVM at once, so 503 is seen only in the instant before the halt. The Reporter
-and clearing never change the status: a database outage leaves `/health` at 200. Other methods get
+and clearing never change the status: a database outage leaves `/health` at 200, and neither do
+`journal`, `database`, `disk`, `access` or `l3`. Other methods get
 405 with `Allow: GET`.
 
 ---
@@ -1010,12 +1051,12 @@ lives above the router, so navigation never drops the connection.
 
 | Route | Contents |
 |---|---|
-| `/trading` | Depth ladder, cumulative depth curve, trade tape, order entry ticket, open orders blotter, cancel-by-ID ticket, FIX stream inspector |
+| `/trading` | Book Reader (L1, L2, or L3 market by order with your own orders outlined), cumulative depth curve, trade tape, order entry ticket, open orders blotter, cancel-by-ID ticket, FIX stream inspector |
 | `/charts` | Price chart (candles, line, or footprint) with volume, VWAP, your fills and working orders, bid/ask lines, and the order-flow tools: volume profile, cumulative volume delta and footprint, plus SMA, EMA and Bollinger bands with editable parameters; session high, low, VWAP, trade count, last print and a second order ticket |
 
 The order ticket carries side, time in force, order type (limit or midpoint peg), price on the
 one-cent tick, quantity and an optional iceberg display quantity. The depth views are fed only by
-BOOK frames; on connect the venue sends the current book, so a terminal that connects after a
+BOOK frames, apart from the Book Reader at L3, which subscribes to the L3 channel while it is shown; on connect the venue sends the current book, so a terminal that connects after a
 restart shows the recovered book at once. The FIX inspector shows the real bytes the parser
 consumed. An optional reference market-open line comes from the venue's `GET /market/ignition`, which
 fetches the open from the Alpaca market data API with credentials held only by the backend
@@ -1121,9 +1162,9 @@ app/
 │       ├── main/java/
 │       │   ├── Main.java            assembles the venue; startup and shutdown order
 │       │   ├── model/               Order, Side, OrdType, TimeInForce, Status, Prices
-│       │   ├── engine/              MatchingEngine, MatchingEngineHandler, EngineAgent, CommandApplier, CommandGate, SessionRules
+│       │   ├── engine/              MatchingEngine, MatchingEngineHandler, DisplayedBookListener, EngineAgent, CommandApplier, CommandGate, SessionRules
 │       │   ├── gateway/             OrderGateway, FixParser, FixFrameDecoder, FixConstants
-│       │   ├── event/               OrderEvent, ExecutionEvent, BookSnapshotEvent, the three Disruptor pipelines, exception policies
+│       │   ├── event/               OrderEvent, ExecutionEvent, BookSnapshotEvent, L3Event, the four Disruptor pipelines (L3Pipeline among them), exception policies
 │       │   ├── codec/               SBE adapters for commands and events (generated codecs under target/)
 │       │   ├── journal/             Journal (driver and Archive), Sequencer, OutboundRecorder, JournaledPipeline, readers
 │       │   ├── recovery/            snapshot codec, store, writer and scheduler
@@ -1133,11 +1174,11 @@ app/
 │       │   ├── reporter/            Reporter, EventAttributor, ReporterStore, Candles
 │       │   ├── clearing/            Clearing, ClearingStore, Netting, BusinessCalendar
 │       │   ├── http/                /api: ApiService, ApiExecutor, ApiParams, ReportStore, Vwap
-│       │   ├── net/                 WebSocketServer, HttpRouter (/ws, /health, /api), frame handler, ResendService
-│       │   ├── publisher/           WebSocketPublisher, ExecutionFrames, TradeLogger
-│       │   ├── market/              MarketDataService
+│       │   ├── net/                 WebSocketServer, HttpRouter (/ws, /health, /api), frame handler, ResendService, L3Requests
+│       │   ├── publisher/           WebSocketPublisher, ExecutionFrames, TradeLogger, L3Publisher, L3Frames
+│       │   ├── market/              MarketDataService, L3Book
 │       │   ├── participant/         the five bots, ordinary participants over WebSocket (see app/backend/BotsREADME.md)
-│       │   └── util/                EpochNanoClock, FailStop, VenueStatus, BookFrameCache, status views
+│       │   └── util/                EpochNanoClock, FailStop, VenueStatus, BookFrameCache, L3Status, status views
 │       ├── main/resources/
 │       │   ├── sbe/                 exchange-schema.xml (journal), snapshot-schema.xml
 │       │   └── db/migration/        V1 to V9
@@ -1214,13 +1255,19 @@ Stated plainly, because each is a thing a reviewer would find anyway.
   ring wait settings and measured them on the Linux server; the production choice and its figures are
   under [Deployment](#thread-layout-in-production). The Windows figures in
   [Performance](#performance) stand as measured there.
-- **`BlockingWaitStrategy` caps the pipeline.** All three rings use it, so the full pipeline runs far
+- **`BlockingWaitStrategy` caps the pipeline.** The inbound, outbound and snapshot rings use it (the
+  L3 ring's producer side is `BusySpinWaitStrategy`, a no-op signal, and its one consumer polls), so the full pipeline runs far
   below the engine's own rate. The wait strategy is a latency-against-CPU choice made per platform.
 - **EXEC is broadcast.** Execution reports go to every connected client, not only the order's owner,
   and accepted and fill events carry an order's remaining quantity, so any client can read an
   iceberg's hidden reserve or a resting peg's size. A duplicate-id reject can mislabel another
   client's row the same way. RESEND replays the same broadcast stream. Closing this needs
   per-participant sessions and routing.
+- **L3 references can be linked to ClOrdIDs.** L3 frames carry no owner, but `ORDER_ACCEPTED`
+  carries the order's public reference so a terminal can outline its own orders, and EXEC is
+  broadcast, so any client can tie an L3 entry to its ClOrdID. It is not a new exposure (the same
+  frames already show every order's ClOrdID, price and size) and it closes with per-participant
+  routing.
 - **Every order is participant 1.** The new-order command carries no participant id, so every fill is
   a house self-trade and the house nets to zero each day. External accounts exist in the schema and
   the clearing path is tested with seeded accounts, but no external participant trades yet.
@@ -1254,7 +1301,9 @@ PostgreSQL, a migration job and the bots on its own server, Caddy and the static
 and database retention, a disk guard, public access limits, nightly backups, a deploy and rollback
 flow, and the thread layout chosen by measurement on the server (see [Deployment](#deployment)).
 Carried from it: per-participant routing (the broadcast limitation), HTTP rate limits, off-box
-backups, a faster bots' catch-up read, and C3 once dedicated cores are confirmed.
+backups, a faster bots' catch-up read, and C3 once dedicated cores are confirmed. Phases 17 to 23
+followed: candles, trading overlays and execution quality, order flow, the liquidity heatmap, the
+Book Reader scroll and platform settings, book depth and bot market stability, and market by order (L3).
 
 Later: per-participant sessions and execution routing, a participant id on the order command,
 pre-trade risk and a wallet, day and GTD time in force, and terminal adoption of RESEND and SESSION.

@@ -292,7 +292,9 @@ Flags: `--seeds` (comma list), `--minutes` (1 to 240, default 45), `--label`, `-
   (normal, error or Ctrl+C) frees it and stops any bots JVM it left.
 - **Nothing else may run meanwhile:** no test suites, no other venue.
 - **A run must end before midnight New York time.** At midnight the venue rolls its business date: it
-  closes the session (every resting order is cancelled) and opens the next. The observer does not yet
+  closes the session and opens the next. The venue does not cancel resting orders at the close: the
+  bots cancel their own in `Strategy.onSessionClose()`, which empties the book briefly, and any other
+  GTC order carries over into the next date. The observer does not yet
   sequence SESSION frames, so it sees two EXEC sequence gaps and marks the run invalid. Start long
   runs early enough to finish before midnight. (The bots themselves are not affected.)
 

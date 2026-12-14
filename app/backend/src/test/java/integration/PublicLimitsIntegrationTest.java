@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import market.MarketDataService;
 import net.AccessControl;
+import net.AccessControls;
 import net.WebSocketServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -66,10 +67,18 @@ class PublicLimitsIntegrationTest {
     }
 
     private void start(AccessControl.Limits limits) throws Exception {
+        start(new AccessControl(limits));
+    }
+
+    /**
+     * The two burst tests run on {@link AccessControls#frozenClock}: on the wall clock a send that takes over
+     * 100 ms refills a token, and a loaded machine once saw 69 drops instead of 70 (P23-6).
+     */
+    private void start(AccessControl access) throws Exception {
         venue = JournaledVenue.create(root);
         gateway.OrderGateway gateway = venue.gateway();
         server = new WebSocketServer(0, gateway, new EpochNanoClock(), null, venue.pipeline(), null, null,
-                new AccessControl(limits));
+                access);
         WebSocketPublisher publisher = new WebSocketPublisher(server.getChannelGroup(), server.getBookFrameCache());
         venue.outbound().handleEventsWith(publisher.executionHandler(), new TradeLogger());
         venue.snapshots().handleEventsWith(publisher.snapshotHandler(), new MarketDataService());
@@ -85,7 +94,7 @@ class PublicLimitsIntegrationTest {
 
     @Test
     void aBurstIsTrimmedToTheBucketAndTheDroppedFramesAreNeverJournaled() throws Exception {
-        start(limits(List.of(LOOPBACK), List.of()));
+        start(AccessControls.frozenClock(limits(List.of(LOOPBACK), List.of())));
         Client a = connect("203.0.113.1");
         for (int i = 1; i <= 100; i++) a.send(newOrder(i, PX - i * 100));   // all at once: 100 frames
         assertTrue(await(() -> dropped(health()) == 70), () -> "dropped: " + health());
@@ -183,7 +192,7 @@ class PublicLimitsIntegrationTest {
 
     @Test
     void anExemptAddressArrivingThroughTheTrustedProxyIsPublic() throws Exception {
-        start(limits(List.of(LOOPBACK), List.of("172.30.0.10")));
+        start(AccessControls.frozenClock(limits(List.of(LOOPBACK), List.of("172.30.0.10"))));
         Client spoof = connect("172.30.0.10");
         for (int i = 1; i <= 50; i++) spoof.send(newOrder(i, PX - i * 100));
         assertTrue(await(() -> dropped(health()) == 20), () -> "dropped: " + health());

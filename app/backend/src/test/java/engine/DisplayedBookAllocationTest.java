@@ -23,7 +23,11 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * cancel paths allocate (an Order per NEW, boxed map keys, a queue per new level: SRS §5.1), so the
  * cost of L3 is measured differentially: the same command cycle through a handler with an L3 ring and
  * through one without, the per-thread allocation counter around the measured commands only, after a
- * warm-up long enough for C2. Every cycle exercises each event the engine emits: two ADDs, an iceberg
+ * warm-up. The two venues are measured paired and interleaved, one cycle of each in turn, alternating
+ * which goes first (P23-6): the engine's own allocation moves by about 72 B a cycle with the code the JIT
+ * has compiled at that moment (288,000 B over the measured cycles), and in a busy full run that state
+ * could change between two sequential windows, which failed this test twice. Interleaved, a change
+ * lands on both venues alike. Every cycle exercises each event the engine emits: two ADDs, an iceberg
  * refresh (EXECUTE to 0, then ADD), a partial and a full EXECUTE, and a DELETE; the book is empty
  * again at the end of each cycle.
  */
@@ -86,8 +90,9 @@ class DisplayedBookAllocationTest {
             with.cycle();
             without.cycle();
         }
-        long withBytes = measure(counter, with);
-        long withoutBytes = measure(counter, without);
+        long[] bytes = measure(counter, with, without);
+        long withBytes = bytes[0];
+        long withoutBytes = bytes[1];
         long difference = withBytes - withoutBytes;
         long commands = (long) MEASURED_CYCLES * COMMANDS_PER_CYCLE;
 
@@ -102,9 +107,28 @@ class DisplayedBookAllocationTest {
                 + " commands (with " + withBytes + ", without " + withoutBytes + ")");
     }
 
-    private static long measure(com.sun.management.ThreadMXBean counter, Venue venue) {
+    /**
+     * The bytes each venue allocated over {@link #MEASURED_CYCLES} cycles, {@code {with, without}}: one cycle
+     * of each in turn, the counter read around each, with the first of the pair alternating.
+     */
+    private static long[] measure(com.sun.management.ThreadMXBean counter, Venue with, Venue without) {
+        long withBytes = 0;
+        long withoutBytes = 0;
+        for (int i = 0; i < MEASURED_CYCLES; i++) {
+            if ((i & 1) == 0) {
+                withBytes += cycleBytes(counter, with);
+                withoutBytes += cycleBytes(counter, without);
+            } else {
+                withoutBytes += cycleBytes(counter, without);
+                withBytes += cycleBytes(counter, with);
+            }
+        }
+        return new long[] {withBytes, withoutBytes};
+    }
+
+    private static long cycleBytes(com.sun.management.ThreadMXBean counter, Venue venue) {
         long before = counter.getCurrentThreadAllocatedBytes();
-        for (int i = 0; i < MEASURED_CYCLES; i++) venue.cycle();
+        venue.cycle();
         return counter.getCurrentThreadAllocatedBytes() - before;
     }
 

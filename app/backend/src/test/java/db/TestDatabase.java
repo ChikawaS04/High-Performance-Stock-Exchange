@@ -28,8 +28,13 @@ public final class TestDatabase {
     /** The only database clean may ever touch. */
     public static final String NAME = "exchange_test";
 
-    /** Short delays, so no test waits on the production retry timing. */
-    public static final Database.Timing FAST = new Database.Timing(2, 10L, 1, 10);
+    /**
+     * Short delays, so no test waits on the production retry timing. The connect bound is production's 5 s
+     * (P23-6): a connect to the local test server takes about 480 ms on Windows (about 230 ms of it the
+     * backend process start), and under a full suite's load it passed the former 1 s bound. A refused port
+     * or a wrong password still fails at once.
+     */
+    public static final Database.Timing FAST = new Database.Timing(2, 10L, 5, 10);
 
     /** Nothing listens here: connections are refused. */
     public static final String UNREACHABLE_URL = "jdbc:postgresql://127.0.0.1:1/" + NAME;

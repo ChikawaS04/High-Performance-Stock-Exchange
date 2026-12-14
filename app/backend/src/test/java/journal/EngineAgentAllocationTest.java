@@ -31,6 +31,8 @@ class EngineAgentAllocationTest {
     private static final int COMMANDS = 100_000;
     private static final int BATCH = 100;   // well inside the publication window
     private static final long SLACK_BYTES = 1_024;
+    private static final int CHUNK = 10_000;
+    private static final int CHUNKS = COMMANDS / CHUNK;
 
     @TempDir
     Path root;
@@ -55,13 +57,17 @@ class EngineAgentAllocationTest {
             agent.onStart();
 
             OrderEvent slot = cancel(1L, 999_999_999L, 0L);
-            long[] allocated = {0L};
+            // allocated[0] is the total; allocated[1..10] the ten chunks of 10,000 commands, reported only on a
+            // failure, so the message shows whether the bytes sit in one chunk (a one-off) or are spread out.
+            long[] allocated = new long[1 + CHUNKS];
             run(sequencer, agent, slot, 0, WARMUP, counter, null);
             run(sequencer, agent, slot, WARMUP, COMMANDS, counter, allocated);
 
             assertEquals(WARMUP + COMMANDS, agent.appliedSeq());
             assertTrue(allocated[0] < SLACK_BYTES,
-                    "engine agent allocated " + allocated[0] + " bytes over " + COMMANDS + " commands");
+                    () -> "engine agent allocated " + allocated[0] + " bytes over " + COMMANDS + " commands; per "
+                            + CHUNK + "-command chunk: "
+                            + java.util.Arrays.toString(java.util.Arrays.copyOfRange(allocated, 1, 1 + CHUNKS)));
         }
     }
 
@@ -83,7 +89,11 @@ class EngineAgentAllocationTest {
                     throw new AssertionError("agent stuck at " + agent.appliedSeq() + ", expected " + target);
                 }
             }
-            if (allocated != null) allocated[0] += counter.getCurrentThreadAllocatedBytes() - before;
+            if (allocated != null) {
+                long bytes = counter.getCurrentThreadAllocatedBytes() - before;
+                allocated[0] += bytes;
+                allocated[1 + (i - from) / CHUNK] += bytes;
+            }
         }
     }
 }

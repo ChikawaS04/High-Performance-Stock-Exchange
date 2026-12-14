@@ -29,6 +29,10 @@ dispatch). Every price is an integer number of units of $0.0001 internally and o
 string arithmetic so no floating-point error ever reaches a price, and a sub-penny midpoint
 print renders with up to four decimal places. **`BOOK` frames are the sole authority on book
 state; `EXEC` frames are notifications only** — the two never cross-contaminate.
+Market by order (L3) takes a third path of its own: `parseInboundFrame` routes L3 frames
+away from the main reducer to a pure L3 reducer (`state/l3.ts`) run by a driver at the
+socket edge (`state/l3Driver.ts`), and only the Book Reader at L3 reads it (see
+[Book Reader at L3](#book-reader-at-l3)).
 
 ---
 
@@ -44,7 +48,7 @@ pages does not reconnect the socket, reset the book, or lose a single print.
 
 | Route | Page | Contents |
 |---|---|---|
-| `/trading` | Trading terminal | Depth ladder, depth curve, trade tape, order-entry ticket, open-orders blotter, cancel-by-ID, FIX inspector |
+| `/trading` | Trading terminal | Book Reader (L1, L2 or L3), depth curve, trade tape, order-entry ticket, open-orders blotter, cancel-by-ID, FIX inspector |
 | `/charts` | Charts | Candlestick, line, footprint or liquidity heatmap chart with volume and VWAP (left region), session stats and a second order-entry ticket (right region). The pre-rename `/chart` redirects here. |
 
 What does *not* survive navigation is page-local UI state, because leaving a route unmounts
@@ -202,6 +206,11 @@ No symbol/heartbeat/session fields on outbound server frames (no FIX session man
 
 // CANCEL — origClOrdId is the resting order being cancelled
 { "type": "CANCEL", "clOrdId": 3, "origClOrdId": 1 }
+
+// L3 (market by order), opt-in. Their own serializer (serializeL3ClientFrame), written
+// straight to the socket: they never advance the FIX MsgSeqNum or mint a clOrdId.
+{ "type": "L3_SUBSCRIBE" }      // while subscribed: a resync, a fresh snapshot
+{ "type": "L3_UNSUBSCRIBE" }    // no reply
 ```
 
 ### Server → client
@@ -239,7 +248,31 @@ No symbol/heartbeat/session fields on outbound server frames (no FIX session man
 ```
 
 `execType` is one of `ORDER_ACCEPTED`, `ORDER_FILLED`, `ORDER_PARTIALLY_FILLED`,
-`ORDER_CANCELLED`, `ORDER_REJECTED`, `ORDER_EXPIRED`.
+`ORDER_CANCELLED`, `ORDER_REJECTED`, `ORDER_EXPIRED`. `ORDER_ACCEPTED` also carries `ref`,
+the order's public reference in L3 (the inbound seq of its NEW); the parser keeps it, as an
+optional `ref`, only on `ORDER_ACCEPTED` and only when it is a safe integer.
+
+```jsonc
+// L3: only to a client that sent L3_SUBSCRIBE. No owner, clOrdId or participant, ever.
+// Snapshot levels best first, orders in queue order as [ref, qty]; refs are signed.
+{ "type": "L3_SNAPSHOT", "seq": 812, "execSeq": 16620411, "businessDate": 20261211,
+  "timestamp": 1797022800123456789,
+  "bids": [[2301500, [[16619877, 300], [-2, 100]]]], "asks": [[2301600, [[16620001, 500]]]] }
+// event ADD | EXECUTE | DELETE; every key always present; tradeId -1 unless EXECUTE.
+// qty: displayed size on ADD, executed size on EXECUTE, size removed on DELETE.
+{ "type": "L3", "seq": 813, "event": "EXECUTE", "ref": 16620001, "side": "SELL",
+  "price": 2301600, "qty": 200, "tradeId": 694301, "execSeq": 16620412,
+  "timestamp": 1797022800223456789 }
+{ "type": "L3_DROPPED", "reason": "SLOW", "seq": 813 }          // or UNAVAILABLE, RESET
+{ "type": "L3_REJECTED", "reason": "INTERVAL", "retryAfterMs": 1400 }   // or UNAVAILABLE
+```
+
+A full fill ends with its last EXECUTE (at 0 displayed the order leaves its level), so DELETE
+always means a cancel; an iceberg refresh is EXECUTE to 0, then ADD with the same `ref` at the
+back; midpoint pegs never appear. The L3 `seq` is gap-free and does not reset at the date
+roll. `parseL3Frame` validates every key strictly (safe integers for refs, seqs, `execSeq`,
+`tradeId`, prices and sizes; snapshot levels non-empty and strictly best first, no repeated
+ref, at most 100,000 orders) and `parseServerFrame` still returns null for every L3 type.
 
 `ORDER_EXPIRED` is the IOC/FOK terminal report: zero or more fills, then exactly one
 `ORDER_EXPIRED` carrying the unfilled quantity in `remainingQuantity`. An IOC or FOK order
@@ -299,24 +332,22 @@ These are real properties of the running system, documented rather than glossed:
   book state from EXEC arrival order and never merges EXEC into the book. This is the single
   load-bearing constraint of the frontend.
 - **A passive resting order receives no EXEC of its own.** The engine fires one fill event per
-  trade, naming only the aggressor; `passiveOrderId` names the resting order but its remaining
-  quantity is never reported. The blotter closes this gap client-side (P7-8): on a fill where
-  `passiveOrderId` matches one of your own orders, the row's remaining quantity is decremented
-  locally by that fill's `filledQuantity`, and the row transitions to PARTIALLY_FILLED or
-  FILLED accordingly. This is a documented client-side derivation, not a server-reported value;
-  EXEC stays the sole authority for the aggressor side of every fill. Per-passive EXEC
-  reporting would still be a server change and remains out of scope.
+  trade, and that one event names both sides (`aggressorOrderId` and `passiveOrderId`, with
+  both participant ids on the venue's side since Phase 15); only the aggressor gets an EXEC of
+  its own, and the event's `remainingQuantity` is the aggressor's. The blotter matches
+  `passiveOrderId` (P7-8): on a fill where it names one of your own orders, the row's remaining
+  quantity is decremented locally by that fill's `filledQuantity`, and the row transitions to
+  PARTIALLY_FILLED or FILLED accordingly. The passive side's remaining quantity is derived, not
+  reported; a per-passive EXEC would be a server change and remains out of scope.
 - **Session change is measured against the session's first trade, never a previous close.**
   There is no daily close on the wire (single session, no persistence across runs), so the
   header's session-change figure, set once by the session's first fill and held in reducer
   state, is labelled *session change*, not daily change, and never presented as one. It resets
   only when the app reloads (a fresh in-memory session), not on a reconnect.
-- **A freshly (re)connected client sees an empty ladder until the next order event.** The
-  server pushes a BOOK only per inbound event; there is no snapshot-on-connect message
-  (deliberately out of scope). Place any order and the ladder repopulates. The client
-  reconnects with
-  exponential backoff. On a socket drop the last-known book stays on screen, frozen and
-  dimmed as stale, until the next BOOK frame replaces it.
+- **A freshly (re)connected client sees the book at once.** The venue sends its cached latest
+  BOOK to every channel on connect, then one BOOK per inbound command. The client reconnects
+  with exponential backoff. On a socket drop the last-known book stays on screen, frozen and
+  dimmed as stale, until the BOOK sent on reconnect replaces it.
 - **`timestamp` is epoch nanoseconds.** Frames are stamped by `EpochNanoClock`, which anchors
   once at server startup (capturing `System.currentTimeMillis()` and `System.nanoTime()`
   together) and thereafter serves `anchorEpochNanos + (System.nanoTime() - anchorNanos)`. The
@@ -502,6 +533,59 @@ These are real properties of the running system, documented rather than glossed:
   stats is the same `OrderEntry` component and the same submit path as the Trading page; only
   its density differs, and that is CSS.
 
+### Book Reader at L3
+
+The Book Reader's Depth setting is L1, L2 or L3 (`hpse.v1.bookReader.level`, default L2;
+stored L1 and L2 stay valid), on the panel gear and in the main Settings view under
+Trading › Book Reader, as one three-segment toggle.
+
+- **Protocol layer** (`protocol/messages.ts`, `protocol/encode.ts`). L3 frames are their own
+  union, `L3ServerFrame`, with their own parser. `parseInboundFrame` does one JSON parse per
+  message and routes to either parser, so an L3 frame never reaches the main reducer (whose
+  FRAME case would otherwise treat it as EXEC). The two client frames have their own
+  serializer, outside `ClientFrame`.
+- **Reducer** (`state/l3.ts`, pure, its own state beside `AppState`, never persisted). The
+  book is levels per side, best first, each level its orders in queue order and a total;
+  an event finds its level by binary search, and untouched levels keep their identity. An
+  unknown ref, a duplicate ADD, an underflow or a DELETE whose qty differs from the resting
+  qty resyncs. Phases: OFF, AWAITING_SNAPSHOT (events buffered, cap 4,096, then discarded at
+  or below the snapshot's seq), LIVE (strict: seq last + 1 applies, a gap or a seq going
+  backwards resyncs), RETRY_WAIT (after `L3_REJECTED INTERVAL`, for `retryAfterMs`),
+  UNAVAILABLE and DISCONNECTED. A resync is a resubscribe with an empty book and a counted
+  reason. The snapshot deadline is 10 s, because the venue's access limits can drop a
+  subscribe with no answer. The date roll forces nothing. The reducer never sends: it exposes
+  an outbox, a deadline and a retry time, and `nowMs` is passed in.
+- **The in-flight rule.** At most one SUBSCRIBE is ever in flight. A toggle, a resync or a
+  retry while one is out queues the next. A snapshot or any `L3_REJECTED` is the in-flight
+  subscribe's answer; if an UNSUBSCRIBE was sent after it, that answer is discarded and the
+  queued SUBSCRIBE goes out. Without this, an `INTERVAL` reject (written by the venue's
+  worker thread) could arrive before the stale snapshot (written by its L3 thread) and be
+  taken as the answer, leaving a book that looks live but never updates. A connection drop
+  clears the in-flight state.
+- **Driver** (`state/l3Driver.ts`, at the socket edge in `useOrderBook`). It steps the
+  reducer, writes the outbox straight to the socket and acknowledges it at once, keeps one
+  timer for the deadline and the retry, and publishes to React at most once per animation
+  frame. Intent is ref-counted, and a release to zero is deferred by a microtask, so
+  StrictMode's mount, unmount, mount sends one SUBSCRIBE, not three frames that the venue's
+  2 s subscribe interval would reject. It keeps the last LIVE book for DISCONNECTED and
+  forgets it on OFF and UNAVAILABLE. Socket open and close reach it as connection up and down.
+- **View** (`DepthLadder.tsx`, pure `l3View.ts`). One row per level in the L2 row box, so
+  `BookScroll`'s following, anchoring, windowing and Back to mid run unchanged: PRICE, ORDERS
+  (size cells in queue order, the first nearest the price; `+N` when they do not fit, with a
+  tooltip of at most 50 orders, then "and N more"), SIZE (the level total, equal to L2's SIZE
+  at that price). Hovering a cell shows its size, "Queue k of n" and the size ahead. Your
+  own open and partially filled orders are outlined in the focus colour, matched by the `ref`
+  from their `ORDER_ACCEPTED`. Choosing L3 subscribes; L1, L2 or leaving the page
+  unsubscribes. While L3 is not LIVE the rows fall back to the live L2 book with "L3 syncing"
+  or "L3 unavailable" beside the title; while disconnected the last LIVE L3 book stays,
+  dimmed, with "L3 offline". After a network drop it recovers on its own.
+- **BOOK and L3 are separate paths.** A BOOK can arrive before the L3 events of its own
+  command. The view never mixes them: the spread, mid and last bar still come from BOOK, and
+  the L3 rows only from the L3 book.
+- **Own orders do not survive a reload.** `myOrders` lives in memory and nothing rebuilds
+  open orders on load, so after a page reload there are no own refs and no outlines (and the
+  blotter is empty) until you place new orders. A reconnect keeps them.
+
 ---
 
 ## Manual end-to-end checklist
@@ -534,8 +618,8 @@ is tracked separately in `Build_Guide_Phase7.md`.)
    Open Orders, nothing on the server).
 8. **Disconnect / reconnect.** Stop the backend, then restart it.
     - Badge transitions to **Reconnecting**, then back to **Live** when the server returns.
-    - The ladder **clears** on disconnect and stays empty until you place the next order, which
-      repopulates it (the known no-snapshot-on-connect limitation).
+    - The ladder stays on screen, dimmed as stale, while disconnected; on reconnect the venue
+      sends its cached BOOK at once and the ladder is live again with no order needed.
 
 If every step behaves as above, the round-trip is proven end to end and Phase 5 is complete.
 
@@ -543,12 +627,10 @@ If every step behaves as above, the round-trip is proven end to end and Phase 5 
 
 ## Known limitations
 
-- **No snapshot-on-connect.** A fresh client sees an empty ladder until the next order event
-  (out of scope; §5.6).
 - **No per-passive EXEC from the server.** The engine reports one fill event per trade, naming
-  only the aggressor; the passive side's remaining quantity is never reported by the server.
-  The blotter derives it client-side from `passiveOrderId` (P7-8), a documented local
-  derivation, not a server value.
+  both sides; only the aggressor gets its own EXEC, so the passive side's remaining quantity is
+  never reported. The blotter derives it client-side by matching `passiveOrderId` (P7-8), a
+  documented local derivation, not a server value.
 - **Timestamp anchor drift.** `timestamp` is epoch nanoseconds from a clock anchored once at
   startup, so it does not track wall-clock adjustments (NTP) made afterward; its absolute value
   can drift from true wall-clock over a long session. Relative ordering and inter-event deltas
@@ -595,6 +677,9 @@ app/frontend/
 │   ├── App.tsx                   # composition root: socket, header strip, navbar, routes
 │   ├── format.ts                 # units of $0.0001 <-> dollars, qty, clock, midpoint (render/parse edge)
 │   ├── depth.ts                  # pure depth ladder + depth curve maths
+│   ├── bookScroll.ts             # pure Book Reader scroll arithmetic: follow, anchor, Back to mid (P21-2)
+│   ├── bookWindow.ts             # pure Book Reader row windowing (P22-6)
+│   ├── l3View.ts                 # pure Book Reader L3 rows: cell fit, tooltips, own refs, states (P23-4)
 │   ├── priceSeries.ts            # pure price-series domain and axis maths for the chart (P12)
 │   ├── bars.ts                   # pure clock-aligned OHLCV bar fold and VWAP arithmetic (P17)
 │   ├── candleView.ts             # pure candle slots, domain, ticks, hit test, VWAP tag (P17)
@@ -664,8 +749,16 @@ app/frontend/
 │   │   ├── messages.ts           # the one place raw frames are narrowed
 │   │   ├── encode.ts             # NEW / CANCEL builders + nextClOrdId
 │   │   └── fix.ts                # FIX tag-value helpers for the inspector
+│   ├── settings/
+│   │   ├── registry.ts           # every persisted setting: key, folder, control, default, validator
+│   │   ├── persist.ts            # the one storage module: keys, validation, retired keys
+│   │   ├── usePersistentSetting.ts # the one settings hook
+│   │   ├── panelSettings.ts      # panel setting types and options (Book Reader Depth among them)
+│   │   └── ...                   # appearance, theme, folder trees, the settings-view slot
 │   ├── state/
 │   │   ├── reducer.ts            # pure reducer, AppState, session aggregates
+│   │   ├── l3.ts                 # pure L3 reducer, book and selectors (P23-3)
+│   │   ├── l3Driver.ts           # the L3 reducer at the socket edge: send, timer, rAF publish (P23-5)
 │   │   ├── useOrderBook.ts       # socket lifecycle, capped-backoff reconnect
 │   │   ├── useRepriceTimer.ts    # the reprice timeout at the component edge (P18-5)
 │   │   └── useIgnitionPrice.ts   # market-open fetch from /market/ignition (P11, P16-3)
