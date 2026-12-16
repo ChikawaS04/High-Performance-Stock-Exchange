@@ -34,6 +34,8 @@ public final class CommandApplier {
 
     /** Applying thread only: mirrors {@link #appliedSeq}. */
     private long lastSeq;
+    /** Applying thread only: mirrors {@link #appliedPosition}. */
+    private long lastPosition;
 
     /**
      * @param handler         processes each decoded command
@@ -46,6 +48,7 @@ public final class CommandApplier {
         this.handler = handler;
         this.listener = (listener == null) ? AppliedListener.NO_OP : listener;
         this.lastSeq = appliedSeq;
+        this.lastPosition = appliedPosition;
         this.appliedSeq = new AtomicLong(appliedSeq);
         this.appliedPosition = new AtomicLong(appliedPosition);
     }
@@ -65,9 +68,19 @@ public final class CommandApplier {
         }
         handler.onCommand(command, seq);
         lastSeq = seq;
+        lastPosition = endPosition;
         appliedPosition.lazySet(endPosition);
         appliedSeq.lazySet(seq);
         listener.onApplied(seq, endPosition);
+    }
+
+    /**
+     * The live agent's idle duty cycle (P24-pre): tells the {@link AppliedListener} the last applied
+     * seq and position, so a snapshot deferred by a busy writer is taken without waiting for another
+     * command. Called by {@link EngineAgent} only, never during recovery replay. Applying thread only.
+     */
+    public void idle() {
+        listener.onIdle(lastSeq, lastPosition);
     }
 
     /** The seq of the last command fully applied. Readable from any thread. */

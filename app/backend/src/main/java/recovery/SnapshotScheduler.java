@@ -14,11 +14,17 @@ import java.util.function.LongSupplier;
  * and {@link #requestSnapshot()}, the session-close hook that P15-8 calls while the handler
  * applies SESSION_CLOSE. Graceful shutdown uses {@link #writeFinal} instead.
  *
- * Consistency. {@link #onApplied} runs on the applying thread between two commands, so the
- * state it encodes is exactly the state after {@code seq}, at recording position
+ * Consistency. {@link #onApplied} and {@link #onIdle} run on the applying thread between two
+ * commands, so the state they encode is exactly the state after {@code seq}, at recording position
  * {@code position}. Encoding is the only work done here: no I/O, no logging. If the writer is
- * still busy with the previous snapshot, nothing waits: the snapshot stays pending and is taken
- * after the first command applied once the writer is idle, at that command's seq.
+ * still busy with the previous snapshot, nothing waits: the snapshot stays pending and is taken by
+ * whichever comes first once the writer is idle, a command applied (at that command's seq) or the
+ * engine agent's next idle duty cycle (at the last applied seq; P24-pre). So a pending close
+ * snapshot no longer waits for a command after the close. The idle path picks it up within one
+ * idle-strategy wait after the writer finishes: the next loop iteration with BUSY_SPIN, one
+ * Thread.yield with YIELDING, one sleep of 1 ms (subject to the OS timer) with SLEEPING, and one
+ * park of at most 1 ms (Agrona's default maximum park) with BACKOFF. Each request is taken once:
+ * the pending flag is cleared on submit, so a later idle cycle or command submits nothing.
  *
  * Retention fields (P16-7, schema version 2). A snapshot the close hook requested carries the
  * closed business date, even when it is deferred to a later command, and so does a shutdown
@@ -109,15 +115,31 @@ public final class SnapshotScheduler implements AppliedListener {
             pending = true;
         }
         if (pending && writer.isIdle()) {
-            int closeDate = pendingCloseDate;
-            pending = false;
-            pendingCloseDate = -1;
-            try {
-                int length = encode(seq, position, closeDate);
-                writer.submit(length, seq, closeDate);
-            } catch (Throwable t) {
-                writer.reportEncodeFailure(t);
-            }
+            takePending(seq, position);
+        }
+    }
+
+    /**
+     * The engine agent's idle duty cycle (P24-pre): takes a snapshot still pending because the writer
+     * was busy, at the last applied seq, once the writer is idle. With nothing pending this is one
+     * field read. Never called during recovery replay ({@link engine.CommandApplier#idle()}).
+     */
+    @Override
+    public void onIdle(long seq, long position) {
+        if (pending && writer.isIdle()) {
+            takePending(seq, position);
+        }
+    }
+
+    private void takePending(long seq, long position) {
+        int closeDate = pendingCloseDate;
+        pending = false;
+        pendingCloseDate = -1;
+        try {
+            int length = encode(seq, position, closeDate);
+            writer.submit(length, seq, closeDate);
+        } catch (Throwable t) {
+            writer.reportEncodeFailure(t);
         }
     }
 

@@ -197,6 +197,55 @@ class SnapshotRetentionFieldsTest {
     }
 
     @Test
+    void aCloseDeferredByABusyWriterLandsOnIdleAtTheClosesSeqWithItsDate() throws IOException {
+        SnapshotStore store = new SnapshotStore(dir);
+        Object gate = new Object();
+        boolean[] holding = {true};
+        SnapshotSink slow = (body, length, seq) -> {
+            synchronized (gate) {
+                while (holding[0]) {
+                    try {
+                        gate.wait(5_000);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
+            }
+            store.write(body, length, seq);
+        };
+        writer = new SnapshotWriter(slow);
+        AtomicInteger closes = new AtomicInteger();
+        writer.onCloseSnapshot(closes::incrementAndGet);
+        SnapshotScheduler scheduler = new SnapshotScheduler(engine, handler, writer, store, 1_000, 0L, 1L, () -> 5_000L);
+
+        handler.restoreSession(true, DAY, -1, Sessions.symbol());
+        scheduler.requestSnapshot();       // an ordinary request: no close date
+        scheduler.onApplied(1, 64);        // the writer is now held
+        handler.restoreSession(false, -1, DAY, Sessions.symbol());
+        scheduler.requestSnapshot();       // the close hook
+        scheduler.onApplied(2, 128);       // writer busy: deferred, and no command follows
+        scheduler.onIdle(2, 128);          // still busy
+        synchronized (gate) {
+            holding[0] = false;
+            gate.notifyAll();
+        }
+        await(writer::isIdle, "the first write");
+        scheduler.onIdle(2, 128);          // the deferred close snapshot, at the close's own seq
+        await(() -> closes.get() == 1, "the close listener");
+        await(writer::isIdle, "the close write");
+        scheduler.onIdle(2, 128);
+        RestoredSnapshot s = store.loadNewestValid();
+        assertEquals(2L, s.inboundSeq());
+        assertEquals(128L, s.inboundPosition());
+        assertEquals(DAY, s.closeDate());
+        assertFalse(s.sessionOpen());
+        assertEquals(DAY, s.lastClosedBusinessDate());
+        assertEquals(2L, writer.writtenCount(), "the request and the close, nothing more");
+        assertEquals(1, closes.get(), "the listener ran once");
+    }
+
+    @Test
     void duringReplayTheOutboundPositionIsUnknown() throws IOException {
         SnapshotStore store = new SnapshotStore(dir);
         writer = new SnapshotWriter(store);

@@ -142,8 +142,9 @@ class ReporterRetentionTest {
         try (JournalRetentionTest.Run run = new JournalRetentionTest.Run(JournaledVenue.config(root, env),
                 10_000_000L, 1_000_000)) {
             run.trade(1_200);
-            // Not run.close(): a periodic snapshot in flight at the close defers the close snapshot to the
-            // next command (P15-5), here the next day's open; it keeps its close date (P16-7).
+            // Not run.close(): a periodic snapshot in flight at the close defers the close snapshot until the
+            // writer is idle; the engine's next idle cycle or command then takes it (P24-pre), with its close
+            // date (P16-7).
             run.venue.sessionController(run.gateway).close(FIRST_DAY);
             run.open(FIRST_DAY + 1);
             run.trade(5);

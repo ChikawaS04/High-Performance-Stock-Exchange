@@ -59,6 +59,32 @@ class CommandApplierTest {
     }
 
     @Test
+    void idleTellsTheListenerTheLastAppliedSeqAndPosition() {
+        List<String> idle = new ArrayList<>();
+        List<Long> applied = new ArrayList<>();
+        CommandApplier applier = new CommandApplier(c -> { }, new AppliedListener() {
+            @Override
+            public void onApplied(long seq, long position) {
+                applied.add(seq);
+            }
+
+            @Override
+            public void onIdle(long seq, long position) {
+                idle.add(seq + "@" + position);
+            }
+        }, 4L, 256L);
+        applier.idle();                                    // nothing applied yet: the restored seq
+        encode(5L, 50L);
+        applier.apply(buffer, 0, 352L);
+        applier.idle();
+        applier.idle();
+        assertEquals(List.of("4@256", "5@352", "5@352"), idle);
+        assertEquals(List.of(5L), applied, "idle never counts as an applied command");
+        new CommandApplier(c -> { }, (seq, position) -> { }, 0L, 0L).idle();   // a lambda's default onIdle
+        new CommandApplier(c -> { }, null, 0L, 0L).idle();                      // NO_OP
+    }
+
+    @Test
     void theHandlerIsToldTheCommandsSeq() {
         List<Long> seqs = new ArrayList<>();
         CommandApplier applier = new CommandApplier(new CommandHandler() {

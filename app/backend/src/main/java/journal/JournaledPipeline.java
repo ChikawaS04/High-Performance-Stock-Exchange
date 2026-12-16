@@ -4,6 +4,7 @@ import codec.ExecutionEventCodec;
 import codec.OrderEventCodec;
 import com.lmax.disruptor.RingBuffer;
 import config.ExchangeConfig;
+import engine.AppliedListener;
 import engine.CommandApplier;
 import engine.CommandHandler;
 import engine.EngineAgent;
@@ -47,6 +48,7 @@ import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongConsumer;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 
 /**
  * The venue's journaled core (SRS §1.2): inbound ring, sequencer, recorded inbound stream,
@@ -131,14 +133,22 @@ public final class JournaledPipeline implements AutoCloseable, VenueStatus {
      *                     directory; the shutdown snapshot and recovery always use the directory
      * @param beforeRecord called by the outbound recorder with each seq before it is recorded; may
      *                     block (a slow recorder) or throw (a recorder failure)
+     * @param appliedTap   wraps the snapshot scheduler as the applier's {@link AppliedListener} (P24-pre),
+     *                     so a test can observe onApplied and onIdle; the wrapper must delegate both
      */
     public record Seams(CommandHandler commandTap, SnapshotSink snapshotSink, LongConsumer beforeRecord,
-                        RetentionTiming retentionTiming) {
-        public static final Seams NONE = new Seams(null, null, null, null);
+                        RetentionTiming retentionTiming, UnaryOperator<AppliedListener> appliedTap) {
+        public static final Seams NONE = new Seams(null, null, null, null, null);
+
+        /** Without an applied-listener tap. */
+        public Seams(CommandHandler commandTap, SnapshotSink snapshotSink, LongConsumer beforeRecord,
+                     RetentionTiming retentionTiming) {
+            this(commandTap, snapshotSink, beforeRecord, retentionTiming, null);
+        }
 
         /** Without a retention schedule: production's. */
         public Seams(CommandHandler commandTap, SnapshotSink snapshotSink, LongConsumer beforeRecord) {
-            this(commandTap, snapshotSink, beforeRecord, null);
+            this(commandTap, snapshotSink, beforeRecord, null, null);
         }
     }
 
@@ -303,7 +313,9 @@ public final class JournaledPipeline implements AutoCloseable, VenueStatus {
             this.replayFromSeq = fromSeq;
             this.replayFromPosition = fromPosition;
             this.recoveredSnapshotSeq = (snapshot == null) ? -1L : snapshot.inboundSeq();
-            this.applier = new CommandApplier(sink, snapshotScheduler, fromSeq, fromPosition);
+            AppliedListener applied = seams.appliedTap() == null
+                    ? snapshotScheduler : seams.appliedTap().apply(snapshotScheduler);
+            this.applier = new CommandApplier(sink, applied, fromSeq, fromPosition);
 
             // The engine thread replays, publishes the recovered BOOK itself, then runs this agent.
             this.agent = new EngineAgent(image, gate, applier, recorded.joinPosition(), null);

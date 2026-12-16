@@ -1,6 +1,8 @@
 package journal;
 
 import codec.OrderEventCodec;
+import engine.AppliedListener;
+import engine.CommandApplier;
 import engine.CommandGate;
 import engine.CommandHandler;
 import engine.EngineAgent;
@@ -200,6 +202,53 @@ class EngineAgentTest {
         gate.live = false;
         AgentTerminationException failure = assertThrows(AgentTerminationException.class, agent::doWork);
         assertTrue(failure.getCause().getMessage().contains("no longer active"), failure.getCause().getMessage());
+    }
+
+    @Test
+    void onlyACycleThatAppliesNothingIsAnIdleCycle() {
+        HeldGate gate = new HeldGate(recorded.joinPosition());
+        List<String> idle = Collections.synchronizedList(new ArrayList<>());
+        List<Long> appliedSeqs = Collections.synchronizedList(new ArrayList<>());
+        CommandApplier applier = new CommandApplier(capture, new AppliedListener() {
+            @Override
+            public void onApplied(long seq, long position) {
+                appliedSeqs.add(seq);
+            }
+
+            @Override
+            public void onIdle(long seq, long position) {
+                idle.add(seq + "@" + position);
+            }
+        }, 0L, recorded.joinPosition());
+        EngineAgent agent = new EngineAgent(image, gate, applier, recorded.joinPosition(), null);
+        agent.onStart();
+
+        assertEquals(0, agent.doWork());
+        assertEquals(List.of("0@" + recorded.joinPosition()), idle, "an empty poll is an idle cycle");
+
+        offer(limit(1L, 1L));
+        offer(limit(2L, 2L));
+        awaitRecorded();
+        gate.limit.set(recorded.publication().position());
+        idle.clear();
+        await(() -> {
+            int fragments = agent.doWork();
+            if (fragments == 0) {
+                idle.clear();                              // the poll ran before the image had the data
+                return false;
+            }
+            assertTrue(idle.isEmpty(), "a cycle that applied commands is not an idle cycle");
+            return appliedSeqs.size() == 2;
+        }, "both commands applied");
+        assertEquals(List.of(1L, 2L), appliedSeqs);
+
+        assertEquals(0, agent.doWork());
+        assertEquals(List.of("2@" + agent.appliedPosition()), idle, "the next empty poll reports the last command");
+
+        gate.live = false;
+        idle.clear();
+        assertThrows(AgentTerminationException.class, agent::doWork);
+        assertTrue(idle.isEmpty(), "a failing liveness check never reaches the idle call");
     }
 
     @Test

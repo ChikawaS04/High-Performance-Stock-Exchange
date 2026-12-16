@@ -98,6 +98,41 @@ class SnapshotSchedulerTest {
     }
 
     @Test
+    void anIdleCycleTakesTheDeferredSnapshotOnceTheWriterIsIdleAndOnlyOnce() {
+        Object gate = new Object();
+        boolean[] release = {false};
+        SnapshotSink stalled = (body, length, seq) -> {
+            written.add(seq);
+            synchronized (gate) {
+                while (!release[0]) {
+                    try { gate.wait(); } catch (InterruptedException e) { return; }
+                }
+            }
+        };
+        SnapshotScheduler scheduler = scheduler(stalled, 2);
+        scheduler.onIdle(0, 0);                            // nothing pending: nothing handed over
+        scheduler.onApplied(1, 64);
+        scheduler.onIdle(1, 64);
+        assertEquals(List.of(), written, "an idle cycle with nothing pending submits nothing");
+        scheduler.onApplied(2, 128);                       // periodic: handed to the writer, which stalls
+        await(() -> written.size() == 1, "first write started");
+        scheduler.onApplied(3, 192);
+        scheduler.onApplied(4, 256);                       // periodic again: pending, the writer is busy
+        scheduler.onIdle(4, 256);                          // still busy: stays pending, no wait
+        assertEquals(List.of(2L), written, "nothing handed over while busy");
+        synchronized (gate) { release[0] = true; gate.notifyAll(); }
+        await(writer::isIdle, "writer idle");
+        scheduler.onIdle(4, 256);                          // no command after: the idle cycle takes it
+        await(() -> written.size() == 2, "deferred snapshot written");
+        await(writer::isIdle, "writer idle");
+        scheduler.onIdle(4, 256);                          // taken once: later idle cycles submit nothing
+        scheduler.onIdle(4, 256);
+        assertTrue(writer.isIdle());
+        assertEquals(List.of(2L, 4L), written);
+        assertEquals(2L, writer.writtenCount());
+    }
+
+    @Test
     void aFailedWriteDoesNotStopLaterSnapshots() {
         int[] calls = {0};
         SnapshotSink failsOnce = (body, length, seq) -> {

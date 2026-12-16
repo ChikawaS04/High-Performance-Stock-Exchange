@@ -121,6 +121,9 @@ public final class EngineAgent implements Agent {
                 throw new AgentTerminationException(new IllegalStateException(
                         "Inbound recording is no longer active at applied seq " + applier.lastSeq()));
             }
+            // P24-pre: between two commands with nothing to apply; a snapshot deferred by a busy writer is
+            // taken here once the writer is idle (SnapshotScheduler.onIdle), not only after another command.
+            applier.idle();
         }
         return fragments;
     }
