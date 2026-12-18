@@ -59,8 +59,18 @@ class JournaledFieldCopyTest {
                 FixMessages.iceberg(5L, '2', "153.00", 1_000, 100),         // tag 111
                 FixMessages.peg(6L, '1', 25, '1'),                         // 40=P, GTC
                 FixMessages.peg(7L, '2', 15, '3'),                         // 40=P, IOC
-                FixMessages.cancel(8L, 2L));                               // tag 41
+                FixMessages.cancel(8L, 2L),                                // tag 41
+                // Tags a client might try to name an owner with (P24-3): Account, SenderCompID, SenderSubID,
+                // Username and a user-defined one. The parser skips them; the gateway's ids stand.
+                FixMessages.msg("35=D", "1=1", "49=1", "50=1", "553=1", "5001=1", "11=9", "54=1", "44=148.00",
+                        "38=5", "55=ASML"),
+                FixMessages.msg("35=F", "1=1", "49=1", "50=1", "11=10", "41=9"));
     }
+
+    /** A distinct owner per frame, never the house's and never a default. */
+    private static long participant(int i) { return 1_001L + i; }
+
+    private static long trader(int i) { return 501L + i; }
 
     @Test
     void everyOrderEventFieldSurvivesGatewaySequencerJournalAndAgentAndAReplay() {
@@ -73,6 +83,8 @@ class JournaledFieldCopyTest {
             byte[] frame = frames.get(i);
             assertTrue(parser.parse(frame, 0, frame.length, e), "frame " + i + " parses");
             e.timestamp = FIRST_STAMP + i;
+            e.participantId = participant(i);
+            e.traderId = trader(i);
             expected.add(e);
         }
 
@@ -83,7 +95,7 @@ class JournaledFieldCopyTest {
         try (JournaledVenue venue = JournaledVenue.create(root, tap)) {
             OrderGateway gateway = venue.gateway(clock::getAndIncrement);
             venue.start();
-            for (byte[] frame : frames) gateway.onFrame(frame);
+            for (int i = 0; i < frames.size(); i++) gateway.onFrame(frames.get(i), participant(i), trader(i));
 
             awaitSize(atEngine, frames.size());
             for (int i = 0; i < frames.size(); i++) {

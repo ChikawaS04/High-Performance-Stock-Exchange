@@ -98,6 +98,7 @@ class BookSnapshotAllocationTest {
     private static OrderEvent unknownCancel() {
         OrderEvent e = new OrderEvent();
         e.eventType = OrderEventType.CANCEL_ORDER;
+        e.participantId = 1L;
         e.orderId = 1L;
         e.side = null;
         e.price = -1L;

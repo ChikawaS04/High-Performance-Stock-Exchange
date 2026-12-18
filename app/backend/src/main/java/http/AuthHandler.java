@@ -21,6 +21,15 @@ public interface AuthHandler extends AutoCloseable {
     /** The counts {@code /health} shows. */
     AuthStatus status();
 
+    /** Who a WebSocket upgrade acts for (P24-3); null when this handler does not decide it, and none is checked. */
+    default UpgradeHandler upgrades() {
+        return null;
+    }
+
+    /** {@code hook} runs, on an executor thread, after a request that may have ended a session has committed. */
+    default void onSessionsChanged(Runnable hook) {
+    }
+
     /** Stops the executor, bounded. Requests not yet answered never are. */
     @Override
     void close();

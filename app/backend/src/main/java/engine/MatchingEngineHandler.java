@@ -8,6 +8,7 @@ import event.ExecutionEventType;
 import event.L3Event;
 import event.L3EventType;
 import event.OrderEvent;
+import event.RejectReason;
 import model.Order;
 import model.OrdType;
 import model.Side;
@@ -75,8 +76,6 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class MatchingEngineHandler
         implements EventHandler<OrderEvent>, CommandHandler, ExecutionListener, DisplayedBookListener {
 
-    /** Demo simplification: the FIX subset carries no participant; the gateway is stateless. */
-    public static final long GATEWAY_PARTICIPANT_ID = 1L;
     private static final long NA = -1L;
 
     private final MatchingEngine engine;
@@ -104,6 +103,9 @@ public final class MatchingEngineHandler
 
     /** Timestamp of the command being processed; stamps every EXEC and the BOOK it causes. */
     private long commandTimestamp;
+
+    /** Participant of the command being processed (P24-3): the owner of every order it accepts, expires or rejects. */
+    private long commandParticipant = NA;
 
     /** Inbound seq of the command being processed; -1 when driven with no journal behind it (P15-10). */
     private long commandSeq = NA;
@@ -319,6 +321,7 @@ public final class MatchingEngineHandler
         }
         commandSeq = seq;
         commandTimestamp = event.timestamp;
+        commandParticipant = event.participantId;
         process(event);
         if (!replaying) {
             publishSnapshot();
@@ -332,10 +335,19 @@ public final class MatchingEngineHandler
                 processNew(event);
                 return;
             case CANCEL_ORDER:
+                if (event.participantId <= 0) {
+                    reject(event.originalOrderId, RejectReason.NO_PARTICIPANT);
+                    return;
+                }
                 // Accepted in either session state, so participants can always withdraw GTC orders.
-                boolean cancelled = engine.cancelOrder(event.originalOrderId);
-                publish(cancelled ? ExecutionEventType.ORDER_CANCELLED : ExecutionEventType.ORDER_REJECTED,
-                        event.originalOrderId, NA, NA, NA, NA, NA, NA, null, NA, NA, (int) NA);
+                // The event names the cancelled order's owner, which is not checked against the sender until P24-4.
+                Order cancelled = engine.cancel(event.originalOrderId);
+                if (cancelled == null) {
+                    reject(event.originalOrderId, null);
+                    return;
+                }
+                publish(ExecutionEventType.ORDER_CANCELLED, event.originalOrderId, NA, NA, NA, NA, NA, NA, null, NA, NA,
+                        cancelled.getParticipantID(), null, (int) NA);
                 releasePendingDelete();   // the L3 DELETE, now that its ORDER_CANCELLED has a seq
                 return;
             case SESSION_OPEN:
@@ -361,7 +373,7 @@ public final class MatchingEngineHandler
         businessDate = event.businessDate;
         System.arraycopy(event.symbol, 0, sessionSymbol, 0, OrderEvent.SYMBOL_LENGTH);
         publishSession();
-        publish(ExecutionEventType.SESSION_OPENED, NA, NA, NA, NA, NA, NA, NA, null, NA, NA, businessDate);
+        publish(ExecutionEventType.SESSION_OPENED, NA, NA, NA, NA, NA, NA, NA, null, NA, NA, NA, null, businessDate);
     }
 
     /** SESSION_CLOSE: closes the open day if {@link SessionRules#checkClose} accepts; a refusal changes nothing. */
@@ -375,7 +387,7 @@ public final class MatchingEngineHandler
         businessDate = -1;
         lastClosedBusinessDate = closed;
         publishSession();
-        publish(ExecutionEventType.SESSION_CLOSED, NA, NA, NA, NA, NA, NA, NA, null, NA, NA, closed);
+        publish(ExecutionEventType.SESSION_CLOSED, NA, NA, NA, NA, NA, NA, NA, null, NA, NA, NA, null, closed);
         if (sessionCloseHook != null) {
             sessionCloseHook.run();
         }
@@ -386,16 +398,24 @@ public final class MatchingEngineHandler
     }
 
     private void processNew(OrderEvent event) {
+        // P24-3: a NEW that names no participant is an ordinary reject, before anything else is looked at. It
+        // means an owner was never stamped or was lost at a copy point; it must neither trade as somebody nor
+        // throw on this thread. No trader (-1) is normal and is not checked.
+        if (event.participantId <= 0) {
+            reject(event.orderId, RejectReason.NO_PARTICIPANT);
+            return;
+        }
+
         // SRS §3.3: a new order is matched only while a session is open.
         if (!sessionOpen) {
-            publish(ExecutionEventType.ORDER_REJECTED, event.orderId, NA, NA, NA, NA, NA, NA, null, NA, NA, (int) NA);
+            reject(event.orderId, null);
             return;
         }
 
         // D3 (SRS §3.3): a NEW reusing the id of an order still resting is rejected before any
         // Order is built, so the resting order stays fillable and cancellable.
         if (engine.hasOpenOrder(event.orderId)) {
-            publish(ExecutionEventType.ORDER_REJECTED, event.orderId, NA, NA, NA, NA, NA, NA, null, NA, NA, (int) NA);
+            reject(event.orderId, null);
             return;
         }
 
@@ -416,13 +436,13 @@ public final class MatchingEngineHandler
                     event.side,
                     (int) event.quantity,
                     event.price,
-                    GATEWAY_PARTICIPANT_ID,
+                    event.participantId,
                     tif,
                     (int) event.maxFloor,  // iceberg display size (tag 111); 0 means a plain order
                     ordType                // LIMIT or PEG_MID (tag 40)
             );
         } catch (IllegalArgumentException rejected) {
-            publish(ExecutionEventType.ORDER_REJECTED, event.orderId, NA, NA, NA, NA, NA, NA, null, NA, NA, (int) NA);
+            reject(event.orderId, null);
             return;
         }
         // D2: the public reference is the NEW's inbound seq. Live and replayed commands both carry it, so
@@ -443,21 +463,24 @@ public final class MatchingEngineHandler
                 : ExecutionEventType.ORDER_PARTIALLY_FILLED;
         publish(type, aggressorOrderId, tradeId, price, filledQuantity,
                 aggressorRemainingQuantity, aggressorOrderId, passiveOrderId,
-                aggressorSide, aggressorParticipantId, passiveParticipantId, (int) NA);
+                aggressorSide, aggressorParticipantId, passiveParticipantId, aggressorParticipantId, null, (int) NA);
     }
 
     @Override
     public void onAccepted(long orderId, Side side, long price, long remainingQuantity) {
         // The resting order's side rides in aggressorSide, which holds the side of orderId's order
         // on every event that has one (fills: the aggressor, which is orderId; accepts: this order).
-        publish(ExecutionEventType.ORDER_ACCEPTED, orderId, NA, price, NA, remainingQuantity, NA, NA, side, NA, NA, (int) NA);
+        // Only the command's own order can rest or expire, so its owner is the command's participant.
+        publish(ExecutionEventType.ORDER_ACCEPTED, orderId, NA, price, NA, remainingQuantity, NA, NA, side, NA, NA,
+                commandParticipant, null, (int) NA);
     }
 
     @Override
     public void onExpired(long orderId, long expiredQuantity) {
         // ORDER_EXPIRED carries the order id and the quantity that expired unexecuted in
         // remainingQuantity; every other field is the NA sentinel (Phase 14 D5, SRS §3.4).
-        publish(ExecutionEventType.ORDER_EXPIRED, orderId, NA, NA, NA, expiredQuantity, NA, NA, null, NA, NA, (int) NA);
+        publish(ExecutionEventType.ORDER_EXPIRED, orderId, NA, NA, NA, expiredQuantity, NA, NA, null, NA, NA,
+                commandParticipant, null, (int) NA);
     }
 
     // --- DisplayedBookListener: fired synchronously by the engine (P23-1) ---
@@ -537,19 +560,25 @@ public final class MatchingEngineHandler
         }
     }
 
+    /** ORDER_REJECTED for the command's sender; {@code reason} null where none is recorded. */
+    private void reject(long orderId, RejectReason reason) {
+        publish(ExecutionEventType.ORDER_REJECTED, orderId, NA, NA, NA, NA, NA, NA, null, NA, NA,
+                commandParticipant, reason, (int) NA);
+    }
+
     // --- single outbound publish point: writes EVERY field (slot-reuse discipline) ---
 
     private void publish(ExecutionEventType type, long orderId, long tradeId, long price,
                          long filledQuantity, long remainingQuantity,
                          long aggressorOrderId, long passiveOrderId,
                          Side aggressorSide, long aggressorParticipantId, long passiveParticipantId,
-                         int businessDate) {
+                         long ownerParticipantId, RejectReason rejectReason, int businessDate) {
         final long seq = ++lastSeq;   // D12: gap-free from 1, assigned only here, published or not
         if (seq <= publishFloor) {
             if (seq == publishFloor && expectedAtFloor != null) {
                 checkAgainstRecording(seq, type, orderId, tradeId, price, filledQuantity, remainingQuantity,
                         aggressorOrderId, passiveOrderId, aggressorSide, aggressorParticipantId, passiveParticipantId,
-                        businessDate);
+                        ownerParticipantId, rejectReason, businessDate);
             }
             return;                   // D13: replayed and already accounted for
         }
@@ -568,6 +597,8 @@ public final class MatchingEngineHandler
             e.aggressorSide          = aggressorSide;
             e.aggressorParticipantId = aggressorParticipantId;
             e.passiveParticipantId   = passiveParticipantId;
+            e.ownerParticipantId     = ownerParticipantId;
+            e.rejectReason           = rejectReason;
             e.businessDate           = businessDate;   // SESSION_OPENED / SESSION_CLOSED only; -1 otherwise
             e.timestamp              = commandTimestamp;
             e.commandSeq             = commandSeq;
@@ -581,7 +612,7 @@ public final class MatchingEngineHandler
                                        long filledQuantity, long remainingQuantity,
                                        long aggressorOrderId, long passiveOrderId,
                                        Side aggressorSide, long aggressorParticipantId, long passiveParticipantId,
-                                       int businessDate) {
+                                       long ownerParticipantId, RejectReason rejectReason, int businessDate) {
         ExecutionEvent r = expectedAtFloor;
         boolean same = r.eventType == type && r.orderId == orderId && r.tradeId == tradeId && r.price == price
                 && r.filledQuantity == filledQuantity && r.remainingQuantity == remainingQuantity
@@ -591,6 +622,7 @@ public final class MatchingEngineHandler
                     || (type == ExecutionEventType.ORDER_ACCEPTED && r.aggressorSide == null))
                 && r.aggressorParticipantId == aggressorParticipantId
                 && r.passiveParticipantId == passiveParticipantId && r.businessDate == businessDate
+                && r.ownerParticipantId == ownerParticipantId && r.rejectReason == rejectReason
                 && r.timestamp == commandTimestamp
                 // A recording from before schema version 1 cannot say; -1 means nothing to compare.
                 && (r.commandSeq == NA || r.commandSeq == commandSeq);
@@ -599,10 +631,11 @@ public final class MatchingEngineHandler
                     + " than the outbound recording holds. Recorded: " + describe(r.eventType, r.orderId, r.tradeId,
                     r.price, r.filledQuantity, r.remainingQuantity, r.aggressorOrderId, r.passiveOrderId,
                     r.aggressorSide, r.aggressorParticipantId, r.passiveParticipantId, r.businessDate, r.timestamp)
-                    + " commandSeq=" + r.commandSeq
+                    + " owner=" + r.ownerParticipantId + " reason=" + r.rejectReason + " commandSeq=" + r.commandSeq
                     + "; regenerated: " + describe(type, orderId, tradeId, price, filledQuantity, remainingQuantity,
                     aggressorOrderId, passiveOrderId, aggressorSide, aggressorParticipantId, passiveParticipantId,
-                    businessDate, commandTimestamp) + " commandSeq=" + commandSeq);
+                    businessDate, commandTimestamp) + " owner=" + ownerParticipantId + " reason=" + rejectReason
+                    + " commandSeq=" + commandSeq);
         }
     }
 

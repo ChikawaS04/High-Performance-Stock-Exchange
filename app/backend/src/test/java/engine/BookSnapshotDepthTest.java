@@ -213,6 +213,7 @@ class BookSnapshotDepthTest {
     private static OrderEvent newOrder(long orderId, long price) {
         OrderEvent e = new OrderEvent();
         e.eventType = OrderEventType.NEW_ORDER;
+        e.participantId = 1L;
         e.orderId = orderId;
         e.side = Side.BUY;
         e.price = price;

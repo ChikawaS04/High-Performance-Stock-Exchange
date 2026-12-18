@@ -46,7 +46,8 @@ public final class EventFields {
                     f.setInt(target, salt * 1_000 + i);
                 } else if (t.isEnum()) {
                     Object[] constants = t.getEnumConstants();
-                    f.set(target, constants[(salt + i) % constants.length]);
+                    // One constant cannot differ between two salts, so the second filling is the absent value.
+                    f.set(target, constants.length == 1 && salt % 2 == 0 ? null : constants[(salt + i) % constants.length]);
                 } else if (t == byte[].class) {
                     byte[] bytes = (byte[]) f.get(target);
                     for (int b = 0; b < bytes.length; b++) {

@@ -31,9 +31,9 @@ class CodecFieldGuardTest {
     private static final Map<OrderEventType, Set<String>> CARRIED = Map.of(
             OrderEventType.NEW_ORDER, Set.of(
                     "eventType", "timestamp", "orderId", "side", "ordType", "tif",
-                    "price", "quantity", "maxFloor"),
+                    "price", "quantity", "maxFloor", "participantId", "traderId"),
             OrderEventType.CANCEL_ORDER, Set.of(
-                    "eventType", "timestamp", "orderId", "originalOrderId"),
+                    "eventType", "timestamp", "orderId", "originalOrderId", "participantId", "traderId"),
             OrderEventType.SESSION_OPEN, Set.of(
                     "eventType", "timestamp", "businessDate", "symbol",
                     "tickSize", "lotSize", "priceScale"),
@@ -51,6 +51,8 @@ class CodecFieldGuardTest {
         RESET.put("quantity", -1L);
         RESET.put("maxFloor", 0L);
         RESET.put("originalOrderId", -1L);
+        RESET.put("participantId", -1L);
+        RESET.put("traderId", -1L);
         RESET.put("businessDate", -1);
         RESET.put("symbol", new byte[OrderEvent.SYMBOL_LENGTH]);
         RESET.put("tickSize", -1L);

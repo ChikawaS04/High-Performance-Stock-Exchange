@@ -24,8 +24,19 @@ import org.agrona.MutableDirectBuffer;
  * values(). Not thread-safe: one instance per thread (the single writer of a stream, or
  * its single reader). The only allocation is the exception thrown for a message from
  * another schema or an unknown template, which means a corrupt journal, never steady state.
+ *
+ * <p>Schema version 2 (P24-3): NEW and CANCEL carry the participant and the trader. One recorded at an older
+ * version belongs to participant {@link #LEGACY_PARTICIPANT_ID} with no trader. A version above this build's is
+ * refused ({@link #checkVersion}). The trader id lives here, in the journaled command, and in no
+ * {@code model.Order}: any engine behaviour per trader needs snapshot schema version 4.
  */
 public final class OrderEventCodec {
+
+    /** The owner of everything recorded before schema version 2: the one participant the venue had. */
+    public static final long LEGACY_PARTICIPANT_ID = 1L;
+
+    /** The first schema version whose messages name their owner. */
+    static final int OWNER_VERSION = 2;
 
     /** Largest encoded command, header included: the size a caller's buffer must have. */
     public static final int MAX_ENCODED_LENGTH = MessageHeaderEncoder.ENCODED_LENGTH + Math.max(
@@ -60,14 +71,18 @@ public final class OrderEventCodec {
                         .maxFloor(src.maxFloor)
                         .side(toCode(src.side))
                         .ordType(toCode(src.ordType))
-                        .tif(toCode(src.tif));
+                        .tif(toCode(src.tif))
+                        .participantId(src.participantId)
+                        .traderId(src.traderId);
                 return MessageHeaderEncoder.ENCODED_LENGTH + newOrderEncoder.encodedLength();
             case CANCEL_ORDER:
                 cancelEncoder.wrapAndApplyHeader(buffer, offset, headerEncoder)
                         .seq(seq)
                         .timestamp(src.timestamp)
                         .orderId(src.orderId)
-                        .originalOrderId(src.originalOrderId);
+                        .originalOrderId(src.originalOrderId)
+                        .participantId(src.participantId)
+                        .traderId(src.traderId);
                 return MessageHeaderEncoder.ENCODED_LENGTH + cancelEncoder.encodedLength();
             case SESSION_OPEN:
                 sessionOpenEncoder.wrapAndApplyHeader(buffer, offset, headerEncoder)
@@ -106,6 +121,7 @@ public final class OrderEventCodec {
         final int bodyOffset  = offset + MessageHeaderDecoder.ENCODED_LENGTH;
         final int blockLength = headerDecoder.blockLength();
         final int version     = headerDecoder.version();
+        checkVersion(version);
 
         switch (headerDecoder.templateId()) {
             case NewOrderCommandDecoder.TEMPLATE_ID: {
@@ -120,6 +136,8 @@ public final class OrderEventCodec {
                 dst.maxFloor        = d.maxFloor();
                 dst.timestamp       = d.timestamp();
                 dst.originalOrderId = -1L;
+                dst.participantId   = version < OWNER_VERSION ? LEGACY_PARTICIPANT_ID : d.participantId();
+                dst.traderId        = version < OWNER_VERSION ? OrderEvent.NO_TRADER : d.traderId();
                 dst.clearSessionFields();
                 return d.seq();
             }
@@ -129,6 +147,8 @@ public final class OrderEventCodec {
                 dst.orderId         = d.orderId();
                 dst.originalOrderId = d.originalOrderId();
                 dst.timestamp       = d.timestamp();
+                dst.participantId   = version < OWNER_VERSION ? LEGACY_PARTICIPANT_ID : d.participantId();
+                dst.traderId        = version < OWNER_VERSION ? OrderEvent.NO_TRADER : d.traderId();
                 clearOrderFields(dst);
                 dst.clearSessionFields();
                 return d.seq();
@@ -144,6 +164,8 @@ public final class OrderEventCodec {
                 dst.priceScale      = d.priceScale();
                 dst.orderId         = -1L;
                 dst.originalOrderId = -1L;
+                dst.participantId   = OrderEvent.NO_PARTICIPANT;
+                dst.traderId        = OrderEvent.NO_TRADER;
                 clearOrderFields(dst);
                 return d.seq();
             }
@@ -153,6 +175,8 @@ public final class OrderEventCodec {
                 dst.timestamp       = d.timestamp();
                 dst.orderId         = -1L;
                 dst.originalOrderId = -1L;
+                dst.participantId   = OrderEvent.NO_PARTICIPANT;
+                dst.traderId        = OrderEvent.NO_TRADER;
                 clearOrderFields(dst);
                 dst.clearSessionFields();
                 dst.businessDate    = d.businessDate();
@@ -160,6 +184,18 @@ public final class OrderEventCodec {
             }
             default:
                 throw new IllegalStateException("Unknown command template id: " + headerDecoder.templateId());
+        }
+    }
+
+    /**
+     * Refuses a message written by a newer build (P24-3). Its extra fields would be dropped in silence, and
+     * from version 2 on those fields decide who owns an order.
+     */
+    static void checkVersion(int version) {
+        if (version > MessageHeaderDecoder.SCHEMA_VERSION) {
+            throw new IllegalStateException("The journal holds a message at schema version " + version
+                    + ", newer than this build's " + MessageHeaderDecoder.SCHEMA_VERSION
+                    + ": run the build that wrote it, or a newer one");
         }
     }
 

@@ -17,7 +17,8 @@
 #                                          answers; the password is asked without echo (item 11)
 #   deploy/deploy.sh --caddy public|private    install the repo Caddyfile in that mode on the server (P16-13)
 #
-# Options: --force (with --tag: below the compatibility floor), --health-timeout <s> (default 600),
+# Options: --force (with --tag: below the compatibility floor), --force-reassign-owners (with --tag and --force: also
+# below journal schema 2 while AUTH_ENFORCED is true, which gives every replayed order to participant 1), --health-timeout <s> (default 600),
 # --catchup-timeout <s> (with --restart-exchange, --crash-exchange and --bounce-postgres, default 600),
 # --down-seconds <s> (with --bounce-postgres: how long postgres stays down, default 30), --yes (confirms
 # --crash-exchange and --bounce-postgres), --site <url> and --venue <url> (with --flood: local runs only; --venue
@@ -40,7 +41,7 @@ SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 -o 
 ALLOWED_DIRTY=(".idea/workspace.xml" "app/frontend/DESIGN_SYSTEM.md")
 TAG_RE='^[0-9a-f]{12}$'
 
-mode=deploy tag="" force=0 dry=0 password=0 bound=600 catchup=600 yes=0 down=30 site="" venue="" caddy_mode=""
+mode=deploy tag="" force=0 reassign=0 dry=0 password=0 bound=600 catchup=600 yes=0 down=30 site="" venue="" caddy_mode=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --tag) mode=rollback; tag="${2:-}"; shift 2 ;;
@@ -59,10 +60,11 @@ while [ "$#" -gt 0 ]; do
         --drill) mode=drill; shift ;;
         --password) password=1; shift ;;
         --force) force=1; shift ;;
+        --force-reassign-owners) reassign=1; shift ;;
         --health-timeout) bound="${2:-}"; shift 2 ;;
         --target) TARGET="${2:-}"; shift 2 ;;
         --dry-run) dry=1; shift ;;
-        -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
         *) echo "deploy.sh: unknown option $1 (see --help)" >&2; exit 64 ;;
     esac
 done
@@ -220,8 +222,11 @@ flood)
     exit "$rc" ;;
 rollback)
     say "rolling to credo-exchange:$tag (no build, no shipping) on $TARGET"
+    flags=()
+    [ "$force" -eq 1 ] && flags+=(--force)
+    [ "$reassign" -eq 1 ] && flags+=(--force-reassign-owners)
     run_on_server "$TARGET" bash "$REMOTE_STAGE/credo-server.sh" deploy --tag "$tag" --stage "$REMOTE_STAGE" --rollback \
-        --health-timeout "$bound" $( [ "$force" -eq 1 ] && echo --force)
+        --health-timeout "$bound" "${flags[@]}"
     exit 0 ;;
 esac
 
@@ -249,9 +254,12 @@ say "frontend: npm ci and npm run build (with the dist check)"
 [ -f "$SRC/app/frontend/dist/index.html" ] || die "the frontend build produced no dist/index.html"
 flyway=$(ls "$SRC/app/backend/src/main/resources/db/migration" | sed -n -E 's/^V([0-9]+)__.*/\1/p' | sort -n | tail -n 1 || true)
 snapshot=$(grep -o -E 'version="[0-9]+"' "$SRC/app/backend/src/main/resources/sbe/snapshot-schema.xml" | head -n 1 | tr -dc '0-9' || true)
-[ -n "$flyway" ] && [ -n "$snapshot" ] || die "cannot read the migration or snapshot schema version"
-say "image credo-exchange:$tag (migrations to V$flyway, snapshot schema $snapshot)"
+journal=$(grep -o -E 'version="[0-9]+"' "$SRC/app/backend/src/main/resources/sbe/exchange-schema.xml" | head -n 1 | tr -dc '0-9' || true)
+[ -n "$flyway" ] && [ -n "$snapshot" ] && [ -n "$journal" ] \
+    || die "cannot read the migration, snapshot schema or journal schema version"
+say "image credo-exchange:$tag (migrations to V$flyway, snapshot schema $snapshot, journal schema $journal)"
 docker build -q --label "credo.sha=$full" --label "credo.flyway=$flyway" --label "credo.snapshot=$snapshot" \
+    --label "credo.journal=$journal" \
     -t "credo-exchange:$tag" "$SRC/app/backend" > /dev/null
 
 # --- the stage: bundle and release ------------------------------------------------------------------------
@@ -259,7 +267,7 @@ mkdir -p "$STAGE/bundle"
 cp "$SRC/deploy/compose.yaml" "$SRC/deploy/credo.env.example" "$STAGE/bundle/"
 cp -R "$SRC/deploy/postgres-init" "$SRC/deploy/backup" "$STAGE/bundle/"
 tar -czf "$STAGE/release.tgz" -C "$SRC/app/frontend/dist" .
-printf 'tag=%s\nsha=%s\nflyway=%s\nsnapshot=%s\n' "$tag" "$full" "$flyway" "$snapshot" > "$STAGE/manifest"
+printf 'tag=%s\nsha=%s\nflyway=%s\nsnapshot=%s\njournal=%s\n' "$tag" "$full" "$flyway" "$snapshot" "$journal" > "$STAGE/manifest"
 no_cr "$STAGE"
 
 # --- ship the image unless the server has it --------------------------------------------------------------

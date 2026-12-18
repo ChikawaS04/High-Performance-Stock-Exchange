@@ -51,6 +51,7 @@ class MatchingEngineDeterminismTest {
                                     long price, long qty, long maxFloor) {
         OrderEvent e = new OrderEvent();
         e.eventType = OrderEventType.NEW_ORDER;
+        e.participantId = 1L;
         e.orderId = id;
         e.side = side;
         e.ordType = ordType;
@@ -77,6 +78,7 @@ class MatchingEngineDeterminismTest {
     private static OrderEvent cancel(long clOrdId, long origId) {
         OrderEvent e = new OrderEvent();
         e.eventType = OrderEventType.CANCEL_ORDER;
+        e.participantId = 1L;
         e.orderId = clOrdId;
         e.price = -1L;
         e.quantity = -1L;

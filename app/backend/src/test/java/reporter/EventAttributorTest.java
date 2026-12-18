@@ -36,6 +36,7 @@ class EventAttributorTest {
     private static OrderEvent base(OrderEventType type) {
         OrderEvent c = new OrderEvent();
         c.eventType = type;
+        c.participantId = type == OrderEventType.NEW_ORDER || type == OrderEventType.CANCEL_ORDER ? 1L : -1L;
         c.orderId = -1L;
         c.price = -1L;
         c.quantity = -1L;

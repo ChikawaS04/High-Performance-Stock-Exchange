@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # credo-lib.sh: shared by credo-server.sh (deploy, restart-exchange, check, drill) and bench/credo-bench.sh
 # (P16-11, P16-12, Session G). Sourced, never run. Shipped beside each script that sources it.
 #
@@ -33,10 +34,10 @@ credo_env_keys() {
 }
 
 # The value of one key of credo.env, for the non-secret keys only (IMAGE_TAG, WS_TRUSTED_PROXIES,
-# WS_EXEMPT_ADDRESSES, CREDO_DATA_DIR). Refuses any other key, so a secret can never be read by mistake.
+# WS_EXEMPT_ADDRESSES, CREDO_DATA_DIR, AUTH_ENFORCED). Refuses any other key, so a secret can never be read by mistake.
 credo_env_get() {
     case "$1" in
-        IMAGE_TAG|WS_TRUSTED_PROXIES|WS_EXEMPT_ADDRESSES|CREDO_DATA_DIR) ;;
+        IMAGE_TAG|WS_TRUSTED_PROXIES|WS_EXEMPT_ADDRESSES|CREDO_DATA_DIR|AUTH_ENFORCED) ;;
         *) echo "credo_env_get: refusing to read $1" >&2; return 2 ;;
     esac
     [ -f "$CREDO_ENV" ] || return 0
@@ -123,6 +124,73 @@ credo_session_open_lines() {
 credo_previous_ok() {
     [ -f "$1" ] || return 0
     awk -v t="$2" '$3 == "ok" && $2 != t { p = $2 } END { print p }' "$1"
+}
+
+# The compatibility floor for one label: "<highest value> <tag that set it>" over every attempt in the history file
+# $1 that reached compose up, for $2 (flyway, snapshot or journal). A line without the field counts as $3 (default 0).
+credo_floor_of() {
+    [ -f "$1" ] || { echo "${3:-0} -"; return 0; }
+    awk -v k="$2=" -v d="${3:-0}" 'BEGIN { best = d; tag = "-" } { for (i = 4; i <= NF; i++) if (index($i, k) == 1) {
+        v = substr($i, length(k) + 1) + 0; if (v > best || (v == best && v > d)) { best = v; tag = $2 } } }
+        END { printf "%d %s\n", best, tag }' "$1"
+}
+
+# The journal schema that carries every order's owner (P24-3). An image without the credo.journal label, and a
+# history line without the field, are from before it: schema 1.
+CREDO_JOURNAL_OWNERS=2
+
+# Whether an image with migrations $2, snapshot schema $3 and journal schema $4 is below the floor of history $1.
+credo_below_floor() {
+    local fl sn jn _t
+    read -r fl _t < <(credo_floor_of "$1" flyway)
+    read -r sn _t < <(credo_floor_of "$1" snapshot)
+    read -r jn _t < <(credo_floor_of "$1" journal 1)
+    [ "${2:-0}" -lt "$fl" ] || [ "${3:-0}" -lt "$sn" ] || [ "${4:-1}" -lt "$jn" ]
+}
+
+# Whether an image of journal schema $2 would take the orders of history $1 from their owners: the journal may
+# hold owners and the image cannot read them.
+credo_below_owners() {
+    local jn _t
+    read -r jn _t < <(credo_floor_of "$1" journal 1)
+    [ "${2:-1}" -lt "$CREDO_JOURNAL_OWNERS" ] && [ "$jn" -ge "$CREDO_JOURNAL_OWNERS" ]
+}
+
+# Whether credo.env has AUTH_ENFORCED on, so owners other than participant 1 can exist. Quotes are stripped as
+# Compose strips them. Only blank, absent or false is off: anything else counts as on, so a guard never opens on a
+# value it does not know.
+credo_auth_enforced() {
+    local v
+    v=$(credo_env_get AUTH_ENFORCED | sed -E 's/[[:space:]]+#.*$//' | tr -d "[:space:]\"'" | tr '[:upper:]' '[:lower:]')
+    case "$v" in ""|false) return 1 ;; *) return 0 ;; esac
+}
+
+# The rollback command for tag $2 with labels $3 (flyway), $4 (snapshot), $5 (journal) against history $1: with
+# --force when the tag is below the floor, and --force-reassign-owners too when it would reassign owners.
+credo_rollback_hint() {
+    local fl sn jn _t flags="--force"
+    if credo_below_owners "$1" "$5" && credo_auth_enforced; then flags="--force --force-reassign-owners"; fi
+    if credo_below_floor "$1" "$3" "$4" "$5"; then
+        read -r fl _t < <(credo_floor_of "$1" flyway)
+        read -r sn _t < <(credo_floor_of "$1" snapshot)
+        read -r jn _t < <(credo_floor_of "$1" journal 1)
+        echo "deploy/deploy.sh --tag $2 $flags (it is below the compatibility floor V$fl, snapshot schema $sn, journal schema $jn)"
+    else
+        echo "deploy/deploy.sh --tag $2"
+    fi
+}
+
+# The warning for a rollback to journal schema $2 against history $1: nothing unless credo_below_owners. Reads AUTH_ENFORCED from credo.env, to say whether owners other than participant 1 can
+# exist there now; prints no other value.
+credo_owner_warning() {
+    local now
+    credo_below_owners "$1" "${2:-}" || return 0
+    if credo_auth_enforced; then
+        now="It is true now, so such a rollback is refused: --force does not override that, only --force-reassign-owners beside it does"
+    else
+        now="It is not true now, so unless it was true earlier every order is participant 1's already"
+    fi
+    echo "WARN a rollback below journal schema $CREDO_JOURNAL_OWNERS reassigns every owner to participant 1 once AUTH_ENFORCED=true. $now"
 }
 
 # The IMAGE_TAG message: old value $1 (may be empty), new value $2.

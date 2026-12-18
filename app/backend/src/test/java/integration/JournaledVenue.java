@@ -14,6 +14,7 @@ import recovery.SnapshotSink;
 import session.SessionController;
 import util.FailStop;
 
+import java.lang.reflect.Field;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
@@ -192,6 +193,7 @@ public final class JournaledVenue implements AutoCloseable {
         if (closed) return;
         closed = true;
         boolean clean = pipeline.shutdown();
+        releaseFinishedProducers();
         List<Throwable> seen = fatals();
         if (!seen.isEmpty()) {
             AssertionError failure = new AssertionError("venue reported " + seen.size() + " fatal error(s)", seen.get(0));
@@ -206,6 +208,27 @@ public final class JournaledVenue implements AutoCloseable {
         if (closed) return;
         closed = true;
         pipeline.shutdown();
+        releaseFinishedProducers();
         if (fatals().isEmpty()) fail("expected a fatal error, none was reported");
+    }
+
+    /**
+     * With assertions on, as Surefire runs, the Disruptor keeps every producer thread in a static map to check
+     * that a ring has one producer, and never removes one. A finished engine thread there holds its whole venue
+     * (about 64 MB of snapshot ring), which filled the 4 GB test JVM over a full suite (P24-3). Entries of
+     * finished threads are dropped; the check still holds for every live one.
+     */
+    private static void releaseFinishedProducers() {
+        try {
+            Field field = Class.forName("com.lmax.disruptor.SingleProducerSequencer$ProducerThreadAssertion")
+                    .getDeclaredField("PRODUCERS");
+            field.setAccessible(true);
+            Map<?, ?> producers = (Map<?, ?>) field.get(null);
+            synchronized (producers) {   // the Disruptor's own lock on it
+                producers.values().removeIf(thread -> !((Thread) thread).isAlive());
+            }
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError("the Disruptor's producer map has moved; venues would leak in tests", e);
+        }
     }
 }

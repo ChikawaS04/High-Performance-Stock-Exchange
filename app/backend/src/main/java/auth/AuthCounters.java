@@ -16,6 +16,15 @@ public final class AuthCounters implements AuthStatus {
     final AtomicLong rateLimited = new AtomicLong();
     final AtomicLong demoSessionsIssued = new AtomicLong();
     final AtomicLong busy = new AtomicLong();
+    private final AtomicLong upgradesHouse = new AtomicLong();
+    private final AtomicLong upgradesSession = new AtomicLong();
+    private final AtomicLong upgradesKey = new AtomicLong();
+    private final AtomicLong upgradesPublic = new AtomicLong();
+    private final AtomicLong upgradesRefused = new AtomicLong();
+    private final AtomicLong upgradesUnavailable = new AtomicLong();
+    private final AtomicLong foreignOrigins = new AtomicLong();
+    private final AtomicLong channelsClosed = new AtomicLong();
+    private volatile long authenticatedChannels;
 
     public AuthCounters(boolean enforced) {
         this.enforced = enforced;
@@ -74,5 +83,86 @@ public final class AuthCounters implements AuthStatus {
     @Override
     public long busy() {
         return busy.get();
+    }
+
+    public void noteUpgradeHouse() {
+        upgradesHouse.incrementAndGet();
+    }
+
+    @Override
+    public long upgradesHouse() {
+        return upgradesHouse.get();
+    }
+
+    public void noteUpgradeSession() {
+        upgradesSession.incrementAndGet();
+    }
+
+    @Override
+    public long upgradesSession() {
+        return upgradesSession.get();
+    }
+
+    public void noteUpgradeKey() {
+        upgradesKey.incrementAndGet();
+    }
+
+    @Override
+    public long upgradesKey() {
+        return upgradesKey.get();
+    }
+
+    public void noteUpgradePublic() {
+        upgradesPublic.incrementAndGet();
+    }
+
+    @Override
+    public long upgradesPublic() {
+        return upgradesPublic.get();
+    }
+
+    public void noteUpgradeRefused() {
+        upgradesRefused.incrementAndGet();
+    }
+
+    @Override
+    public long upgradesRefused() {
+        return upgradesRefused.get();
+    }
+
+    public void noteUpgradeUnavailable() {
+        upgradesUnavailable.incrementAndGet();
+    }
+
+    @Override
+    public long upgradesUnavailable() {
+        return upgradesUnavailable.get();
+    }
+
+    public void noteForeignOrigin() {
+        foreignOrigins.incrementAndGet();
+    }
+
+    @Override
+    public long foreignOrigins() {
+        return foreignOrigins.get();
+    }
+
+    public void noteChannelClosed() {
+        channelsClosed.incrementAndGet();
+    }
+
+    @Override
+    public long channelsClosed() {
+        return channelsClosed.get();
+    }
+
+    public void setAuthenticatedChannels(long open) {
+        authenticatedChannels = open;
+    }
+
+    @Override
+    public long authenticatedChannels() {
+        return authenticatedChannels;
     }
 }

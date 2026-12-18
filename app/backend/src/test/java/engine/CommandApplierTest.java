@@ -26,6 +26,7 @@ class CommandApplierTest {
     private void encode(long seq, long orderId) {
         OrderEvent e = new OrderEvent();
         e.eventType = OrderEventType.NEW_ORDER;
+        e.participantId = 1L;
         e.orderId = orderId;
         e.side = Side.BUY;
         e.ordType = OrdType.LIMIT;

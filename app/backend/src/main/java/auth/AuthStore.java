@@ -5,6 +5,10 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * Every SQL statement of authentication (P24-2). Static and stateless: each method runs inside the caller's
@@ -303,6 +307,58 @@ final class AuthStore {
         }
     }
 
+    static long absoluteExpiry(Connection c, byte[] hash) throws SQLException {
+        try (PreparedStatement s = c.prepareStatement(
+                "SELECT absolute_expires_ts FROM auth_session WHERE token_hash = ?")) {
+            s.setBytes(1, hash);
+            try (ResultSet r = s.executeQuery()) {
+                return r.next() ? r.getLong(1) : 0L;   // ended between the two reads: already expired
+            }
+        }
+    }
+
+    /** The live trader sessions among {@code ids} (hex hashes), idle time refreshed, each with whether it may trade. */
+    static Map<String, Boolean> refreshSessions(Connection c, Set<String> ids, long now) throws SQLException {
+        byte[][] hashes = new byte[ids.size()][];
+        int i = 0;
+        for (String id : ids) hashes[i++] = HexFormat.of().parseHex(id);
+        Map<String, Boolean> live = new HashMap<>();
+        try (PreparedStatement s = c.prepareStatement("""
+                UPDATE auth_session a SET last_seen_ts = greatest(a.last_seen_ts, ?)
+                FROM trader t, participant p
+                WHERE a.token_hash = ANY (?) AND a.kind <> 'ADMIN'
+                  AND t.trader_id = a.trader_id AND p.participant_id = a.participant_id
+                  AND t.status = 'ACTIVE' AND p.status = 'ACTIVE'
+                  AND a.last_seen_ts + a.idle_timeout_ns > ? AND a.absolute_expires_ts > ?
+                RETURNING a.token_hash, t.role <> 'VIEWER'""")) {
+            s.setLong(1, now);
+            s.setArray(2, c.createArrayOf("bytea", hashes));
+            s.setLong(3, now);
+            s.setLong(4, now);
+            try (ResultSet r = s.executeQuery()) {
+                while (r.next()) live.put(HexFormat.of().formatHex(r.getBytes(1)), r.getBoolean(2));
+            }
+        }
+        return live;
+    }
+
+    /** The live keys among {@code ids}, each with whether it may trade. */
+    static Map<String, Boolean> liveKeys(Connection c, Set<String> ids) throws SQLException {
+        Map<String, Boolean> live = new HashMap<>();
+        try (PreparedStatement s = c.prepareStatement("""
+                SELECT k.key_id, k.scope_trade AND t.role <> 'VIEWER'
+                FROM api_key k
+                JOIN trader t ON t.trader_id = k.trader_id
+                JOIN participant p ON p.participant_id = k.participant_id
+                WHERE k.key_id = ANY (?) AND k.revoked_ts IS NULL AND t.status = 'ACTIVE' AND p.status = 'ACTIVE'""")) {
+            s.setArray(1, c.createArrayOf("varchar", ids.toArray()));
+            try (ResultSet r = s.executeQuery()) {
+                while (r.next()) live.put(r.getString(1), r.getBoolean(2));
+            }
+        }
+        return live;
+    }
+
     private static void touch(Connection c, byte[] hash, long now) throws SQLException {
         try (PreparedStatement s = c.prepareStatement(
                 "UPDATE auth_session SET last_seen_ts = ? WHERE token_hash = ? AND last_seen_ts < ?")) {
@@ -426,7 +482,7 @@ final class AuthStore {
 
     static Key liveKey(Connection c, String keyId) throws SQLException {
         try (PreparedStatement s = c.prepareStatement("""
-                SELECT k.secret_hash, k.participant_id, k.trader_id, k.scope_trade, k.scope_read,
+                SELECT k.secret_hash, k.participant_id, k.trader_id, k.scope_trade AND t.role <> 'VIEWER', k.scope_read,
                        coalesce(k.last_used_ts, -1)
                 FROM api_key k
                 JOIN trader t ON t.trader_id = k.trader_id

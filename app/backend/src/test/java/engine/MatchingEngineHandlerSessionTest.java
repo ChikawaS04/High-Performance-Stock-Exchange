@@ -66,6 +66,7 @@ class MatchingEngineHandlerSessionTest {
     private static OrderEvent buy(long orderId, long qty) {
         OrderEvent e = new OrderEvent();
         e.eventType = OrderEventType.NEW_ORDER;
+        e.participantId = 1L;
         e.orderId = orderId;
         e.side = Side.BUY;
         e.price = 1_000_000L;
@@ -80,6 +81,7 @@ class MatchingEngineHandlerSessionTest {
     private static OrderEvent cancel(long clOrdId, long origId) {
         OrderEvent e = new OrderEvent();
         e.eventType = OrderEventType.CANCEL_ORDER;
+        e.participantId = 1L;
         e.orderId = clOrdId;
         e.price = -1L;
         e.quantity = -1L;

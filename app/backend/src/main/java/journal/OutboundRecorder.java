@@ -82,8 +82,9 @@ public final class OutboundRecorder implements EventHandler<ExecutionEvent> {
         ExecutionEventCodec tailCodec = new ExecutionEventCodec();
         ExecutionEvent last = new ExecutionEvent();
         long from = JournalReader.tailStart(recorded.startPosition(), recorded.joinPosition(), recorded.termBufferLength());
-        long read = new JournalReader(journal.archive()).replay(recorded.recordingId(), from, recorded.joinPosition(),
-                (buf, offset, length, header) -> tailCodec.decode(buf, offset, last));
+        // Fail fast, as the sequencer's tail read: an unreadable event refuses startup and is never skipped (P24-3).
+        long read = new JournalReader(journal.archive()).replayFailFast(recorded.recordingId(), from,
+                recorded.joinPosition(), (buf, offset, endPosition) -> tailCodec.decode(buf, offset, last));
         return read == 0 ? null : last;
     }
 

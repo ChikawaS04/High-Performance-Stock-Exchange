@@ -297,6 +297,73 @@ class ReporterFailureTest {
         }
     }
 
+    /** An order whose owner the database lacks, as after a restore from an older backup (P24-3, amendment g). */
+    @Test
+    void anUnknownParticipantStopsTheReporterNamingTheSeqAndTheIdAndItResumesOnceRestored() throws Exception {
+        try (JournaledVenue venue = JournaledVenue.create(root)) {
+            OrderGateway gateway = venue.gateway();
+            venue.startAndOpen(gateway);
+            trade(gateway, 1_000L, 2);                                                    // inbound 2 to 5
+            gateway.onFrame(limit(2_000L, Side.SELL, PRICE, 1L), 4_242L, 77L);            // inbound 6
+            gateway.onFrame(limit(2_001L, Side.BUY, PRICE, 1L));                          // trades with it
+            Reporter reporter = reporter(venue);
+            venue.pipeline().attachReporter(reporter);
+            reporter.start();
+            awaitState(reporter, "FAILED");
+            assertTrue(reporter.failure().contains("Inbound seq 6 (NEW, order 2000) names participant 4242"),
+                    reporter.failure());
+            assertEquals("0", TestDatabase.queryOne("SELECT count(*) FROM orders WHERE order_id >= 2000"));
+            assertTrue(Integer.parseInt(TestDatabase.queryOne("SELECT last_inbound_seq FROM reporter_checkpoint")) < 6,
+                    "the checkpoint does not pass it");
+            assertEquals("FAILED", reporterInHealth(venue));
+            assertTrue(venue.pipeline().running(), "matching is unaffected");
+
+            TestDatabase.transaction("INSERT INTO participant (participant_id, name, participant_type, kind,"
+                            + " access_type, status, created_ts) VALUES (4242, 'Restored', 'EXTERNAL', 'FIRM', 'MEMBER',"
+                            + " 'ACTIVE', 1)", "INSERT INTO account (participant_id) VALUES (4242)");
+            Reporter second = reporter(venue);
+            second.start();
+            awaitCheckpoint(second, 7L);
+            assertTrue(second.stop());
+            assertCompleteThrough(7, 3);
+            assertEquals(List.of("2000 4242", "2001 1"), rows("SELECT order_id, participant_id FROM orders"
+                    + " WHERE order_id >= 2000 ORDER BY order_id"));
+            assertEquals("1 4242", rows("SELECT aggressor_participant_id, passive_participant_id FROM executions"
+                    + " WHERE outbound_seq = 7").get(0));
+        }
+    }
+
+    /** A NEW that names nobody (a missed copy) is rejected by the engine; its row has no owner, so it is as loud. */
+    @Test
+    void anOrderThatNamesNobodyStopsTheReporterToo() {
+        try (JournaledVenue venue = JournaledVenue.create(root)) {
+            OrderGateway gateway = venue.gateway();
+            venue.startAndOpen(gateway);
+            gateway.onFrame(limit(2_000L, Side.SELL, PRICE, 1L), -1L, -1L);
+            Reporter reporter = reporter(venue);
+            reporter.start();
+            awaitState(reporter, "FAILED");
+            assertTrue(reporter.failure().contains("Inbound seq 2 (NEW, order 2000) names participant -1"),
+                    reporter.failure());
+            assertTrue(reporter.stop());
+        }
+    }
+
+    /** The Reporter's state as {@code GET /health} gives it. */
+    private static String reporterInHealth(JournaledVenue venue) throws Exception {
+        net.WebSocketServer server = new net.WebSocketServer(0, venue.gateway(), System::nanoTime, null,
+                venue.pipeline());
+        server.start();
+        try {
+            String body = java.net.http.HttpClient.newHttpClient().send(java.net.http.HttpRequest.newBuilder(
+                            java.net.URI.create("http://127.0.0.1:" + server.boundPort() + "/health")).build(),
+                    java.net.http.HttpResponse.BodyHandlers.ofString()).body();
+            return new com.fasterxml.jackson.databind.ObjectMapper().readTree(body).path("reporter").path("state").asText();
+        } finally {
+            server.stop();
+        }
+    }
+
     /** A journal from before P15-10: one version 0 event. The Reporter stops; nothing here is a venue. */
     @Test
     void aVersion0EventStopsTheReporter() {

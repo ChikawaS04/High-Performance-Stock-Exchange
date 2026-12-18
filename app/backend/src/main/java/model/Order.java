@@ -1,5 +1,10 @@
 package model;
 
+/**
+ * One order in the book. It knows its participant, not its trader (P24-3): the trader id is in the journaled
+ * command only ({@code codec.OrderEventCodec}), so an order and the snapshot's RestingOrder (schema version 3)
+ * carry none. Any engine behaviour per trader needs a trader id here and snapshot schema version 4.
+ */
 public class Order {
 
     private long orderID;

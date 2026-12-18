@@ -66,12 +66,17 @@ public final class OrderGateway {
                 slot.maxFloor        = src.maxFloor;
                 slot.timestamp       = src.timestamp;
                 slot.originalOrderId = src.originalOrderId;
+                slot.participantId   = src.participantId;
+                slot.traderId        = src.traderId;
                 slot.businessDate    = src.businessDate;
                 System.arraycopy(src.symbol, 0, slot.symbol, 0, OrderEvent.SYMBOL_LENGTH);
                 slot.tickSize        = src.tickSize;
                 slot.lotSize         = src.lotSize;
                 slot.priceScale      = src.priceScale;
             };
+
+    /** The internal participant: the owner's terminal, and every client while sign-in is not enforced. */
+    public static final long HOUSE_PARTICIPANT_ID = 1L;
 
     private final RingBuffer<OrderEvent> ringBuffer;
     private final FixParser  parser  = new FixParser();   // holds reusable scan state
@@ -137,17 +142,28 @@ public final class OrderGateway {
         return refused.get();
     }
 
+    /** {@link #onFrame(byte[], long, long)} for the house: participant 1, no trader. */
+    public FrameOutcome onFrame(byte[] frame) {
+        return onFrame(frame, HOUSE_PARTICIPANT_ID, OrderEvent.NO_TRADER);
+    }
+
     /**
      * Handle one complete, length-framed FIX message.
      *
      * Not thread-safe (see class doc). Never throws for a bad message: parse
      * failures are logged at this boundary and swallowed.
      *
+     * <p>The owner comes from the caller, who took it from the channel's authenticated identity (P24-3, D7).
+     * Nothing in the message can name one: the parser reads no such tag, and both ids are written here for
+     * every frame, after the parse.
+     *
      * @param frame a full FIX message (8=...9=...body...10=xxx&lt;SOH&gt;), owned by us
+     * @param participantId who the order belongs to
+     * @param traderId      who sent it, or {@link OrderEvent#NO_TRADER}
      * @return what happened to it; {@link FrameOutcome#REFUSED} only for a NEW while the hard stop holds
      *         (P16-8), so the caller can tell its client. A constant: nothing is allocated.
      */
-    public FrameOutcome onFrame(byte[] frame) {
+    public FrameOutcome onFrame(byte[] frame, long participantId, long traderId) {
         checkProducerThread();
         if (frame == null) {
             log.warn("Dropped null frame");
@@ -173,6 +189,8 @@ public final class OrderGateway {
         // Stamp receipt time here — deferred out of the parser (Step 5) to keep
         // parse deterministic and unit-testable.
         scratch.timestamp = clock.getAsLong();
+        scratch.participantId = participantId;
+        scratch.traderId = traderId;
 
         if (log.isDebugEnabled()) {
             log.debug("Accepted {} orderId={} side={} price={} qty={} origId={}",
@@ -233,6 +251,8 @@ public final class OrderGateway {
         scratch.quantity        = -1L;
         scratch.maxFloor        = 0L;
         scratch.originalOrderId = -1L;
+        scratch.participantId   = OrderEvent.NO_PARTICIPANT;
+        scratch.traderId        = OrderEvent.NO_TRADER;
         scratch.clearSessionFields();
     }
 

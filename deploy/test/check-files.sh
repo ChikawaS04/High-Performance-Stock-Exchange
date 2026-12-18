@@ -160,6 +160,7 @@ done <<'EOF'
 --caddy public
 --caddy private
 --tag 000000000000
+--tag 000000000000 --force
 EOF
 if [ -z "$dry_fail" ]; then
     ok "$deploy_sh --dry-run: all $n modes without their optional flags exit 0 and print their lines"
@@ -214,6 +215,82 @@ ${p}Session for business date 20261126 is open (recovered); trading resumes"
   eq "tag note: same tag" "$(credo_tag_note bc8a03a54d09 bc8a03a54d09)" "IMAGE_TAG unchanged (bc8a03a54d09)"
   eq "tag note: other tag" "$(credo_tag_note aaaaaaaaaaaa bbbbbbbbbbbb)" "IMAGE_TAG set to bbbbbbbbbbbb (was aaaaaaaaaaaa)"
   eq "tag note: unset" "$(credo_tag_note "" bbbbbbbbbbbb)" "IMAGE_TAG set to bbbbbbbbbbbb (was unset)"
+
+  # The compatibility floor, the rollback hint and the owner warning (P24-3).
+  CREDO_ENV="$tmp/credo-floor.env"
+  printf 'AUTH_ENFORCED=false\nDB_PASSWORD=PLANTEDSECRET\n' > "$CREDO_ENV"
+  o="t1 aaaaaaaaaaaa ok flyway=15 snapshot=3"
+  printf '%s\n' "$o" > "$h"
+  eq "floor: no history" "$(credo_floor_of "$tmp/none" flyway) $(credo_floor_of "$tmp/none" journal 1)" "0 - 1 -"
+  eq "floor: a history from before the journal field is schema 1" "$(credo_floor_of "$h" journal 1)" "1 -"
+  eq "floor: the snapshot and its tag" "$(credo_floor_of "$h" snapshot)" "3 aaaaaaaaaaaa"
+  eq "hint: no journal field anywhere needs no --force" "$(credo_rollback_hint "$h" aaaaaaaaaaaa 15 3 "")" "deploy/deploy.sh --tag aaaaaaaaaaaa"
+  eq "owner warning: none before journal 2" "$(credo_owner_warning "$h" "")" ""
+  printf '%s\n' "$o" "t2 bbbbbbbbbbbb attempt flyway=15 snapshot=3 journal=2" "t3 bbbbbbbbbbbb failed flyway=15 snapshot=3 journal=2" > "$h"
+  eq "floor: an attempt that failed still sets the journal floor" "$(credo_floor_of "$h" journal 1)" "2 bbbbbbbbbbbb"
+  eq "hint: an unlabelled image is below journal 2" "$(credo_rollback_hint "$h" aaaaaaaaaaaa 15 3 "")" \
+     "deploy/deploy.sh --tag aaaaaaaaaaaa --force (it is below the compatibility floor V15, snapshot schema 3, journal schema 2)"
+  eq "hint: an image of journal 2 is not" "$(credo_rollback_hint "$h" cccccccccccc 15 3 2)" "deploy/deploy.sh --tag cccccccccccc"
+  eq "hint: an older migration still needs --force" "$(credo_rollback_hint "$h" cccccccccccc 14 3 2 | grep -c -e --force)" 1
+  eq "owner warning: none for an image of journal 2" "$(credo_owner_warning "$h" 2)" ""
+  warn="WARN a rollback below journal schema 2 reassigns every owner to participant 1 once AUTH_ENFORCED=true."
+  eq "owner warning: not enforced" "$(credo_owner_warning "$h" "")" "$warn It is not true now, so unless it was true earlier every order is participant 1's already"
+  printf 'AUTH_ENFORCED=true\nDB_PASSWORD=PLANTEDSECRET\n' > "$CREDO_ENV"
+  eq "owner warning: enforced" "$(credo_owner_warning "$h" 1)" \
+     "$warn It is true now, so such a rollback is refused: --force does not override that, only --force-reassign-owners beside it does"
+  eq "hint: enforced, it names both flags" "$(credo_rollback_hint "$h" aaaaaaaaaaaa 15 3 "" | grep -c -e '--tag aaaaaaaaaaaa --force --force-reassign-owners (')" 1
+  eq "hint: enforced, an image of journal 2 needs neither" "$(credo_rollback_hint "$h" cccccccccccc 15 3 2)" "deploy/deploy.sh --tag cccccccccccc"
+  eq "hint: enforced, below the migrations only needs --force alone" "$(credo_rollback_hint "$h" cccccccccccc 14 3 2 | grep -c reassign)" 0
+  on=""
+  for v in true TRUE '"true"' "'true'" 'true # S9' yes false '"false"' 'false # not yet' ''; do
+      printf 'AUTH_ENFORCED=%s\n' "$v" > "$CREDO_ENV"; credo_auth_enforced && on="$on 1" || on="$on 0"
+  done
+  eq "enforced: quotes, case and comments read through, unknown counts as on" "$on" " 1 1 1 1 1 1 0 0 0 0"
+
+  # The same through credo-server.sh itself: docker, stat and flock are stand-ins, so only the preflight is real.
+  srv="$tmp/srv"; old=aaaaaaaaaaaa
+  mkdir -p "$srv/bin" "$srv/credo/bundles/$old" "$srv/web/releases/$old"
+  cat > "$srv/bin/docker" <<'STUB'
+#!/usr/bin/env bash
+[ "$1 $2" = "image inspect" ] || { echo "STUB docker $1"; exit 97; }
+case "$*" in *credo.sha*) echo aaaaaaaaaaaa0000 ;; *credo.flyway*) echo 15 ;; *credo.snapshot*) echo 3 ;; esac
+STUB
+  printf '#!/usr/bin/env bash\ncase "$2" in %%a) echo 600 ;; *) id -un ;; esac\n' > "$srv/bin/stat"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$srv/bin/flock"
+  chmod +x "$srv/bin/"*
+  printf 'AUTH_ENFORCED=\nDB_PASSWORD=\n' > "$srv/credo/bundles/$old/credo.env.example"
+  attempt() {   # AUTH_ENFORCED value, then flags: what the preflight said, and whether anything was changed
+      local v="$1" out said="" ; shift
+      printf 'AUTH_ENFORCED=%s\nDB_PASSWORD=PLANTEDSECRET\n' "$v" > "$srv/credo/credo.env"
+      cp "$h" "$srv/credo/deploy-history"
+      out=$(PATH="$srv/bin:$PATH" CREDO_DIR="$srv/credo" CREDO_WEB_DIR="$srv/web" CREDO_UNIT_DIR="$srv/unit" BENCH_ROOT="$srv/bench" \
+          bash deploy/credo-server.sh deploy --tag "$old" --stage "$srv/none" --rollback "$@" 2>&1)
+      grep -q 'REFUSED' <<< "$out" && said="refused"
+      grep -q 'going ahead because of --force' <<< "$out" && said="$said forced"
+      grep -q 'Going ahead because of --force-reassign-owners' <<< "$out" && said="$said reassigning"
+      grep -q 'gives every order and trade it replays, whoever owns it, to participant 1' <<< "$out" && said="$said says-what"
+      grep -q 'WARN a rollback below journal schema 2' <<< "$out" && said="$said warned"
+      grep -q 'PLANTEDSECRET' <<< "$out" && said="$said LEAKED"
+      if [ "${said#refused}" != "$said" ]; then   # a refusal comes before any change
+          { grep -q 'STUB docker' <<< "$out" || ! cmp -s "$h" "$srv/credo/deploy-history"; } && said="$said BUT-CHANGED"
+      fi
+      echo "$said"
+  }
+  eq "rollback, not enforced: refused without --force" "$(attempt false)" "refused warned"
+  eq "rollback, not enforced: --force goes ahead with the warning" "$(attempt false --force)" " forced warned"
+  eq "rollback, enforced: refused" "$(attempt true)" "refused says-what warned"
+  eq "rollback, enforced: --force alone is refused" "$(attempt true --force)" "refused says-what warned"
+  eq "rollback, enforced in quotes: --force alone is refused" "$(attempt '"true"' --force)" "refused says-what warned"
+  eq "rollback, enforced: --force-reassign-owners without --force is refused" "$(attempt true --force-reassign-owners | grep -c '^refused')" 1
+  eq "rollback, enforced: both flags go ahead and say what happens" "$(attempt true --force --force-reassign-owners)" " forced reassigning says-what warned"
+  dry=$(bash deploy/deploy.sh --tag "$old" --force --force-reassign-owners --dry-run 2>&1)
+  rm -rf "$(sed -n 's/^deploy.sh: dry run: work folder kept at //p' <<< "$dry")"
+  eq "deploy.sh passes both flags on" "$(grep -c -e '--rollback.*--force --force-reassign-owners' <<< "$dry")" 1
+  rm -f "$CREDO_ENV"
+  eq "owner warning: no credo.env reads as not enforced" "$(credo_owner_warning "$h" 1 | grep -c 'It is not true now')" 1
+  eq "credo_env_get still refuses a secret" "$(credo_env_get DB_PASSWORD 2> /dev/null; echo "rc=$?")" "rc=2"
+  eq "the journal schema version deploy.sh reads" "$(grep -o -E 'version="[0-9]+"' app/backend/src/main/resources/sbe/exchange-schema.xml | head -n 1)" 'version="2"'
+  eq "deploy.sh labels and records it" "$(grep -c -e 'credo.journal=\$journal' -e 'journal=%s' deploy/deploy.sh)" 2
 
   hj='{"status":"UP","journal":{"inbound":{"recordingId":0,"startPosition":0,"recordedPosition":99,"bytesOnDisk":1},"outbound":{"recordingId":1,"startPosition":1048576,"recordedPosition":5242880,"bytesOnDisk":4194304},"retention":{}},"businessDate":20261125}'
   eq "outbound field: startPosition, not the inbound one" "$(credo_outbound_field "$hj" startPosition)" 1048576

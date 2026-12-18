@@ -518,8 +518,13 @@ public class MatchingEngine implements BookView {
      *         maps this to ORDER_CANCELLED vs ORDER_REJECTED.
      */
     public boolean cancelOrder(long orderID) {
+        return cancel(orderID) != null;
+    }
+
+    /** As {@link #cancelOrder}, returning the cancelled order so its owner can be reported (P24-3); null for none. */
+    Order cancel(long orderID) {
         Order order = openOrders.remove(orderID);
-        if (order == null || order.getQuantity() == 0) return false;
+        if (order == null || order.getQuantity() == 0) return null;
 
         order.cancel();
 
@@ -538,7 +543,7 @@ public class MatchingEngine implements BookView {
             displayedBookListener.onDisplayedDelete(order.getPublicRef(), order.getSide(), order.getPrice(),
                     order.getVisibleQty());
         }
-        return true;
+        return order;
     }
 
     public void printBook() {

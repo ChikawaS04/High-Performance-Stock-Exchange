@@ -7,7 +7,7 @@ import java.util.List;
  * (the keys are milliseconds). Rates: {@code loginPerMinute} and {@code emailPerMinute} per minute,
  * {@code publicPerSecond} per second, {@code demoPerHour} per hour.
  *
- * @param enforced        whether trading requires authentication (read and shown now; acted on from P24-3)
+ * @param enforced        whether trading requires authentication (P24-3: decided at the WebSocket upgrade)
  * @param allowedOrigins  the exact {@code Origin} values a POST to {@code /auth} may carry (scheme, host, port)
  */
 public record AuthSettings(boolean enforced, List<String> allowedOrigins,

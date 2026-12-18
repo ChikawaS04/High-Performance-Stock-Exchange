@@ -338,6 +338,11 @@ public final class ResendService implements AutoCloseable {
                 (System.nanoTime() - startNanos) / 1_000_000L));
     }
 
+    /** Answers a RESEND that may not be served at all, without counting it against any limit (P24-3). */
+    void refuse(Channel channel, long fromSeq, String reason) {
+        reject(channel, fromSeq, reason);
+    }
+
     private void reject(Channel channel, long fromSeq, String reason) {
         if (!channel.isActive()) return;
         ObjectNode frame = mapper.createObjectNode();

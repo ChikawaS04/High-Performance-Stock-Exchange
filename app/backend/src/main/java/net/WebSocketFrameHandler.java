@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import gateway.OrderGateway;
+import http.UpgradeHandler.Identity;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.SimpleChannelInboundHandler;
@@ -88,6 +89,8 @@ public class WebSocketFrameHandler extends SimpleChannelInboundHandler<WebSocket
     /** L3_SUBSCRIBE / L3_UNSUBSCRIBE (P23-2), shared by the server's channels; never null. */
     private final L3Requests l3;
 
+    private final Identity unbound;
+
     /** Per-channel echo counter; single-thread-confined to this channel's event loop. */
     private long fixSeqNum;
 
@@ -123,6 +126,19 @@ public class WebSocketFrameHandler extends SimpleChannelInboundHandler<WebSocket
                           BookFrameCache bookCache,
                           ResendService resend,
                           L3Requests l3) {
+        this(channelGroup, gateway, objectMapper, clock, bookCache, resend, l3, Identity.HOUSE);
+    }
+
+    /** P24-3: {@code unbound} is who a channel acts for when its upgrade bound it to nobody in particular. */
+    WebSocketFrameHandler(ChannelGroup channelGroup,
+                          OrderGateway gateway,
+                          ObjectMapper objectMapper,
+                          LongSupplier clock,
+                          BookFrameCache bookCache,
+                          ResendService resend,
+                          L3Requests l3,
+                          Identity unbound) {
+        this.unbound = unbound;
         this.channelGroup = channelGroup;
         this.gateway = gateway;
         this.objectMapper = objectMapper;
@@ -203,6 +219,15 @@ public class WebSocketFrameHandler extends SimpleChannelInboundHandler<WebSocket
             JsonNode node = objectMapper.readTree(json);
             String type = node.path("type").asText();
 
+            // Who the channel acts for, from its upgrade (P24-3). Nothing in the message can say otherwise.
+            Identity identity = channel.attr(ChannelRegistry.IDENTITY).get();
+            if (identity == null) identity = unbound;
+            if (!identity.mayTrade() && ("NEW".equals(type) || "CANCEL".equals(type))) {
+                // Answered like the hard stop's refusal: to its sender, with no seq, never sequenced or journaled.
+                sendRefusal(channel, node.get("clOrdId").asLong());
+                return;
+            }
+
             byte[] fix;
             if ("NEW".equals(type)) {
                 Side side = mapSide(node.path("side").asText(null));
@@ -256,7 +281,7 @@ public class WebSocketFrameHandler extends SimpleChannelInboundHandler<WebSocket
                         node.get("clOrdId").asLong(),
                         node.get("origClOrdId").asLong());
             } else if ("RESEND".equals(type)) {
-                handleResend(channel, node, json);
+                handleResend(channel, identity, node, json);
                 return;   // not an order: no gateway call, no FIX echo
             } else if ("L3_SUBSCRIBE".equals(type)) {
                 l3.subscribe(channel);   // P23-2: other keys are ignored
@@ -269,7 +294,7 @@ public class WebSocketFrameHandler extends SimpleChannelInboundHandler<WebSocket
                 return;
             }
 
-            OrderGateway.FrameOutcome outcome = gateway.onFrame(fix);
+            OrderGateway.FrameOutcome outcome = gateway.onFrame(fix, identity.participantId(), identity.traderId());
             echoRawFix(channel, fix);
             if (outcome == OrderGateway.FrameOutcome.REFUSED) {
                 // P16-8: the hard stop refused this NEW before sequencing. Only its sender is told, with an
@@ -296,7 +321,7 @@ public class WebSocketFrameHandler extends SimpleChannelInboundHandler<WebSocket
      * a malformed NEW is. The request is only queued here; {@link ResendService} serves it on its
      * own thread, never on this event loop.
      */
-    private void handleResend(Channel channel, JsonNode node, String json) {
+    private void handleResend(Channel channel, Identity identity, JsonNode node, String json) {
         JsonNode fromSeq = node.path("fromSeq");
         if (!fromSeq.isIntegralNumber() || !fromSeq.canConvertToLong()) {
             log.warn("Dropping RESEND with a missing or non-integer fromSeq: {}", json);
@@ -304,6 +329,10 @@ public class WebSocketFrameHandler extends SimpleChannelInboundHandler<WebSocket
         }
         if (resend == null) {
             log.warn("Dropping RESEND: resend is not available on this server: {}", json);
+            return;
+        }
+        if (identity.signedOut()) {
+            resend.refuse(channel, fromSeq.longValue(), "UNAUTHENTICATED");   // P24-3: market data only
             return;
         }
         resend.request(channel, fromSeq.longValue());

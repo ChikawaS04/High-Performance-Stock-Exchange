@@ -28,6 +28,7 @@ class OrderEventCodecTest {
                                        long price, long qty, long maxFloor, long timestamp) {
         OrderEvent e = new OrderEvent();
         e.eventType = OrderEventType.NEW_ORDER;
+        e.participantId = 1L;
         e.orderId = orderId;
         e.side = side;
         e.ordType = ordType;
@@ -44,6 +45,7 @@ class OrderEventCodecTest {
     private static OrderEvent cancel(long orderId, long origId, long timestamp) {
         OrderEvent e = new OrderEvent();
         e.eventType = OrderEventType.CANCEL_ORDER;
+        e.participantId = 1L;
         e.orderId = orderId;
         e.originalOrderId = origId;
         e.price = -1L;
@@ -90,6 +92,8 @@ class OrderEventCodecTest {
         assertEquals(expected.maxFloor, actual.maxFloor);
         assertEquals(expected.timestamp, actual.timestamp);
         assertEquals(expected.originalOrderId, actual.originalOrderId);
+        assertEquals(expected.participantId, actual.participantId);
+        assertEquals(expected.traderId, actual.traderId);
         assertEquals(expected.businessDate, actual.businessDate);
         assertArrayEquals(expected.symbol, actual.symbol);
         assertEquals(expected.tickSize, actual.tickSize);
@@ -258,6 +262,41 @@ class OrderEventCodecTest {
         int body = MessageHeaderEncoder.ENCODED_LENGTH;
         for (int i = 0; i < 8; i++) {
             assertEquals(8 - i, buffer.getByte(body + i), "byte " + i + " of seq");
+        }
+    }
+
+    /** A message exactly as a version 1 build wrote it: the shorter block, at version 1 (P24-3). */
+    @Test
+    void aVersion1NewAndCancelBelongToParticipant1WithNoTrader() {
+        OrderEvent order = newOrder(77L, Side.SELL, OrdType.LIMIT, TimeInForce.IOC, 200L, 3L, 0L, 4L);
+        order.participantId = 1001L;
+        order.traderId = 9L;
+        OrderEvent cancel = cancel(5L, 77L, 6L);
+        cancel.participantId = 1001L;
+        cancel.traderId = 9L;
+        for (OrderEvent src : java.util.List.of(order, cancel)) {
+            int length = LegacyMessages.toVersion1(buffer, 0, codec.encode(src, 3L, buffer, 0));
+            buffer.setMemory(length, 64, (byte) 0x5A);   // the next message's bytes: never read as this one's owner
+            OrderEvent dst = new OrderEvent();
+            EventFields.fill(dst, 9);
+            assertEquals(3L, codec.decode(buffer, 0, dst));
+            src.participantId = 1L;
+            src.traderId = -1L;
+            assertSameEvent(src, dst);
+        }
+    }
+
+    @Test
+    void aNewerSchemaVersionIsRefusedForEveryCommand() {
+        for (OrderEvent src : java.util.List.of(
+                newOrder(1L, Side.BUY, OrdType.LIMIT, TimeInForce.GTC, 100L, 1L, 0L, 1L), cancel(1L, 2L, 3L),
+                sessionOpen(20261102, "X", 1L, 1L, 1L, 1L))) {
+            codec.encode(src, 1L, buffer, 0);
+            new MessageHeaderEncoder().wrap(buffer, 0).version(MessageHeaderEncoder.SCHEMA_VERSION + 1);
+            IllegalStateException e = assertThrows(IllegalStateException.class,
+                    () -> codec.decode(buffer, 0, new OrderEvent()));
+            assertEquals("The journal holds a message at schema version 3, newer than this build's 2: run the build"
+                    + " that wrote it, or a newer one", e.getMessage());
         }
     }
 

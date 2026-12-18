@@ -146,6 +146,7 @@ final class BenchSupport {
 
     static void writeNewOrder(OrderEvent e, long orderId, Side side, long timestamp) {
         e.eventType = OrderEventType.NEW_ORDER;
+        e.participantId = 1L;
         e.orderId = orderId;
         e.side = side;
         e.ordType = OrdType.LIMIT;
@@ -162,6 +163,7 @@ final class BenchSupport {
     static OrderEvent cancel(long orderId, long originalOrderId, long timestamp) {
         OrderEvent e = new OrderEvent();
         e.eventType = OrderEventType.CANCEL_ORDER;
+        e.participantId = 1L;
         e.orderId = orderId;
         e.side = null;
         e.ordType = null;

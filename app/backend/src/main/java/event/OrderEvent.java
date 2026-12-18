@@ -31,6 +31,19 @@ public final class OrderEvent {
     public long           timestamp;       // gateway receipt time (epoch nanos), stamped at Step 7
     public long           originalOrderId; // OrigClOrdID (tag 41) for cancels; -1 for new orders
 
+    // --- Who sent it (P24-3, D8): stamped by the gateway from the channel, never read from the message ---
+
+    /** {@link #traderId} of a command with no trader behind it: the house, and every command before P24-3. */
+    public static final long NO_TRADER = -1L;
+    /**
+     * {@link #participantId} of a command that names no participant: session commands. It is also the default,
+     * so a lost owner reaches the engine as "nobody" and is rejected there, never traded as the house.
+     */
+    public static final long NO_PARTICIPANT = -1L;
+
+    public long           participantId = NO_PARTICIPANT; // the owner of the order or cancel; -1 on session commands
+    public long           traderId = NO_TRADER;           // who sent it, for the record; -1 when there is none
+
     // --- Session fields (Phase 15, SRS §3.12): written by SESSION_OPEN / SESSION_CLOSE only ---
 
     /** Fixed symbol width on the journal (SBE char[8]), ASCII and NUL-padded. */

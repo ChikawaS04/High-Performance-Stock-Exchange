@@ -63,6 +63,7 @@ class MatchingEngineHandlerReplayTest {
     private static OrderEvent order(long id, Side side, long qty, long ts) {
         OrderEvent e = new OrderEvent();
         e.eventType = OrderEventType.NEW_ORDER;
+        e.participantId = 1L;
         e.orderId = id;
         e.side = side;
         e.price = PRICE;
@@ -157,6 +158,7 @@ class MatchingEngineHandlerReplayTest {
         e.passiveParticipantId = 1;
         e.businessDate = -1;
         e.timestamp = 300;
+        e.ownerParticipantId = 1;
         return e;
     }
 
@@ -187,6 +189,7 @@ class MatchingEngineHandlerReplayTest {
         e.passiveParticipantId = -1;
         e.businessDate = -1;
         e.timestamp = 100;
+        e.ownerParticipantId = 1;
         return e;
     }
 
@@ -234,6 +237,17 @@ class MatchingEngineHandlerReplayTest {
                 () -> handler.onCommand(order(3, Side.SELL, 15, 300), 10L));
         assertTrue(diverged.getMessage().contains("commandSeq=9"), diverged.getMessage());
         assertTrue(diverged.getMessage().contains("commandSeq=10"), diverged.getMessage());
+    }
+
+    @Test
+    void anotherOwnerOrRejectReasonAtTheFloorDiverges() {
+        ExecutionEvent recorded = recordedAcceptAtSeq1(Side.BUY);
+        recorded.ownerParticipantId = 1001;
+        handler.beginReplay(1, recorded);
+        IllegalStateException diverged = assertThrows(IllegalStateException.class,
+                () -> handler.onCommand(order(1, Side.BUY, 10, 100)));
+        assertTrue(diverged.getMessage().contains("owner=1001"), diverged.getMessage());
+        assertTrue(diverged.getMessage().contains("owner=1 "), diverged.getMessage());
     }
 
     @Test

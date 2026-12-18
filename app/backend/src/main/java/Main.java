@@ -137,6 +137,12 @@ public final class Main {
                 log.warn(warning);
             }
 
+            // Nothing else can say who may trade, and nothing may trade unchecked once sign-in is required (P24-3).
+            if (config.authSettings().enforced() && config.dbUrl() == null) {
+                throw new IllegalStateException("AUTH_ENFORCED is true but " + ExchangeConfig.DB_URL
+                        + " is not set: sessions and API keys are checked in the database");
+            }
+
             // Before the journal: a database that answers with something wrong refuses startup here.
             if (config.dbUrl() == null) {
                 log.info("Session reference data from configuration: {} is not set", ExchangeConfig.DB_URL);

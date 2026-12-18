@@ -2,7 +2,7 @@
 # credo-server.sh: the server half of the deploy flow (P16-11, D13). deploy.sh copies it to the server with
 # scp, beside credo-lib.sh, and runs it with one ssh command. It is never pasted into a terminal.
 #
-#   credo-server.sh deploy --tag <12 hex> --stage <dir> [--rollback] [--force] [--health-timeout <s>]
+#   credo-server.sh deploy --tag <12 hex> --stage <dir> [--rollback] [--force] [--force-reassign-owners] [--health-timeout <s>]
 #   credo-server.sh restart-exchange [--health-timeout <s>] [--catchup-timeout <s>]
 #   credo-server.sh crash-exchange --yes [--health-timeout <s>] [--catchup-timeout <s>]
 #   credo-server.sh bounce-postgres --yes [--down-seconds <s>] [--catchup-timeout <s>]
@@ -34,7 +34,7 @@
 #   bounce-postgres time window only).
 #
 # Never prints a value from credo.env except the non-secret IMAGE_TAG, WS_TRUSTED_PROXIES and
-# WS_EXEMPT_ADDRESSES. Refuses to run as root, so credo.env and the bundles are never root-owned.
+# WS_EXEMPT_ADDRESSES, and whether AUTH_ENFORCED is true. Refuses to run as root, so credo.env and the bundles are never root-owned.
 set -euo pipefail
 umask 022
 
@@ -85,25 +85,17 @@ image_label() {
     docker image inspect -f "{{ index .Config.Labels \"$2\" }}" "credo-exchange:$1" 2>/dev/null | sed 's/<no value>//' || true
 }
 
-# The compatibility floor: the highest credo.flyway and credo.snapshot of every attempt that reached compose up.
-floor_of() {
-    local label="$1"
-    [ -f "$HISTORY" ] || { echo "0 -"; return; }
-    awk -v k="$label=" '{ for (i = 4; i <= NF; i++) if (index($i, k) == 1) { v = substr($i, length(k) + 1) + 0;
-        if (v >= best) { best = v; tag = $2 } } } END { printf "%d %s\n", best + 0, (tag == "" ? "-" : tag) }' "$HISTORY"
+# The rollback command for a tag, with --force when the tag is below the compatibility floor (credo-lib.sh).
+rollback_cmd() {
+    credo_rollback_hint "$HISTORY" "$1" "$(image_label "$1" credo.flyway)" "$(image_label "$1" credo.snapshot)" \
+        "$(image_label "$1" credo.journal)"
 }
 
-# The rollback command for a tag, with --force when the tag is below the compatibility floor.
-rollback_cmd() {
-    local f s fl ft sn st
-    f=$(image_label "$1" credo.flyway); s=$(image_label "$1" credo.snapshot)
-    read -r fl ft < <(floor_of flyway)
-    read -r sn st < <(floor_of snapshot)
-    if [ "${f:-0}" -lt "$fl" ] || [ "${s:-0}" -lt "$sn" ]; then
-        echo "deploy/deploy.sh --tag $1 --force (it is below the compatibility floor V$fl, snapshot schema $sn)"
-    else
-        echo "deploy/deploy.sh --tag $1"
-    fi
+# The owner warning for a rollback to a tag, as a line of its own; nothing when it does not apply.
+rollback_warning() {
+    local w
+    w=$(credo_owner_warning "$HISTORY" "$(image_label "$1" credo.journal)")
+    [ -z "$w" ] || say "$w"
 }
 
 refuse_during_bench() {
@@ -120,8 +112,9 @@ take_deploy_lock() {
     refuse_during_bench
 }
 
-history_add() {   # tag status flyway snapshot
-    printf '%s %s %s flyway=%s snapshot=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$2" "${3:-0}" "${4:-0}" >> "$HISTORY"
+history_add() {   # tag status flyway snapshot journal
+    printf '%s %s %s flyway=%s snapshot=%s journal=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$2" "${3:-0}" "${4:-0}" \
+        "${5:-1}" >> "$HISTORY"
 }
 
 set_image_tag() {
@@ -217,13 +210,14 @@ prune() {   # current previous
 # --- deploy -----------------------------------------------------------------------------------------------
 
 cmd_deploy() {
-    local tag="" stage="" rollback=0 force=0 bound=600
+    local tag="" stage="" rollback=0 force=0 reassign=0 bound=600
     while [ "$#" -gt 0 ]; do
         case "$1" in
             --tag) tag="$2"; shift 2 ;;
             --stage) stage="$2"; shift 2 ;;
             --rollback) rollback=1; shift ;;
             --force) force=1; shift ;;
+            --force-reassign-owners) reassign=1; shift ;;
             --health-timeout) bound="$2"; shift 2 ;;
             *) die "unknown option $1" ;;
         esac
@@ -237,11 +231,12 @@ cmd_deploy() {
     check_env_file
     docker image inspect "credo-exchange:$tag" > /dev/null 2>&1 \
         || die "image credo-exchange:$tag is not on the server$( [ "$rollback" -eq 1 ] && echo " (pruned?); deploy that commit again without --tag")"
-    local sha flyway snapshot
+    local sha flyway snapshot journal
     sha=$(image_label "$tag" credo.sha)
     [ "${sha:0:12}" = "$tag" ] || die "image credo-exchange:$tag carries credo.sha '${sha:-none}', not a sha starting $tag"
     flyway=$(image_label "$tag" credo.flyway); flyway=${flyway:-0}
     snapshot=$(image_label "$tag" credo.snapshot); snapshot=${snapshot:-0}
+    journal=$(image_label "$tag" credo.journal); journal=${journal:-1}   # no label: from before P24-3
     local bundle="$CREDO_DIR/bundles/$tag"
     if [ "$rollback" -eq 1 ]; then
         [ -d "$bundle" ] || die "no bundle for $tag on the server (pruned?); deploy that commit again without --tag"
@@ -251,13 +246,23 @@ cmd_deploy() {
         [ -n "$stage" ] && [ -d "$stage" ] || die "--stage <dir> is required for a deploy"
         check_env_keys "$stage/bundle/credo.env.example"
     fi
-    local fl fl_tag sn sn_tag
-    read -r fl fl_tag < <(floor_of flyway)
-    read -r sn sn_tag < <(floor_of snapshot)
-    if [ "$flyway" -lt "$fl" ] || [ "$snapshot" -lt "$sn" ]; then
-        local why="credo-exchange:$tag has migrations to V$flyway and snapshot schema $snapshot, below the floor"
-        why="$why (V$fl set by $fl_tag, snapshot schema $sn set by $sn_tag). A migration or a newer snapshot cannot be"
-        why="$why undone: the older image would run on a newer schema"
+    if credo_below_floor "$HISTORY" "$flyway" "$snapshot" "$journal"; then
+        local fl fl_tag sn sn_tag jn jn_tag
+        read -r fl fl_tag < <(credo_floor_of "$HISTORY" flyway)
+        read -r sn sn_tag < <(credo_floor_of "$HISTORY" snapshot)
+        read -r jn jn_tag < <(credo_floor_of "$HISTORY" journal 1)
+        local why="credo-exchange:$tag has migrations to V$flyway, snapshot schema $snapshot and journal schema $journal,"
+        why="$why below the floor (V$fl set by $fl_tag, snapshot schema $sn set by $sn_tag, journal schema $jn set by"
+        why="$why $jn_tag). A migration, a newer snapshot or a newer journal cannot be undone: the older image would run"
+        why="$why on a newer schema"
+        rollback_warning "$tag"
+        # P24-3: once trading is signed in, this is not a floor --force may step under.
+        if credo_below_owners "$HISTORY" "$journal" && credo_auth_enforced; then
+            local does="credo-exchange:$tag gives every order and trade it replays, whoever owns it, to participant 1."
+            does="$does Once it writes a snapshot that is permanent: a later deploy forward does not give them back"
+            [ "$reassign" -eq 1 ] || die "$does. --force alone does not override this; only --force --force-reassign-owners does"
+            say "WARN $does. Going ahead because of --force-reassign-owners"
+        fi
         if [ "$force" -eq 1 ]; then
             say "WARN $why; going ahead because of --force"
         else
@@ -290,7 +295,7 @@ cmd_deploy() {
     credo_compose stop exchange
 
     # S5, S6: one deadline over compose up and the /health wait.
-    history_add "$tag" attempt "$flyway" "$snapshot"
+    history_add "$tag" attempt "$flyway" "$snapshot" "$journal"
     local start remaining ok=0 rc=0 why=""
     start=$(date +%s)
     say "compose up (bound $bound s)"
@@ -311,7 +316,7 @@ cmd_deploy() {
         fi
     fi
     if [ "$ok" -ne 1 ]; then
-        history_add "$tag" failed "$flyway" "$snapshot"
+        history_add "$tag" failed "$flyway" "$snapshot" "$journal"
         echo
         say "FAILED: credo-exchange:$tag: $why"
         credo_compose ps --format 'table {{.Service}}\t{{.State}}\t{{.Status}}' || true
@@ -322,6 +327,7 @@ cmd_deploy() {
         say "credo.env names $tag. Nothing was rolled back."
         if [ -n "$previous" ]; then
             say "to roll back:  $(rollback_cmd "$previous")"
+            rollback_warning "$previous"
         else
             say "no tag other than $tag is recorded ok, so there is nothing to roll back to: fix the cause and deploy again"
         fi
@@ -335,13 +341,14 @@ cmd_deploy() {
     say "current -> $(readlink "$CREDO_WEB_DIR/current")"
 
     # S8: history, pruning, the previous tag.
-    history_add "$tag" ok "$flyway" "$snapshot"
+    history_add "$tag" ok "$flyway" "$snapshot" "$journal"
     prune "$tag" "$previous"
     if [ -n "$stage" ] && [ -d "$stage" ]; then rm -rf "$stage"; fi
     echo
     say "DEPLOYED $tag"
     if [ -n "$previous" ]; then
         say "previous tag: $previous (roll back with: $(rollback_cmd "$previous"))"
+        rollback_warning "$previous"
     else
         say "previous tag: none (no tag other than $tag is recorded ok)"
     fi
@@ -1094,7 +1101,7 @@ cmd_check() {
         || row FAIL "database.retention missing"
 
     # backup timer
-    if systemctl list-timers --all --no-pager 2>/dev/null | grep -q credo-pg-backup.timer \
+    if grep -q credo-pg-backup.timer < <(systemctl list-timers --all --no-pager 2>/dev/null) \
         && [ "$(systemctl is-enabled credo-pg-backup.timer 2>/dev/null || true)" = enabled ]; then
         row PASS "credo-pg-backup.timer listed and enabled"
     else
@@ -1162,5 +1169,5 @@ case "${1:-}" in
     check)  shift; cmd_check "$@" ;;
     drill)  shift; cmd_drill "$@" ;;
     flood-report) shift; cmd_flood_report "$@" ;;
-    *) echo "usage: credo-server.sh deploy --tag <sha12> --stage <dir> [--rollback] [--force] [--health-timeout s] | restart-exchange [--health-timeout s] [--catchup-timeout s] | crash-exchange --yes [...] | bounce-postgres --yes [...] | check [--password] | drill | flood-report --since <seconds>s" >&2; exit 64 ;;
+    *) echo "usage: credo-server.sh deploy --tag <sha12> --stage <dir> [--rollback] [--force] [--force-reassign-owners] [--health-timeout s] | restart-exchange [--health-timeout s] [--catchup-timeout s] | crash-exchange --yes [...] | bounce-postgres --yes [...] | check [--password] | drill | flood-report --since <seconds>s" >&2; exit 64 ;;
 esac

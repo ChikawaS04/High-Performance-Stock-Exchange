@@ -32,8 +32,8 @@ Builds HEAD and deploys it. It refuses a tree with tracked changes (except `.ide
 `app/frontend/DESIGN_SYSTEM.md`) and a HEAD that is not on `origin/main`. It builds only from
 `git -c core.autocrlf=false archive HEAD`, so nothing uncommitted reaches the image or the bundle, and every file
 keeps its committed LF. The tag is the first 12 hex digits of HEAD. Steps on the PC: `npm ci`, `npm run build`
-(the dist check must pass), `docker build` with the labels `credo.sha`, `credo.flyway` (newest migration) and
-`credo.snapshot` (snapshot schema version), then `docker save | gzip | ssh docker load` unless the server already
+(the dist check must pass), `docker build` with the labels `credo.sha`, `credo.flyway` (newest migration),
+`credo.snapshot` (snapshot schema version) and `credo.journal` (journal schema version), then `docker save | gzip | ssh docker load` unless the server already
 has that image, one `scp` of the stage and one `ssh` that runs `credo-server.sh`.
 
 On the server, in order (nothing changes until the preflight passes):
@@ -77,10 +77,26 @@ deploy/deploy.sh --tag <previous tag>
 Rollback (or forward) to a tag still on the server: no build and no shipping. It installs that tag's own bundle
 (its compose file and its example's key set), not the newest one.
 
-**Compatibility floor.** Each attempt that reaches `compose up` records the image's `credo.flyway` and
-`credo.snapshot` in the history. A tag below the highest of either is refused unless `--force`, naming the floor
-and the tag that set it: Flyway ignores migrations newer than its own (`*:future`, pinned by `MigratorTest`), so an
-older image would start on a newer schema, and a newer snapshot cannot be undone.
+**Compatibility floor.** Each attempt that reaches `compose up` records the image's `credo.flyway`,
+`credo.snapshot` and `credo.journal` in the history. A tag below the highest of any is refused unless `--force`,
+naming the floor and the tag that set it: Flyway ignores migrations newer than its own (`*:future`, pinned by
+`MigratorTest`), so an older image would start on a newer schema, and a newer snapshot or journal cannot be undone.
+An image without `credo.journal`, and a history line without the field, are from before P24-3 and count as journal
+schema 1.
+
+**Journal schema 2 and owners.** Journal schema 2 records which participant owns every order. An image of journal
+schema 1 reads such a journal and gives every order it replays to participant 1 (it refuses to start only when the
+replayed part holds a trade between other participants, which it would regenerate differently). While `AUTH_ENFORCED` is not
+true that changes nothing, because every order is participant 1's already; once it is true, such a rollback takes
+every participant's orders away, for good once the older image has written a snapshot. So while it is true the
+rollback is refused, and `--force` alone does not override that; only this does, and it prints what it will do:
+
+```bash
+deploy/deploy.sh --tag <12 hex> --force --force-reassign-owners
+```
+
+The rollback hint and the floor check read `AUTH_ENFORCED` from `credo.env`, print no other value, and say which case
+holds now. Blank, absent or `false` is off; any other value counts as on.
 
 **Pruning.** The newest 5 tags recorded `ok` are kept (failed attempts never take a slot), plus the current and
 the previous tag and `placeholder`; other `credo-exchange:<tag>` images, releases and bundles are removed.

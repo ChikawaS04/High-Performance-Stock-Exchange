@@ -51,8 +51,8 @@ import java.util.concurrent.locks.LockSupport;
  * Crash checks (P15-5). Every recorded frame carries a CRC32C (the Archive's record checksum),
  * so when the Archive repairs a recording left active by a crash it can tell a complete last
  * frame from a torn one, even when the frame straddles a page and its bytes past the boundary
- * are zeros. A genuinely torn frame (a machine crash) still stops startup, with exact
- * instructions ({@link #launch}). A restart within the driver's 10 s liveness window of a crash
+ * are zeros. A torn last frame is cut before the Archive starts, and logged (P24-3, {@link TailRepair});
+ * the operator instructions remain for a tear the Archive still reports. A restart within the driver's 10 s liveness window of a crash
  * is retried once ({@link #launchRetryingOnce}).
  *
  * Keep-alive (P15-10). The Archive sends a ping on each control session's response stream every
@@ -182,6 +182,7 @@ public final class Journal implements AutoCloseable {
         Aeron aeron = null;
         AeronArchive archive = null;
         try {
+            TailRepair.run(config.archiveDir());   // P24-3: before the Archive settles where a recording ends
             try {
                 driver = ArchivingMediaDriver.launch(driverContext(config), archiveContext(config));
             } catch (ArchiveException e) {
@@ -252,10 +253,9 @@ public final class Journal implements AutoCloseable {
     }
 
     /**
-     * What the operator does when the Archive cannot verify a recording's last frame: once frames
-     * carry a checksum, only a frame torn by a machine crash gets here. Repair is not automatic,
-     * because truncating a frame drops a command the engine may already have matched and
-     * reported; the operator decides, with the tool and paths spelled out.
+     * What the operator does when the Archive cannot verify a recording's last frame. {@link TailRepair}
+     * has already cut a torn last frame by then, so this is a fallback: the operator decides, with the
+     * tool and paths spelled out.
      */
     static String tornFrameInstructions(ExchangeConfig config, String archiveMessage) {
         Path archiveDir = config.archiveDir();

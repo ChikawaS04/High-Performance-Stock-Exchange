@@ -145,6 +145,7 @@ final class L3Rings {
                                OrdType ordType, long ts) {
         OrderEvent e = new OrderEvent();
         e.eventType = OrderEventType.NEW_ORDER;
+        e.participantId = 1L;
         e.orderId = id;
         e.side = side;
         e.ordType = ordType;
@@ -161,6 +162,7 @@ final class L3Rings {
     static OrderEvent cancel(long id, long origId, long ts) {
         OrderEvent e = new OrderEvent();
         e.eventType = OrderEventType.CANCEL_ORDER;
+        e.participantId = 1L;
         e.orderId = id;
         e.price = -1L;
         e.quantity = -1L;

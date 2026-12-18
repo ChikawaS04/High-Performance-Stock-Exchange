@@ -54,6 +54,10 @@ final class ReporterStore {
             + " business_date, event_ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
             + " ON CONFLICT (outbound_seq) DO NOTHING";
 
+    private static final String FOREIGN_KEY_VIOLATION = "23503";
+
+    private static final String PARTICIPANT_EXISTS = "SELECT 1 FROM participant WHERE participant_id = ?";
+
     private static final String INSERT_AUDIT = "INSERT INTO order_audit (stream, seq, order_inbound_seq, order_id, event,"
             + " business_date, event_ts, price, quantity, remaining_quantity) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
             + " ON CONFLICT (stream, seq) DO NOTHING";
@@ -190,6 +194,8 @@ final class ReporterStore {
                 s.addBatch();
             }
             s.executeBatch();
+        } catch (SQLException e) {
+            throw explained(connection, batch, e);
         }
     }
 
@@ -216,7 +222,49 @@ final class ReporterStore {
                 s.addBatch();
             }
             s.executeBatch();
+        } catch (SQLException e) {
+            throw explained(connection, batch, e);
         }
+    }
+
+    /**
+     * A refused foreign key, explained (P24-3): the first record that names a participant this database does not
+     * have, such as one restored from a backup older than the participant. The driver's error names neither the
+     * seq nor, for a batch, which row it was. Runs only after a failure, so a batch that commits pays nothing.
+     *
+     * @return what to throw: {@code failure} itself when it is anything else
+     */
+    private static SQLException explained(Connection connection, ReporterBatch batch, SQLException failure)
+            throws SQLException {
+        if (!FOREIGN_KEY_VIOLATION.equals(failure.getSQLState())) return failure;
+        connection.rollback();   // nothing of the batch stays, and the connection can be asked again
+        for (ReporterBatch.OrderRow r : batch.orders) {
+            refuseUnknown(connection, r.participantId(), "Inbound seq " + r.inboundSeq() + " (NEW, order "
+                    + r.orderId() + ")", failure);
+        }
+        for (ReporterBatch.ExecutionRow r : batch.executions) {
+            String record = "Outbound seq " + r.outboundSeq() + " (" + r.eventType() + ", order " + r.orderId() + ")";
+            if (r.aggressorParticipantId() != null) {
+                refuseUnknown(connection, r.aggressorParticipantId(), record, failure);
+            }
+            if (r.passiveParticipantId() != null) {
+                refuseUnknown(connection, r.passiveParticipantId(), record, failure);
+            }
+        }
+        return failure;
+    }
+
+    private static void refuseUnknown(Connection connection, long participantId, String record, SQLException failure)
+            throws SQLException {
+        try (PreparedStatement s = connection.prepareStatement(PARTICIPANT_EXISTS)) {
+            s.setLong(1, participantId);
+            try (ResultSet r = s.executeQuery()) {
+                if (r.next()) return;
+            }
+        }
+        throw new ReporterInconsistencyException(record + " names participant " + participantId
+                + ", which this database does not have. Nothing was written or skipped; restore the participant, then"
+                + " restart the venue.", failure);
     }
 
     private static void insertAudit(Connection connection, ReporterBatch batch) throws SQLException {

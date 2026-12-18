@@ -82,6 +82,7 @@ final class JournalTestSupport {
                                long price, long quantity, long maxFloor, long timestamp) {
         OrderEvent e = new OrderEvent();
         e.eventType = OrderEventType.NEW_ORDER;
+        e.participantId = 1L;
         e.orderId = orderId;
         e.side = side;
         e.ordType = ordType;
@@ -102,6 +103,7 @@ final class JournalTestSupport {
     static OrderEvent cancel(long orderId, long originalOrderId, long timestamp) {
         OrderEvent e = new OrderEvent();
         e.eventType = OrderEventType.CANCEL_ORDER;
+        e.participantId = 1L;
         e.orderId = orderId;
         e.originalOrderId = originalOrderId;
         e.timestamp = timestamp;

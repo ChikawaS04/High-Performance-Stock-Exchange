@@ -1,6 +1,5 @@
 package reporter;
 
-import engine.MatchingEngineHandler;
 import event.ExecutionEvent;
 import event.ExecutionEventType;
 import event.OrderEvent;
@@ -171,7 +170,7 @@ final class EventAttributor {
             case NEW_ORDER -> {
                 pending = Pending.NEW;
                 current = new OpenOrder(seq, c.orderId, c.quantity, 0L);
-                batch.orders.add(new ReporterBatch.OrderRow(seq, c.orderId, MatchingEngineHandler.GATEWAY_PARTICIPANT_ID,
+                batch.orders.add(new ReporterBatch.OrderRow(seq, c.orderId, c.participantId,
                         sessionDate, sessionSymbol, c.side.name(), c.ordType.name(), c.tif.name(),
                         nullable(c.price), c.quantity, c.maxFloor == 0L ? null : c.maxFloor, c.timestamp));
                 batch.audit.add(new ReporterBatch.AuditRow("IN", seq, seq, c.orderId, "NEW_ORDER", sessionDate,

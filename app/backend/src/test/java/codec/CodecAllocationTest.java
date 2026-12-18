@@ -46,6 +46,8 @@ class CodecAllocationTest {
 
         OrderEvent order = new OrderEvent();
         order.eventType = OrderEventType.NEW_ORDER;
+        order.participantId = 1001L;
+        order.traderId = 7L;
         order.side = Side.BUY;
         order.ordType = OrdType.LIMIT;
         order.tif = TimeInForce.GTC;

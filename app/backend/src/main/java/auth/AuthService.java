@@ -8,6 +8,9 @@ import org.slf4j.LoggerFactory;
 import java.security.MessageDigest;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.HexFormat;
+import java.util.Map;
+import java.util.Set;
 import java.util.function.LongSupplier;
 
 /**
@@ -41,6 +44,9 @@ public final class AuthService {
     public static final String KIND_DEMO = "DEMO";
     public static final String KIND_ADMIN = "ADMIN";
     /** The issuer shown in authenticator apps. */
+    /** The one role that may not trade. */
+    private static final String ROLE_VIEWER = "VIEWER";
+
     public static final String TOTP_ISSUER = "CREDO";
 
     private static final long NANOS_PER_SECOND = 1_000_000_000L;
@@ -197,6 +203,49 @@ public final class AuthService {
     public TraderSession session(Connection c, String token) throws SQLException {
         if (!Tokens.isToken(token)) return null;
         return tx(c, () -> AuthStore.traderSession(c, Tokens.hash(token), clock.getAsLong()));
+    }
+
+    /**
+     * What a WebSocket channel is bound to (P24-3).
+     *
+     * @param sessionId the hex of the token's hash: names the session, cannot be presented as one
+     */
+    public record ChannelSession(String sessionId, long participantId, long traderId, boolean mayTrade,
+                                 long absoluteExpiresTs) {
+        @Override
+        public String toString() {
+            return "ChannelSession[participant=" + participantId + ", trader=" + traderId + "]";
+        }
+    }
+
+    /** Which of the asked-for sessions (by id) and keys still hold, each with whether it may trade. */
+    public record Live(Map<String, Boolean> sessions, Map<String, Boolean> keys) {
+        @Override
+        public String toString() {
+            return "Live[sessions=" + sessions.size() + ", keys=" + keys.size() + "]";
+        }
+    }
+
+    /** {@link #session} for a WebSocket upgrade; null when the token names no live session. */
+    public ChannelSession channelSession(Connection c, String token) throws SQLException {
+        if (!Tokens.isToken(token)) return null;
+        byte[] hash = Tokens.hash(token);
+        return tx(c, () -> {
+            TraderSession s = AuthStore.traderSession(c, hash, clock.getAsLong());
+            if (s == null) return null;
+            return new ChannelSession(HexFormat.of().formatHex(hash), s.participantId(), s.traderId(),
+                    !ROLE_VIEWER.equals(s.role()), AuthStore.absoluteExpiry(c, hash));
+        });
+    }
+
+    /**
+     * Checks the sessions and keys behind open channels (P24-3). A live session's idle time is refreshed, so a
+     * session with an open channel is not idle; its absolute expiry still ends it.
+     */
+    public Live refreshLive(Connection c, Set<String> sessionIds, Set<String> keyIds) throws SQLException {
+        return tx(c, () -> new Live(
+                sessionIds.isEmpty() ? Map.of() : AuthStore.refreshSessions(c, sessionIds, clock.getAsLong()),
+                keyIds.isEmpty() ? Map.of() : AuthStore.liveKeys(c, keyIds)));
     }
 
     /** Signs out a trader or demo session. @return whether a session was deleted */

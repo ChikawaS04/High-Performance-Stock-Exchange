@@ -155,7 +155,9 @@ class HttpRouterAuthTest {
         JsonNode a = body.path("auth");
         assertEquals(mapper.readTree("{\"enforced\":true,\"signIns\":{\"succeeded\":0,\"failed\":0},"
                 + "\"adminSignIns\":{\"succeeded\":0,\"failed\":0},\"lockouts\":0,\"rateLimited\":2,"
-                + "\"demoSessions\":0,\"busy\":1}"), a);
+                + "\"demoSessions\":0,\"busy\":1,\"upgrades\":{\"house\":0,\"session\":0,\"key\":0,\"public\":0,"
+                + "\"refused\":0,\"unavailable\":0},\"foreignOrigins\":0,\"authenticatedChannels\":0,"
+                + "\"channelsClosed\":0}"), a);
     }
 
     @Test

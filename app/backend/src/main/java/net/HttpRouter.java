@@ -6,6 +6,7 @@ import http.ApiHandler;
 import http.AuthHandler;
 import http.AuthRequest;
 import http.AuthResponse;
+import http.UpgradeHandler;
 import http.ApiRequest;
 import http.ApiResponse;
 import io.netty.buffer.ByteBuf;
@@ -47,9 +48,10 @@ import java.util.concurrent.RejectedExecutionException;
  *
  * <ul>
  *   <li>A request whose URI is exactly {@code /ws} passes through untouched to the WebSocket
- *       handshake. This is the same test {@code WebSocketServerProtocolHandler} applies (an exact
- *       match on the whole URI, query string included), so the set of requests that upgrade is
- *       the same as before the router existed.</li>
+ *       handshake, once the connection caps admit it and (P24-3) the {@link UpgradeHandler} has said who the
+ *       channel acts for; a refusal is a 401, 403 or 503 before the handshake. The
+ *       match is the same one {@code WebSocketServerProtocolHandler} applies: exact, on the whole URI,
+ *       query string included.</li>
  *   <li>Every other route matches on the path only. {@code GET /health} answers 200 with a small
  *       JSON body, or 503 with the same body when the venue is not running; another method on
  *       {@code /health} gets 405 with {@code Allow: GET}.</li>
@@ -129,6 +131,8 @@ public final class HttpRouter extends SimpleChannelInboundHandler<FullHttpReques
 
     /** The {@code /auth} routes (P24-2); null when the server serves none, and all of {@code /auth} is a 404. */
     private final AuthHandler auth;
+    /** Where an upgraded channel's identity is bound (P24-3); null when upgrades are not authenticated. */
+    private final ChannelRegistry registry;
 
     /** True while an /api or /auth answer for this channel is outstanding; event loop only. */
     private boolean awaitingApi;
@@ -178,6 +182,16 @@ public final class HttpRouter extends SimpleChannelInboundHandler<FullHttpReques
     HttpRouter(String webSocketPath, VenueStatus status, ObjectMapper objectMapper, ApiHandler api,
                IgnitionSource ignition, AccessControl access, ChannelAccess channelAccess, ResendService resend,
                AuthHandler auth) {
+        this(webSocketPath, status, objectMapper, api, ignition, access, channelAccess, resend, auth, null);
+    }
+
+    /**
+     * @param registry where an upgraded channel's identity is bound (P24-3); null means upgrades are not
+     *                 authenticated. Requires an {@code auth} that decides them
+     */
+    HttpRouter(String webSocketPath, VenueStatus status, ObjectMapper objectMapper, ApiHandler api,
+               IgnitionSource ignition, AccessControl access, ChannelAccess channelAccess, ResendService resend,
+               AuthHandler auth, ChannelRegistry registry) {
         if (access != null && channelAccess == null) {
             throw new IllegalArgumentException("access control needs the channel's access state");
         }
@@ -190,6 +204,7 @@ public final class HttpRouter extends SimpleChannelInboundHandler<FullHttpReques
         this.channelAccess = channelAccess;
         this.resend = resend;
         this.auth = auth;
+        this.registry = registry;
     }
 
     @Override
@@ -214,6 +229,10 @@ public final class HttpRouter extends SimpleChannelInboundHandler<FullHttpReques
         }
         if (req.uri().equals(webSocketPath)) {
             if (access != null && !channelAccess.admitted && !admit(ctx, req)) {
+                return;
+            }
+            if (registry != null && ctx.channel().attr(ChannelRegistry.IDENTITY).get() == null) {
+                authenticate(ctx, req);
                 return;
             }
             // Balances SimpleChannelInboundHandler's release; the handshaker releases it after.
@@ -263,6 +282,52 @@ public final class HttpRouter extends SimpleChannelInboundHandler<FullHttpReques
         ctx.channel().attr(ChannelAccess.KEY).set(channelAccess);
         ctx.channel().closeFuture().addListener(f -> access.release(channelAccess));
         return true;
+    }
+
+    /**
+     * Who the channel acts for (P24-3, D7), decided once, after the connection caps and before the handshake. A
+     * decision that needs the database comes from the upgrade lane: the request is kept and the channel not read
+     * until it is back, as for an {@code /api} answer.
+     */
+    private void authenticate(ChannelHandlerContext ctx, FullHttpRequest req) {
+        UpgradeHandler.Request request = new UpgradeHandler.Request(req.headers().get(HttpHeaderNames.ORIGIN),
+                req.headers().getAll(HttpHeaderNames.COOKIE), req.headers().get(HttpHeaderNames.AUTHORIZATION));
+        req.retain();   // released by decided, or handed on to the handshaker there
+        awaitingApi = true;
+        UpgradeHandler.Decision now = auth.upgrades().handle(request, decision -> {
+            try {
+                ctx.executor().execute(() -> decided(ctx, req, decision));
+            } catch (RejectedExecutionException e) {
+                // The event loop has shut down (server stop): the channel is gone with it.
+            }
+        });
+        if (now != null) {
+            decided(ctx, req, now);
+        } else {
+            ctx.channel().config().setAutoRead(false);   // nothing more is read until the decision is here
+        }
+    }
+
+    /** On the event loop: the handshake for the decided identity, or the refusal. */
+    private void decided(ChannelHandlerContext ctx, FullHttpRequest req, UpgradeHandler.Decision decision) {
+        awaitingApi = false;
+        if (!ctx.channel().isActive()) {   // the client gave up meanwhile
+            req.release();
+            releaseHeld();
+            return;
+        }
+        if (decision.refusal() != null) {
+            AuthResponse refusal = decision.refusal();
+            HttpVersion version = req.protocolVersion();
+            req.release();
+            finishDeferred(ctx, deferredResponse(version, refusal.status(), refusal.body(),
+                    refusal.retryAfterSeconds()), false);
+            return;
+        }
+        releaseHeld();   // nothing may follow an upgrade request before its answer
+        registry.bind(ctx.channel(), decision.identity());
+        ctx.fireChannelRead(req);
+        ctx.channel().config().setAutoRead(true);
     }
 
     private void ignition(ChannelHandlerContext ctx, FullHttpRequest req) {
@@ -600,6 +665,16 @@ public final class HttpRouter extends SimpleChannelInboundHandler<FullHttpReques
             node.put("rateLimited", a.rateLimited());
             node.put("demoSessions", a.demoSessionsIssued());
             node.put("busy", a.busy());
+            ObjectNode upgrades = node.putObject("upgrades");
+            upgrades.put("house", a.upgradesHouse());
+            upgrades.put("session", a.upgradesSession());
+            upgrades.put("key", a.upgradesKey());
+            upgrades.put("public", a.upgradesPublic());
+            upgrades.put("refused", a.upgradesRefused());
+            upgrades.put("unavailable", a.upgradesUnavailable());
+            node.put("foreignOrigins", a.foreignOrigins());
+            node.put("authenticatedChannels", a.authenticatedChannels());
+            node.put("channelsClosed", a.channelsClosed());
         }
 
         // The public access limits (P16-9): counters kept on this worker thread, read here on it.

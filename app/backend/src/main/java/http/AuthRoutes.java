@@ -17,7 +17,6 @@ import util.AuthStatus;
 import java.io.IOException;
 import java.sql.Connection;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -85,11 +84,6 @@ public final class AuthRoutes implements AuthHandler {
     private static final AuthResponse INVALID_CODE = AuthResponse.error(401, "INVALID_CODE");
     private static final AuthResponse DEMO_UNAVAILABLE = AuthResponse.error(503, "DEMO_UNAVAILABLE");
 
-    /** One executor thread's connection. */
-    private static final class Worker {
-        Connection connection;
-    }
-
     /** One route's database work. */
     private interface Task {
         AuthResponse run(Connection c) throws SQLException;
@@ -98,9 +92,11 @@ public final class AuthRoutes implements AuthHandler {
     private final AuthService service;
     private final AuthLimiter limiter;
     private final AuthCounters counters;
-    private final ApiService.ConnectionSource connections;
-    private final List<String> allowedOrigins;
-    private final ApiExecutor<Worker> executor;
+    private final AllowedOrigins origins;
+    private final ApiExecutor<AuthConnection> executor;
+    private final UpgradeAuth upgrades;
+    /** Run after a request that may have ended a session has committed (P24-3); null until the server sets it. */
+    private volatile Runnable sessionsChanged;
     private final ObjectMapper mapper = new ObjectMapper();
     private final LongSupplier monotonic;
     private final AtomicLong lastSweep;
@@ -113,12 +109,12 @@ public final class AuthRoutes implements AuthHandler {
         this.service = service;
         this.limiter = limiter;
         this.counters = service.counters();
-        this.connections = connections;
-        this.allowedOrigins = lower(service.settings().allowedOrigins());
+        this.origins = new AllowedOrigins(service.settings().allowedOrigins());
         this.monotonic = monotonic;
         this.lastSweep = new AtomicLong(monotonic.getAsLong());
-        this.executor = new ApiExecutor<>("auth", threads, maxPending, Worker::new, AuthRoutes::closeWorker,
-                CLOSE_TIMEOUT_MS);
+        this.executor = new ApiExecutor<>("auth", threads, maxPending,
+                () -> new AuthConnection(connections, STATEMENT_TIMEOUT_MS), AuthConnection::close, CLOSE_TIMEOUT_MS);
+        this.upgrades = new UpgradeAuth(service, connections);
     }
 
     public AuthRoutes(AuthService service, AuthLimiter limiter, ApiService.ConnectionSource connections) {
@@ -134,15 +130,19 @@ public final class AuthRoutes implements AuthHandler {
         return new AuthRoutes(service, new AuthLimiter(settings), database::connect);
     }
 
-    private static List<String> lower(List<String> origins) {
-        List<String> out = new ArrayList<>(origins.size());
-        for (String o : origins) out.add(o.toLowerCase(Locale.ROOT));
-        return List.copyOf(out);
-    }
-
     @Override
     public AuthStatus status() {
         return counters;
+    }
+
+    @Override
+    public UpgradeHandler upgrades() {
+        return upgrades;
+    }
+
+    @Override
+    public void onSessionsChanged(Runnable hook) {
+        this.sessionsChanged = hook;
     }
 
     @Override
@@ -153,7 +153,7 @@ public final class AuthRoutes implements AuthHandler {
         String allowed = get ? "GET" : "POST";
         if (!allowed.equals(req.method())) return AuthResponse.methodNotAllowed(allowed);
         if (req.body() == null) return AuthResponse.TOO_LARGE;
-        if (!get && (!originAllowed(req.origin()) || !isJson(req.contentType()))) return AuthResponse.FORBIDDEN;
+        if (!get && (!origins.allows(req.origin()) || !isJson(req.contentType()))) return AuthResponse.FORBIDDEN;
 
         int wait = limiter.admitPublic();
         if (wait == 0) wait = switch (path) {
@@ -257,17 +257,21 @@ public final class AuthRoutes implements AuthHandler {
             default -> throw new IllegalStateException("unrouted " + path);
         }
 
-        boolean queued = executor.submit(worker -> {
+        // These end the session the request presented, or (a setup link used) every session of a trader.
+        boolean endsSessions = path.equals(SETUP)
+                || sessionCookie != null && (path.equals(LOGIN) || path.equals(LOGOUT) || path.equals(DEMO));
+        boolean queued = executor.submit(connection -> {
             AuthResponse response;
             try {
-                response = execute(worker, task);
+                response = execute(connection, task);
             } catch (RuntimeException e) {
                 log.warn("An /auth request failed: {}", e.toString());
-                closeWorker(worker);
                 response = AuthResponse.INTERNAL;
             }
+            Runnable hook = sessionsChanged;
+            if (endsSessions && hook != null) hook.run();   // committed: the channels of an ended session close now
             done.accept(response);   // every request accepted here gets exactly one answer
-            maybeSweep(worker);
+            maybeSweep(connection);
         });
         if (!queued) {
             counters.noteBusy();
@@ -277,10 +281,6 @@ public final class AuthRoutes implements AuthHandler {
     }
 
     // ------------------------------------------------------------------ checks
-
-    private boolean originAllowed(String origin) {
-        return origin != null && allowedOrigins.contains(origin.trim().toLowerCase(Locale.ROOT));
-    }
 
     private static boolean isJson(String contentType) {
         if (contentType == null) return false;
@@ -367,29 +367,16 @@ public final class AuthRoutes implements AuthHandler {
 
     // ------------------------------------------------------------------ the executor side
 
-    private AuthResponse execute(Worker worker, Task task) {
-        boolean fresh = worker.connection == null;   // a connection opened for this request is never retried
+    private AuthResponse execute(AuthConnection connection, Task task) {
         try {
-            if (fresh) worker.connection = open();
-            return task.run(worker.connection);
+            return connection.run(task::run);
         } catch (SQLException e) {
-            if (!Database.isUnavailable(e)) return failed(worker, e);
-            closeWorker(worker);
-            if (fresh) return unavailable(e);
-            try {
-                worker.connection = open();
-                return task.run(worker.connection);
-            } catch (SQLException again) {
-                if (!Database.isUnavailable(again)) return failed(worker, again);
-                closeWorker(worker);
-                return unavailable(again);
-            }
+            return Database.isUnavailable(e) ? unavailable(e) : failed(e);
         }
     }
 
-    private AuthResponse failed(Worker worker, SQLException e) {
+    private static AuthResponse failed(SQLException e) {
         log.warn("An /auth request failed (SQLState {}): {}", e.getSQLState(), e.getMessage());
-        closeWorker(worker);
         return "57014".equals(e.getSQLState()) ? AuthResponse.DATABASE_UNAVAILABLE : AuthResponse.INTERNAL;
     }
 
@@ -398,47 +385,15 @@ public final class AuthRoutes implements AuthHandler {
         return AuthResponse.DATABASE_UNAVAILABLE;
     }
 
-    private void maybeSweep(Worker worker) {
+    private void maybeSweep(AuthConnection connection) {
         long now = monotonic.getAsLong();
         long last = lastSweep.get();
         if (now - last < SWEEP_INTERVAL_NANOS || !lastSweep.compareAndSet(last, now)) return;
         try {
-            if (worker.connection == null) worker.connection = open();
-            int n = service.sweep(worker.connection);
+            int n = connection.run(service::sweep);
             if (n > 0) log.info("Swept {} expired sessions", n);
         } catch (SQLException | RuntimeException e) {
             log.warn("The session sweep failed: {}", e.toString());
-            closeWorker(worker);
-        }
-    }
-
-    private Connection open() throws SQLException {
-        Connection c = connections.connect();
-        try {
-            try (Statement s = c.createStatement()) {
-                s.execute("SET statement_timeout = " + STATEMENT_TIMEOUT_MS);
-            }
-            c.setAutoCommit(false);
-            c.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
-            return c;
-        } catch (SQLException e) {
-            try {
-                c.close();
-            } catch (SQLException ignored) {
-                // already failing
-            }
-            throw e;
-        }
-    }
-
-    private static void closeWorker(Worker worker) {
-        Connection c = worker.connection;
-        worker.connection = null;
-        if (c == null) return;
-        try {
-            c.close();
-        } catch (SQLException ignored) {
-            // nothing to recover
         }
     }
 
@@ -458,5 +413,6 @@ public final class AuthRoutes implements AuthHandler {
     @Override
     public void close() {
         executor.close();
+        upgrades.close();
     }
 }

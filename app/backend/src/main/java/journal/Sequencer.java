@@ -88,8 +88,10 @@ public final class Sequencer implements EventHandler<OrderEvent> {
             OrderEvent scratch = new OrderEvent();
             long from = JournalReader.tailStart(
                     recorded.startPosition(), recorded.joinPosition(), recorded.termBufferLength());
-            new JournalReader(journal.archive()).replay(recorded.recordingId(), from, recorded.joinPosition(),
-                    (buf, offset, length, header) -> {
+            // Fail fast (P24-3): a message this build cannot read, such as one from a newer build, must refuse
+            // startup. A plain replay would skip it and the journal would look shorter, or empty.
+            new JournalReader(journal.archive()).replayFailFast(recorded.recordingId(), from, recorded.joinPosition(),
+                    (buf, offset, endPosition) -> {
                         last[0] = tailCodec.decode(buf, offset, scratch);
                         last[1] = scratch.timestamp;
                     });

@@ -72,6 +72,8 @@ class ExecutionEventCodecTest {
         assertEquals(expected.businessDate, actual.businessDate);
         assertEquals(expected.timestamp, actual.timestamp);
         assertEquals(expected.commandSeq, actual.commandSeq);
+        assertEquals(expected.ownerParticipantId, actual.ownerParticipantId);
+        assertEquals(expected.rejectReason, actual.rejectReason);
     }
 
     @Test
@@ -98,7 +100,45 @@ class ExecutionEventCodecTest {
         codec.decode(buffer, 0, dst);
 
         src.commandSeq = -1L;
+        src.ownerParticipantId = 1L;   // before version 2 every order was participant 1's (P24-3)
         assertSameEvent(src, dst);
+    }
+
+    @Test
+    void theOwnerAndTheRejectReasonRoundTrip() {
+        ExecutionEvent src = report(4L, ExecutionEventType.ORDER_REJECTED, 21L, NA, NA);
+        src.ownerParticipantId = 1001L;
+        assertSameEvent(src, roundTrip(src));
+        src.ownerParticipantId = -1L;
+        src.rejectReason = event.RejectReason.NO_PARTICIPANT;
+        assertSameEvent(src, roundTrip(src));
+    }
+
+    @Test
+    void aVersion1EventBelongsToParticipant1UnlessItIsASessionEvent() {
+        for (ExecutionEventType type : ExecutionEventType.values()) {
+            ExecutionEvent src = report(4L, type, 21L, NA, NA);
+            src.commandSeq = 5L;
+            src.ownerParticipantId = 1001L;
+            int length = LegacyMessages.toVersion1(buffer, 0, codec.encode(src, buffer, 0));
+            buffer.setMemory(length, 64, (byte) 1);   // the next message's bytes: never read as this one's owner
+            ExecutionEvent dst = new ExecutionEvent();
+            EventFields.fill(dst, 1);
+            codec.decode(buffer, 0, dst);
+            boolean session = type == ExecutionEventType.SESSION_OPENED || type == ExecutionEventType.SESSION_CLOSED;
+            src.ownerParticipantId = session ? -1L : 1L;
+            assertSameEvent(src, dst);
+        }
+    }
+
+    @Test
+    void aNewerSchemaVersionIsRefused() {
+        codec.encode(report(1L, ExecutionEventType.ORDER_ACCEPTED, 1L, 100L, 1L), buffer, 0);
+        new MessageHeaderEncoder().wrap(buffer, 0).version(MessageHeaderEncoder.SCHEMA_VERSION + 1);
+        IllegalStateException e = assertThrows(IllegalStateException.class,
+                () -> codec.decode(buffer, 0, new ExecutionEvent()));
+        org.junit.jupiter.api.Assertions.assertTrue(e.getMessage().contains("schema version 3, newer than this build's 2"),
+                e.getMessage());
     }
 
     @Test

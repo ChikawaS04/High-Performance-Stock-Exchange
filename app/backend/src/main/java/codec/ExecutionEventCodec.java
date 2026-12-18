@@ -2,6 +2,8 @@ package codec;
 
 import event.ExecutionEvent;
 import event.ExecutionEventType;
+import event.OrderEvent;
+import event.RejectReason;
 import org.agrona.DirectBuffer;
 import org.agrona.MutableDirectBuffer;
 
@@ -42,7 +44,9 @@ public final class ExecutionEventCodec {
                 .businessDate(src.businessDate)
                 .eventType(toCode(src.eventType))
                 .aggressorSide(OrderEventCodec.toCode(src.aggressorSide))
-                .commandSeq(src.commandSeq);
+                .commandSeq(src.commandSeq)
+                .ownerParticipantId(src.ownerParticipantId)
+                .rejectReason(toCode(src.rejectReason));
         return MessageHeaderEncoder.ENCODED_LENGTH + encoder.encodedLength();
     }
 
@@ -57,8 +61,10 @@ public final class ExecutionEventCodec {
         if (templateId != ExecutionEventMessageDecoder.TEMPLATE_ID) {
             throw new IllegalStateException("Unknown execution template id: " + templateId);
         }
+        final int version = headerDecoder.version();
+        OrderEventCodec.checkVersion(version);
         ExecutionEventMessageDecoder d = decoder.wrap(buffer, offset + MessageHeaderDecoder.ENCODED_LENGTH,
-                headerDecoder.blockLength(), headerDecoder.version());
+                headerDecoder.blockLength(), version);
 
         dst.seq                    = d.seq();
         dst.eventType              = toType(d.eventType());
@@ -77,6 +83,11 @@ public final class ExecutionEventCodec {
         // A message written at schema version 0 has no such field: the decoder answers its null value.
         final long commandSeq      = d.commandSeq();
         dst.commandSeq             = (commandSeq == ExecutionEventMessageDecoder.commandSeqNullValue()) ? -1L : commandSeq;
+        // Before version 2 every order was participant 1's; session events never had an owner.
+        dst.ownerParticipantId     = version >= OrderEventCodec.OWNER_VERSION ? d.ownerParticipantId()
+                : dst.eventType == ExecutionEventType.SESSION_OPENED || dst.eventType == ExecutionEventType.SESSION_CLOSED
+                        ? OrderEvent.NO_PARTICIPANT : OrderEventCodec.LEGACY_PARTICIPANT_ID;
+        dst.rejectReason           = toReason(d.rejectReason());
     }
 
     // --- enum mapping: null <-> NULL_VAL, by switch so nothing allocates ---
@@ -93,6 +104,21 @@ public final class ExecutionEventCodec {
             case SESSION_OPENED:         return ExecTypeCode.SESSION_OPENED;
             case SESSION_CLOSED:         return ExecTypeCode.SESSION_CLOSED;
             default: throw new IllegalArgumentException("Unmapped execution type: " + type);
+        }
+    }
+
+    static RejectReasonCode toCode(RejectReason reason) {
+        if (reason == null) return RejectReasonCode.NULL_VAL;
+        switch (reason) {
+            case NO_PARTICIPANT: return RejectReasonCode.NO_PARTICIPANT;
+            default: throw new IllegalArgumentException("Unmapped reject reason: " + reason);
+        }
+    }
+
+    static RejectReason toReason(RejectReasonCode code) {
+        switch (code) {
+            case NO_PARTICIPANT: return RejectReason.NO_PARTICIPANT;
+            default:             return null;   // NULL_VAL, and every message before version 2
         }
     }
 
