@@ -43,13 +43,14 @@ class MigrationsTest {
     @Test
     void everyMigrationAppliesToAnEmptyDatabase() {
         MigrationInfo[] applied = new Migrator(TestDatabase.database(), true).flyway().info().applied();
-        assertEquals(9, applied.length);
+        assertEquals(15, applied.length);
         for (MigrationInfo migration : applied) {
             assertEquals(MigrationState.SUCCESS, migration.getState(), migration.getScript());
         }
         for (String table : List.of("instrument", "trading_calendar", "participant", "account", "account_balance",
                 "account_position", "house_position", "orders", "executions", "order_audit", "clearing_run",
-                "clearing_obligation", "candle", "reporter_checkpoint")) {
+                "clearing_obligation", "candle", "reporter_checkpoint", "daily_summary", "trader", "trader_credential",
+                "venue_admin", "auth_session", "setup_link", "api_key", "admin_audit", "ledger_entry")) {
             assertEquals("1", TestDatabase.queryOne("SELECT count(*) FROM information_schema.tables"
                     + " WHERE table_schema = 'public' AND table_name = '" + table + "'"), table);
         }
@@ -139,16 +140,21 @@ class MigrationsTest {
     @Test
     void aSecondMigrateChangesNothing() {
         new Migrator(TestDatabase.database(), true).run();
-        assertEquals("9", TestDatabase.queryOne("SELECT count(*) FROM flyway_schema_history WHERE success"));
+        assertEquals("15", TestDatabase.queryOne("SELECT count(*) FROM flyway_schema_history WHERE success"));
         assertEquals("1", TestDatabase.queryOne("SELECT count(*) FROM instrument"));
+        assertEquals(List.of("1 INTERNAL", "2 EXTERNAL"), TestDatabase.rows(
+                "SELECT participant_id || ' ' || participant_type FROM participant ORDER BY participant_id"),
+                "CREDO Demo is seeded once");
     }
 
     @Test
     void seedDataMatchesTheConfigurationDefaults() {
         assertEquals("ASML 100 1 10000", TestDatabase.queryOne(
                 "SELECT symbol || ' ' || tick_size || ' ' || lot_size || ' ' || price_scale FROM instrument"));
-        assertEquals("1 INTERNAL", TestDatabase.queryOne(
-                "SELECT participant_id || ' ' || participant_type FROM participant"));
+        assertEquals(List.of("1 House terminal INTERNAL FIRM MEMBER ACTIVE f",
+                        "2 CREDO Demo EXTERNAL INDIVIDUAL MEMBER ACTIVE t"),
+                TestDatabase.rows("SELECT participant_id, name, participant_type, kind, access_type, status, is_demo"
+                        + " FROM participant ORDER BY participant_id"));
         assertEquals("1 0 0", TestDatabase.queryOne(
                 "SELECT id || ' ' || last_inbound_seq || ' ' || last_outbound_seq FROM reporter_checkpoint"));
         assertEquals("0", TestDatabase.queryOne("SELECT count(*) FROM trading_calendar"),
@@ -176,19 +182,24 @@ class MigrationsTest {
 
     @Test
     void thereIsOnlyOneInternalParticipant() {
-        assertRefused("INSERT INTO participant VALUES (2, 'Other', 'INTERNAL')");
-        TestDatabase.execute("INSERT INTO participant VALUES (2, 'Broker', 'EXTERNAL')");
-        TestDatabase.execute("INSERT INTO participant VALUES (3, 'Broker 2', 'EXTERNAL')");
-        assertRefused("INSERT INTO participant VALUES (4, 'Bad', 'OTHER')");
+        assertRefused(participant(3, "Other", "INTERNAL", "FIRM"));
+        TestDatabase.transaction(participant(3, "Broker", "EXTERNAL", "FIRM"),
+                "INSERT INTO account (participant_id) VALUES (3)");
+        assertRefused(participant(4, "Bad", "OTHER", "FIRM"));
+    }
+
+    private static String participant(long id, String name, String type, String kind) {
+        return "INSERT INTO participant (participant_id, name, participant_type, kind, access_type, status, created_ts)"
+                + " VALUES (" + id + ", '" + name + "', '" + type + "', '" + kind + "', 'MEMBER', 'ACTIVE', 0)";
     }
 
     @Test
     void everyParticipantIdIsABigint() {
         assertEquals("0", TestDatabase.queryOne("SELECT count(*) FROM information_schema.columns"
                 + " WHERE table_schema = 'public' AND column_name LIKE '%participant_id' AND data_type <> 'bigint'"));
-        assertEquals("5", TestDatabase.queryOne("SELECT count(DISTINCT table_name) FROM information_schema.columns"
+        assertEquals("8", TestDatabase.queryOne("SELECT count(DISTINCT table_name) FROM information_schema.columns"
                 + " WHERE table_schema = 'public' AND column_name LIKE '%participant_id'"),
-                "participant, account, orders, executions, clearing_obligation");
+                "participant, account, orders, executions, clearing_obligation, trader, auth_session, api_key");
     }
 
     @Test

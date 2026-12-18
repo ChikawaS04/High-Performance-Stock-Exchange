@@ -194,8 +194,8 @@ class ReportStoreTest {
                 + "{\"symbol\":\"NVDA\",\"tradeCount\":1,\"volume\":1,\"notional\":500050,\"vwap\":500050,"
                 + "\"open\":500050,\"high\":500050,\"low\":500050,\"close\":500050,\"firstTradeTs\":1006,\"lastTradeTs\":1006}],"
                 + "\"obligations\":[{\"participantId\":1,\"symbol\":\"NVDA\",\"bought\":1,\"sold\":1,\"net\":0,\"cashObligation\":0},"
-                + "{\"participantId\":2,\"symbol\":\"ASML\",\"bought\":5,\"sold\":0,\"net\":5,\"cashObligation\":5000200},"
-                + "{\"participantId\":3,\"symbol\":\"ASML\",\"bought\":0,\"sold\":5,\"net\":-5,\"cashObligation\":-5000200}]}",
+                + "{\"participantId\":" + BROKER_A + ",\"symbol\":\"ASML\",\"bought\":5,\"sold\":0,\"net\":5,\"cashObligation\":5000200},"
+                + "{\"participantId\":" + BROKER_B + ",\"symbol\":\"ASML\",\"bought\":0,\"sold\":5,\"net\":-5,\"cashObligation\":-5000200}]}",
                 json(ApiService.DAILY, "date", "20261105"));
     }
 
@@ -256,7 +256,8 @@ class ReportStoreTest {
 
     @Test
     void anExternalParticipantsClearedDay() {
-        assertEquals("{\"participant\":{\"participantId\":2,\"name\":\"Broker A\",\"type\":\"EXTERNAL\",\"accountId\":1},"
+        assertEquals("{\"participant\":{\"participantId\":" + BROKER_A + ",\"name\":\"Broker A\",\"type\":\"EXTERNAL\",\"accountId\":"
+                + ReportSeed.account(BROKER_A) + "},"
                 + "\"businessDate\":20261105,\"dayStatus\":\"CLEARED\",\"asOfOutboundSeq\":11,\"fills\":["
                 + leg(3, 2, "ASML", "AGGRESSOR", "BUY", 1_000_000, 3) + ","
                 + leg(5, 3, "ASML", "PASSIVE", "BUY", 1_000_100, 2)
@@ -264,7 +265,7 @@ class ReportStoreTest {
                 + "\"obligations\":[{\"symbol\":\"ASML\",\"bought\":5,\"sold\":0,\"net\":5,\"cashObligation\":5000200}],"
                 + "\"cash\":{\"opening\":100000000,\"closing\":94999800},"
                 + "\"positions\":[{\"symbol\":\"ASML\",\"opening\":10,\"closing\":15}]}",
-                json(ApiService.STATEMENT, "participantId", "2", "date", "20261105"));
+                json(ApiService.STATEMENT, "participantId", String.valueOf(BROKER_A), "date", "20261105"));
     }
 
     @Test
@@ -281,13 +282,14 @@ class ReportStoreTest {
 
     @Test
     void aStatementBeforeClearingHasNoObligationsOrClosingValues() {
-        assertEquals("{\"participant\":{\"participantId\":2,\"name\":\"Broker A\",\"type\":\"EXTERNAL\",\"accountId\":1},"
+        assertEquals("{\"participant\":{\"participantId\":" + BROKER_A + ",\"name\":\"Broker A\",\"type\":\"EXTERNAL\",\"accountId\":"
+                + ReportSeed.account(BROKER_A) + "},"
                 + "\"businessDate\":20261103,\"dayStatus\":\"CLOSED\",\"asOfOutboundSeq\":11,\"fills\":["
                 + leg(1, 1, "ASML", "AGGRESSOR", "BUY", 1_000_000, 1)
                 + "],\"nextAfterSeq\":null,\"obligations\":null,"
                 + "\"cash\":{\"opening\":100000000,\"closing\":null},"
                 + "\"positions\":[{\"symbol\":\"ASML\",\"opening\":10,\"closing\":null}]}",
-                json(ApiService.STATEMENT, "participantId", "2", "date", "20261103"));
+                json(ApiService.STATEMENT, "participantId", String.valueOf(BROKER_A), "date", "20261103"));
     }
 
     @Test

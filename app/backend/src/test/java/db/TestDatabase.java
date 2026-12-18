@@ -122,6 +122,42 @@ public final class TestDatabase {
         }
     }
 
+    /**
+     * Runs {@code statements} in one transaction, so rules checked at commit (deferred constraint triggers) see
+     * them together.
+     *
+     * @throws IllegalStateException if any statement or the commit fails; nothing is kept then
+     */
+    public static void transaction(String... statements) {
+        try (Connection connection = database().connect()) {
+            connection.setAutoCommit(false);
+            try (Statement statement = connection.createStatement()) {
+                for (String sql : statements) {
+                    statement.execute(sql);
+                }
+                connection.commit();
+            } catch (SQLException e) {
+                connection.rollback();
+                throw e;
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException(String.join("; ", statements) + ": " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Migrates the (already clean) test database up to {@code version} and no further: an older schema, to which
+     * a test can add rows before the remaining migrations run.
+     */
+    public static void migrateTo(String version) {
+        Flyway.configure()
+                .dataSource(database().dataSource())
+                .locations(Migrator.LOCATION)
+                .target(version)
+                .load()
+                .migrate();
+    }
+
     /** Every row of {@code sql}, its columns joined by a space, NULL as {@code null}. */
     public static java.util.List<String> rows(String sql) {
         java.util.List<String> rows = new java.util.ArrayList<>();

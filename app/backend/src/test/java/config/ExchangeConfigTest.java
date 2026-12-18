@@ -442,6 +442,57 @@ class ExchangeConfigTest {
         assertEquals(event.BookSnapshotEvent.MAX_CONFIGURABLE_DEPTH_LEVELS, ExchangeConfig.MAX_BOOK_DEPTH_LEVELS);
     }
 
+    // --- authentication (P24-2) ---
+
+    @Test
+    void theAuthKeysDefaultToTheDocumentedValues() {
+        auth.AuthSettings s = ExchangeConfig.from(Map.of()).authSettings();
+        assertEquals(auth.AuthSettings.defaults(), s);
+        assertFalse(s.enforced());
+        assertEquals(java.util.List.of("http://localhost:5173"), s.allowedOrigins());
+        assertEquals(30L * 60_000_000_000L, s.sessionIdleNanos());
+        assertEquals(72L * 3_600_000_000_000L, s.setupLinkTtlNanos());
+        assertEquals(10, s.lockoutFailures());
+    }
+
+    @Test
+    void theAuthKeysCanBeOverriddenInMilliseconds() {
+        auth.AuthSettings s = ExchangeConfig.from(Map.of(
+                "AUTH_ENFORCED", "true",
+                "AUTH_ALLOWED_ORIGINS", " https://davidsexchange.com , HTTP://LOCALHOST:5173,https://davidsexchange.com",
+                "AUTH_SESSION_IDLE_MS", "60000",
+                "AUTH_DEMO_RATE_PER_HOUR", "2",
+                "AUTH_LOGIN_RATE", "3",
+                "AUTH_LOCKOUT_MS", "1000")).authSettings();
+        assertTrue(s.enforced());
+        assertEquals(java.util.List.of("https://davidsexchange.com", "http://localhost:5173"), s.allowedOrigins());
+        assertEquals(60_000_000_000L, s.sessionIdleNanos());
+        assertEquals(2, s.demoPerHour());
+        assertEquals(3, s.loginPerMinute());
+        assertEquals(1_000_000_000L, s.lockoutNanos());
+    }
+
+    @Test
+    void badAuthValuesNameTheVariable() {
+        assertRejected(Map.of("AUTH_ENFORCED", "yes"), "AUTH_ENFORCED");
+        assertRejected(Map.of("AUTH_ALLOWED_ORIGINS", "https://davidsexchange.com/"), "AUTH_ALLOWED_ORIGINS");
+        assertRejected(Map.of("AUTH_ALLOWED_ORIGINS", "davidsexchange.com"), "AUTH_ALLOWED_ORIGINS");
+        assertRejected(Map.of("AUTH_ALLOWED_ORIGINS", "https://x.test/path"), "AUTH_ALLOWED_ORIGINS");
+        assertRejected(Map.of("AUTH_ALLOWED_ORIGINS", "ftp://x.test"), "AUTH_ALLOWED_ORIGINS");
+        assertRejected(Map.of("AUTH_ALLOWED_ORIGINS", " , "), "AUTH_ALLOWED_ORIGINS");
+        assertRejected(Map.of("AUTH_SESSION_IDLE_MS", "0"), "AUTH_SESSION_IDLE_MS");
+        assertRejected(Map.of("AUTH_ADMIN_MAX_MS", "86400001"), "AUTH_ADMIN_MAX_MS");
+        assertRejected(Map.of("AUTH_DEMO_RATE_PER_HOUR", "0"), "AUTH_DEMO_RATE_PER_HOUR");
+        assertRejected(Map.of("AUTH_LOCKOUT_FAILURES", "lots"), "AUTH_LOCKOUT_FAILURES");
+    }
+
+    @Test
+    void toStringShowsWhetherAuthIsEnforcedAndTheOrigins() {
+        String shown = ExchangeConfig.from(Map.of("AUTH_ALLOWED_ORIGINS", "https://davidsexchange.com")).toString();
+        assertTrue(shown.contains("authEnforced=false"), shown);
+        assertTrue(shown.contains("authAllowedOrigins=[https://davidsexchange.com]"), shown);
+    }
+
     private static void assertRejected(Map<String, String> env, String variable) {
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> ExchangeConfig.from(env));
         assertTrue(e.getMessage().contains(variable), e.getMessage());

@@ -3,6 +3,9 @@ package net;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import http.ApiHandler;
+import http.AuthHandler;
+import http.AuthRequest;
+import http.AuthResponse;
 import http.ApiRequest;
 import http.ApiResponse;
 import io.netty.buffer.ByteBuf;
@@ -24,6 +27,7 @@ import io.netty.handler.codec.http.QueryStringDecoder;
 import market.IgnitionSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import util.AuthStatus;
 import util.ClearingStatus;
 import util.DatabaseRetentionStatus;
 import util.DiskStatus;
@@ -34,6 +38,7 @@ import util.VenueStatus;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
+import java.util.List;
 import java.util.concurrent.RejectedExecutionException;
 
 /**
@@ -57,6 +62,11 @@ import java.util.concurrent.RejectedExecutionException;
  *       not one of its own is a 404, another method on a route a 405 with {@code Allow: GET}. With no
  *       handler (no database configured) all of {@code /api} is a 404, as {@code /health} is with no
  *       status.</li>
+ *   <li>{@code /auth} and every path under it go to the {@link AuthHandler} (P24-2): the only place a POST is
+ *       accepted. The request's method, path, {@code Origin}, {@code Content-Type}, cookies, body (up to 4 KiB;
+ *       a larger one is not copied and is answered 413) and client key are copied, and the answer is written like
+ *       an {@code /api} answer, with its {@code Set-Cookie} and {@code Allow} headers and {@code no-store}. With no
+ *       handler (no database configured) all of {@code /auth} is a 404.</li>
  *   <li>Anything else gets 404, including a path of {@code /ws} with any other URI (such as
  *       {@code /ws?x=1}), which never upgraded and used to get no answer.</li>
  * </ul>
@@ -101,6 +111,7 @@ public final class HttpRouter extends SimpleChannelInboundHandler<FullHttpReques
     static final String IGNITION_PATH = "/market/ignition";
 
     static final String API_PATH = "/api";
+    static final String AUTH_PATH = "/auth";
     /** Requests held behind an outstanding /api answer on one channel, at most. */
     static final int MAX_HELD = 16;
 
@@ -116,7 +127,10 @@ public final class HttpRouter extends SimpleChannelInboundHandler<FullHttpReques
     /** For the RESEND refusal counters in {@code /health}; null when the server has no resend service. */
     private final ResendService resend;
 
-    /** True while an /api answer for this channel is outstanding; event loop only. */
+    /** The {@code /auth} routes (P24-2); null when the server serves none, and all of {@code /auth} is a 404. */
+    private final AuthHandler auth;
+
+    /** True while an /api or /auth answer for this channel is outstanding; event loop only. */
     private boolean awaitingApi;
     /** Requests decoded while {@link #awaitingApi}, each retained; event loop only. */
     private final ArrayDeque<FullHttpRequest> held = new ArrayDeque<>();
@@ -154,6 +168,16 @@ public final class HttpRouter extends SimpleChannelInboundHandler<FullHttpReques
      */
     HttpRouter(String webSocketPath, VenueStatus status, ObjectMapper objectMapper, ApiHandler api,
                IgnitionSource ignition, AccessControl access, ChannelAccess channelAccess, ResendService resend) {
+        this(webSocketPath, status, objectMapper, api, ignition, access, channelAccess, resend, null);
+    }
+
+    /**
+     * @param auth the {@code /auth} routes (P24-2); null means the server serves none, and all of {@code /auth}
+     *             is a 404
+     */
+    HttpRouter(String webSocketPath, VenueStatus status, ObjectMapper objectMapper, ApiHandler api,
+               IgnitionSource ignition, AccessControl access, ChannelAccess channelAccess, ResendService resend,
+               AuthHandler auth) {
         if (access != null && channelAccess == null) {
             throw new IllegalArgumentException("access control needs the channel's access state");
         }
@@ -165,6 +189,7 @@ public final class HttpRouter extends SimpleChannelInboundHandler<FullHttpReques
         this.access = access;
         this.channelAccess = channelAccess;
         this.resend = resend;
+        this.auth = auth;
     }
 
     @Override
@@ -212,6 +237,10 @@ public final class HttpRouter extends SimpleChannelInboundHandler<FullHttpReques
         }
         if (api != null && (API_PATH.equals(path) || path.startsWith(API_PATH + "/"))) {
             api(ctx, req, path);
+            return;
+        }
+        if (auth != null && (AUTH_PATH.equals(path) || path.startsWith(AUTH_PATH + "/"))) {
+            auth(ctx, req, path);
             return;
         }
         send(ctx, req, HttpResponseStatus.NOT_FOUND, NOT_FOUND, HttpUtil.isKeepAlive(req));
@@ -297,15 +326,83 @@ public final class HttpRouter extends SimpleChannelInboundHandler<FullHttpReques
             releaseHeld();
             return;
         }
-        ByteBuf content = Unpooled.wrappedBuffer(answer.body());
-        FullHttpResponse response = new DefaultFullHttpResponse(version, HttpResponseStatus.valueOf(answer.status()),
-                content);
-        response.headers().set(HttpHeaderNames.CONTENT_TYPE, JSON);
+        FullHttpResponse response = deferredResponse(version, answer.status(), answer.body(), answer.retryAfterSeconds());
+        finishDeferred(ctx, response, keepAlive);
+    }
+
+    /**
+     * The {@code /auth} routes (P24-2). The request is copied here, on the event loop; an answer given at once is
+     * written at once, and one from the auth executor comes back like an {@code /api} answer, holding what is
+     * pipelined behind it.
+     */
+    private void auth(ChannelHandlerContext ctx, FullHttpRequest req, String path) {
+        boolean keepAlive = HttpUtil.isKeepAlive(req);
+        HttpVersion version = req.protocolVersion();
+        ByteBuf content = req.content();
+        byte[] body = null;
+        if (content.readableBytes() <= AuthRequest.MAX_BODY_BYTES) {
+            body = new byte[content.readableBytes()];
+            content.getBytes(content.readerIndex(), body);
+        }
+        List<String> forwardedFor = req.headers().getAll(X_FORWARDED_FOR);
+        String clientKey = access != null ? access.clientKeyText(ctx.channel().remoteAddress(), forwardedFor)
+                : remoteText(ctx);
+        AuthRequest request = new AuthRequest(req.method().name(), path, req.headers().get(HttpHeaderNames.ORIGIN),
+                req.headers().get(HttpHeaderNames.CONTENT_TYPE), req.headers().getAll(HttpHeaderNames.COOKIE), body,
+                clientKey);
+        awaitingApi = true;
+        AuthResponse now = auth.handle(request, answer -> {
+            try {
+                ctx.executor().execute(() -> answerAuth(ctx, version, keepAlive, answer));
+            } catch (RejectedExecutionException e) {
+                // The event loop has shut down (server stop): the channel is gone with it.
+            }
+        });
+        if (now != null) {
+            answerAuth(ctx, version, keepAlive, now);
+        } else {
+            ctx.channel().config().setAutoRead(false);   // nothing more is read until the answer is written
+        }
+    }
+
+    private static String remoteText(ChannelHandlerContext ctx) {
+        return ctx.channel().remoteAddress() instanceof java.net.InetSocketAddress isa && isa.getAddress() != null
+                ? isa.getAddress().getHostAddress() : "unknown";
+    }
+
+    /** On the event loop: writes the /auth answer with its cookies, then handles what was held behind it. */
+    private void answerAuth(ChannelHandlerContext ctx, HttpVersion version, boolean keepAlive, AuthResponse answer) {
+        awaitingApi = false;
+        if (!ctx.channel().isActive()) {
+            releaseHeld();
+            return;
+        }
+        FullHttpResponse response = deferredResponse(version, answer.status(), answer.body(), answer.retryAfterSeconds());
+        if (!answer.setCookies().isEmpty()) {
+            response.headers().add(HttpHeaderNames.SET_COOKIE, answer.setCookies());
+        }
+        if (answer.allow() != null) {
+            response.headers().set(HttpHeaderNames.ALLOW, answer.allow());
+        }
+        finishDeferred(ctx, response, keepAlive);
+    }
+
+    private static FullHttpResponse deferredResponse(HttpVersion version, int status, byte[] body, int retryAfter) {
+        ByteBuf content = Unpooled.wrappedBuffer(body);
+        FullHttpResponse response = new DefaultFullHttpResponse(version, HttpResponseStatus.valueOf(status), content);
+        if (body.length > 0) {
+            response.headers().set(HttpHeaderNames.CONTENT_TYPE, JSON);
+        }
         HttpUtil.setContentLength(response, content.readableBytes());
         response.headers().set(HttpHeaderNames.CACHE_CONTROL, HttpHeaderValues.NO_STORE);
-        if (answer.retryAfterSeconds() > 0) {
-            response.headers().set(HttpHeaderNames.RETRY_AFTER, answer.retryAfterSeconds());
+        if (retryAfter > 0) {
+            response.headers().set(HttpHeaderNames.RETRY_AFTER, retryAfter);
         }
+        return response;
+    }
+
+    /** Writes an answer that may have been deferred, then handles what was held behind it and reads again. */
+    private void finishDeferred(ChannelHandlerContext ctx, FullHttpResponse response, boolean keepAlive) {
         write(ctx, response, keepAlive);
         if (!keepAlive) {
             releaseHeld();   // the channel closes after this write; nothing after it is answered
@@ -486,6 +583,23 @@ public final class HttpRouter extends SimpleChannelInboundHandler<FullHttpReques
             node.put("state", l3.state());
             node.put("seq", l3.seq());
             node.put("subscribers", l3.subscribers());
+        }
+
+        // Authentication (P24-2): counts only, never an email, token or address.
+        if (auth != null) {
+            AuthStatus a = auth.status();
+            ObjectNode node = body.putObject("auth");
+            node.put("enforced", a.enforced());
+            ObjectNode signIns = node.putObject("signIns");
+            signIns.put("succeeded", a.signInsSucceeded());
+            signIns.put("failed", a.signInsFailed());
+            ObjectNode adminSignIns = node.putObject("adminSignIns");
+            adminSignIns.put("succeeded", a.adminSignInsSucceeded());
+            adminSignIns.put("failed", a.adminSignInsFailed());
+            node.put("lockouts", a.lockouts());
+            node.put("rateLimited", a.rateLimited());
+            node.put("demoSessions", a.demoSessionsIssued());
+            node.put("busy", a.busy());
         }
 
         // The public access limits (P16-9): counters kept on this worker thread, read here on it.

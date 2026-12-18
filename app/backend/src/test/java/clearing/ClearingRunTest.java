@@ -69,8 +69,8 @@ class ClearingRunTest {
                 new Obligation(BROKER_B, "ASML", 0L, 13L, -13L, -13_000_000L)), r.obligations());
         assertEquals(List.of(
                         DAY + " 1 ASML 12 5 7 7000200",
-                        DAY + " 2 ASML 10 4 6 5999800",
-                        DAY + " 3 ASML 0 13 -13 -13000000"),
+                        DAY + " " + BROKER_A + " ASML 10 4 6 5999800",
+                        DAY + " " + BROKER_B + " ASML 0 13 -13 -13000000"),
                 rows("SELECT * FROM clearing_obligation ORDER BY participant_id"));
         assertEquals("COMPLETE " + NEXT + " 4 22", TestDatabase.queryOne("SELECT status || ' ' || next_business_date"
                 + " || ' ' || fill_count || ' ' || volume FROM clearing_run WHERE business_date = " + DAY));
@@ -84,7 +84,9 @@ class ClearingRunTest {
         balance(BROKER_B, DAY, 1_000L);
         clear(DAY);
         // Cash: opening minus the obligation (positive pays). Position: opening plus net.
-        assertEquals(List.of(account(BROKER_A) + " " + NEXT + " " + (50_000_000L - 5_999_800L),
+        // CREDO Demo did not trade: one cash row of 0 and no position row.
+        assertEquals(List.of(account(DEMO) + " " + NEXT + " 0",
+                        account(BROKER_A) + " " + NEXT + " " + (50_000_000L - 5_999_800L),
                         account(BROKER_B) + " " + NEXT + " " + (1_000L + 13_000_000L)),
                 rows("SELECT * FROM account_balance WHERE business_date = " + NEXT + " ORDER BY account_id"));
         assertEquals(List.of(account(BROKER_A) + " " + NEXT + " ASML 8", account(BROKER_B) + " " + NEXT + " ASML -13"),
@@ -116,11 +118,35 @@ class ClearingRunTest {
         assertTrue(r.obligations().isEmpty());
         assertEquals("COMPLETE", status(DAY));
         // Broker B has no rows at all: it rolls forward from zero.
-        assertEquals(List.of(account(BROKER_A) + " 7", account(BROKER_B) + " 0"),
+        assertEquals(List.of(account(DEMO) + " 0", account(BROKER_A) + " 7", account(BROKER_B) + " 0"),
                 rows("SELECT account_id, cash FROM account_balance WHERE business_date = " + NEXT + " ORDER BY account_id"));
         assertEquals(List.of(account(BROKER_A) + " ASML 3"),
                 rows("SELECT account_id, symbol, quantity FROM account_position WHERE business_date = " + NEXT));
         assertEquals(List.of("ASML -2"), rows("SELECT symbol, quantity FROM house_position WHERE business_date = " + NEXT));
+    }
+
+    /**
+     * CREDO Demo (V15) is an external account that has never traded and has no rows. Each run completes, and writes
+     * it exactly one cash row of 0 for the next date and no position row, every date.
+     */
+    @Test
+    void theDemoAccountWithNoTradesClearsToOneZeroCashRowEachDate() throws SQLException {
+        int after = NEXT + 1;
+        seed.fill(DAY, PX, 2L, "BUY", HOUSE, HOUSE);
+        seed.close(DAY);
+        seed.caughtUp();
+        assertEquals(ClearingStore.Kind.COMPLETED, clear(DAY).kind());
+        assertEquals("COMPLETE", status(DAY));
+        seed.accepted(NEXT);
+        seed.close(NEXT);
+        seed.caughtUp();
+        assertEquals(ClearingStore.Kind.COMPLETED, clear(NEXT).kind());
+        assertEquals("COMPLETE", status(NEXT));
+        assertEquals(List.of(account(DEMO) + " " + NEXT + " 0", account(DEMO) + " " + after + " 0"),
+                rows("SELECT * FROM account_balance ORDER BY business_date"));
+        assertEquals("0", TestDatabase.queryOne("SELECT count(*) FROM account_position"));
+        assertEquals("0", TestDatabase.queryOne("SELECT count(*) FROM clearing_obligation WHERE participant_id = " + DEMO));
+        assertEquals("0", TestDatabase.queryOne("SELECT count(*) FROM ledger_entry"), "clearing writes no ledger until P24-6");
     }
 
     @Test
@@ -133,7 +159,7 @@ class ClearingRunTest {
         seed.close(DAY);
         seed.caughtUp();
         clear(DAY);
-        assertEquals(List.of(account(BROKER_A) + " " + (200L - PX), account(BROKER_B) + " " + PX),
+        assertEquals(List.of(account(DEMO) + " 0", account(BROKER_A) + " " + (200L - PX), account(BROKER_B) + " " + PX),
                 rows("SELECT account_id, cash FROM account_balance WHERE business_date = " + NEXT + " ORDER BY account_id"));
         assertEquals(List.of(account(BROKER_A) + " 10", account(BROKER_B) + " -1"),
                 rows("SELECT account_id, quantity FROM account_position WHERE business_date = " + NEXT + " ORDER BY account_id"));
@@ -246,7 +272,12 @@ class ClearingRunTest {
 
     @Test
     void anExternalParticipantWithoutAnAccountStops() {
-        TestDatabase.execute("INSERT INTO participant VALUES (4, 'No account', 'EXTERNAL')");
+        String insert = "INSERT INTO participant (participant_id, name, participant_type, kind, access_type, status,"
+                + " created_ts) VALUES (4, 'No account', 'EXTERNAL', 'FIRM', 'MEMBER', 'ACTIVE', 0)";
+        // The schema refuses this at commit since V11; clearing keeps its own check behind it.
+        assertThrows(IllegalStateException.class, () -> TestDatabase.execute(insert));
+        TestDatabase.execute("ALTER TABLE participant DISABLE TRIGGER participant_rules");
+        TestDatabase.execute(insert);
         seed.fill(DAY, PX, 1L, "BUY", 4L, HOUSE);
         seed.close(DAY);
         seed.caughtUp();
@@ -255,6 +286,10 @@ class ClearingRunTest {
 
     @Test
     void anInternalParticipantWithAnAccountStops() {
+        // The schema refuses this at commit since V11; clearing keeps its own check behind it.
+        assertThrows(IllegalStateException.class,
+                () -> TestDatabase.execute("INSERT INTO account (participant_id) VALUES (1)"));
+        TestDatabase.execute("ALTER TABLE account DISABLE TRIGGER account_participant_rules");
         TestDatabase.execute("INSERT INTO account (participant_id) VALUES (1)");
         seed.close(DAY);
         seed.caughtUp();

@@ -100,7 +100,10 @@ class ClearingVenueTest {
                 // Participant 1 on both sides: zero net, zero cash, and the house rolls forward flat.
                 assertEquals(List.of(DAY + " 1 ASML 5 5 0 0"), rows("SELECT * FROM clearing_obligation"));
                 assertEquals(List.of(NEXT + " ASML 0"), rows("SELECT * FROM house_position"));
-                assertEquals("0", TestDatabase.queryOne("SELECT count(*) FROM account_balance"));
+                // The only external account is CREDO Demo's (V15): no trades, so one zero cash row and no positions.
+                assertEquals(List.of("2 " + NEXT + " 0"), rows("SELECT a.participant_id, b.business_date, b.cash"
+                        + " FROM account_balance b JOIN account a ON a.account_id = b.account_id"));
+                assertEquals("0", TestDatabase.queryOne("SELECT count(*) FROM account_position"));
                 assertSame(clearing, venue.pipeline().clearing());
                 assertEquals("IDLE", clearing.state());
             } finally {

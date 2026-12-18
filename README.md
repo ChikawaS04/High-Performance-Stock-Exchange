@@ -40,6 +40,7 @@ scope.
 - [Wire protocol](#wire-protocol)
 - [/health](#health)
 - [/api](#api)
+- [/auth](#auth)
 - [The participant terminal](#the-participant-terminal)
 - [Performance](#performance)
 - [Design principles](#design-principles)
@@ -622,8 +623,8 @@ section is the overview.
 ### The stack
 
 - **Caddy**, native on the host (apt, systemd): TLS, HTTP/3, the `www` redirect, the static terminal from
-  `/var/www/directroute/current`, and exact-path reverse proxying of `/ws`, `/health`, `/api`, `/api/*` and
-  `/market/*` to the venue on `127.0.0.1:8080`. It sets no `trusted_proxies`, so it replaces any
+  `/var/www/directroute/current`, and exact-path reverse proxying of `/ws`, `/health`, `/api`, `/api/*`,
+  `/market/*` and `/auth/*` to the venue on `127.0.0.1:8080`. It sets no `trusted_proxies`, so it replaces any
   `X-Forwarded-For` a visitor sends.
 - **Docker Compose**, project `credo` in `/opt/credo`, four services from one settings file (`credo.env`, mode
   600; every key is in `deploy/credo.env.example`):
@@ -640,7 +641,7 @@ section is the overview.
 |-----|--------------|
 | `https://davidsexchange.com/` | the terminal (`/trading`, `/charts` and every React route fall back to `index.html`) |
 | `wss://davidsexchange.com/ws` | the venue's WebSocket |
-| `/health`, `/api/...`, `/market/ignition` | the venue's HTTP routes, same origin |
+| `/health`, `/api/...`, `/market/ignition`, `/auth/...` | the venue's HTTP routes, same origin |
 | `https://www.davidsexchange.com/` | a permanent redirect to the apex |
 
 ### Operating it
@@ -766,7 +767,7 @@ dumps. A restored dump can resume the Reporter only while the journal still hold
   from everyone else (P16-9 finding 3).
 - **A dropped frame is silent.** A NEW that is dropped gets no answer and stays PENDING in the blotter; a dropped
   reprice cancel ends through the terminal's reprice timeout (P16-9 finding 4).
-- **HTTP is not rate limited.** `/health`, `/api` and `/market` pass no bucket; the `/api` executor's BUSY answer
+- **HTTP is not rate limited, except `/auth`.** `/health`, `/api` and `/market` pass no bucket; the `/api` executor's BUSY answer
   bounds the database work and `/market/ignition` is cached (P16-9 finding 5).
 - **Every visitor is participant 1 and sees every execution.** EXEC is broadcast, so any visitor sees every fill
   and could cancel another visitor's order by guessing its ClOrdID. Per-participant routing in the external
@@ -1043,6 +1044,44 @@ epoch-aligned, half-open buckets, never mixing two business dates)
 | 500 | an arithmetic overflow, or anything unexpected |
 
 ---
+
+## /auth
+
+Authentication (Phase 24, P24-2), served only with a database; without one every `/auth` path is a 404. Until
+P24-3 nothing requires it: `AUTH_ENFORCED` (default false) is read and shown in `/health`, and the terminal still
+trades as participant 1.
+
+| Route | Does |
+|-------|------|
+| `GET /auth/session` | 200 `{kind, participant {id, name, kind, demo}, trader {id, displayName, role}}`, or 401 |
+| `POST /auth/login` `{email, password}` | 200 and the session cookie, or 401 `INVALID_CREDENTIALS` |
+| `POST /auth/logout` | 204, the session deleted and the cookie cleared |
+| `POST /auth/demo` | 200 and a session of the shared CREDO Demo participant, no password |
+| `POST /auth/setup` `{token, password}` | a trader link sets the password; an admin link sets the password and answers the TOTP seed once |
+| `GET /auth/admin/session` | 200 `{admin {id, displayName, email}}`, or 401 |
+| `POST /auth/admin/login` `{email, password, code}` | 200 and the admin cookie, or 401 `INVALID_CREDENTIALS` |
+| `POST /auth/admin/totp` `{token, code}` | completes admin enrolment and consumes the link |
+| `POST /auth/admin/logout` | 204 |
+
+- **Cookies.** `__Host-credo_session` and `__Host-credo_admin`: `Path=/; Secure; HttpOnly; SameSite=Strict`, with
+  `Max-Age` the absolute lifetime. The value is 32 random bytes; the database holds only its SHA-256. Every sign-in
+  mints a new token and deletes the session the request's cookie named (no fixation).
+- **CSRF.** A POST needs an `Origin` listed in `AUTH_ALLOWED_ORIGINS` (a missing one is refused) and
+  `Content-Type: application/json`; otherwise 403. Bodies above 4 KiB are 413, other methods 405 with `Allow`.
+  Every answer is `Cache-Control: no-store`.
+- **Passwords.** Argon2id (Bouncy Castle, m=19456 KiB, t=2, p=1), stored as PHC strings, 12 to 128 characters.
+  An unknown email, a wrong password and a locked login give one answer after the same cost. After
+  `AUTH_LOCKOUT_FAILURES` failures a login locks for `AUTH_LOCKOUT_MS`.
+- **Admins** sign in with email, password and a TOTP code (RFC 6238, SHA-1, 6 digits, 30 s, one step either
+  side) in one step; a code's step is accepted once. Enrolment is one setup link in two steps: `/auth/setup` then
+  `/auth/admin/totp`, both inside the link's lifetime. The first admin comes from the `admin-bootstrap` one-shot
+  (`deploy/compose.yaml`), which writes its link to a 0600 file and prints only the path.
+- **Limits.** Every `/auth` request passes a venue-wide bucket (`AUTH_PUBLIC_RATE` a second); sign-in, setup and
+  enrolment a per-address bucket (`AUTH_LOGIN_RATE` a minute); sign-ins a per-email bucket (`AUTH_EMAIL_RATE` a
+  minute); `/auth/demo` a per-address bucket (`AUTH_DEMO_RATE_PER_HOUR`). Refusals are 429 with `Retry-After`. The
+  work runs on its own executor (2 threads, 16 pending, 503 `BUSY` beyond) with two read-write connections.
+- **/health** gains `auth`: `enforced` and counts of sign-ins, admin sign-ins, lockouts, rate-limited requests,
+  demo sessions and busy refusals. No email, token or address.
 
 ## The participant terminal
 

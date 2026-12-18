@@ -6,6 +6,7 @@ import db.DatabaseReferenceSource;
 import engine.MatchingEngine;
 import gateway.OrderGateway;
 import http.ApiService;
+import http.AuthRoutes;
 import journal.JournaledPipeline;
 import market.IgnitionService;
 import market.MarketDataService;
@@ -89,6 +90,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * a closed day, and nets and rolls that day forward once every execution up to the close is applied.
  * The read-only {@code /api} reports (P15-12) run on their own executor with their own connections,
  * never on an event loop; without {@code DB_URL} the server answers all of {@code /api} with 404.
+ * The {@code /auth} routes (P24-2) run the same way on their own executor with read-write connections;
+ * without {@code DB_URL} they are a 404 too.
  *
  * <p><b>Ignition price (P16-3).</b> With {@code ALPACA_KEY_ID} and {@code ALPACA_SECRET_KEY} set,
  * {@code GET /market/ignition} serves the session symbol's market open, fetched from Alpaca on its own
@@ -194,6 +197,8 @@ public final class Main {
         // The pipeline is what GET /health reports (P15-7). With a database, /api serves the reports (P15-12);
         // the server owns the api and closes it when it stops.
         ApiService api = config.dbUrl() == null ? null : ApiService.forVenue(config);
+        // With a database, /auth signs people in (P24-2); the server owns it and closes it when it stops.
+        AuthRoutes auth = config.dbUrl() == null ? null : AuthRoutes.forVenue(config);
         // With the Alpaca keys set, /market/ignition serves the market open (P16-3). Started now, so the
         // first terminal usually finds it cached; the server owns it and closes it when it stops.
         IgnitionService ignition = IgnitionService.forVenue(config);
@@ -202,7 +207,7 @@ public final class Main {
         }
         // The L3 channel (P23-2): the pipeline owns the builder; the server queues subscribe requests to it.
         WebSocketServer server = new WebSocketServer(config.port(), gateway, clock, resend, pipeline, api, ignition,
-                access, pipeline.l3Publisher());
+                access, pipeline.l3Publisher(), auth);
         WebSocketPublisher publisher = new WebSocketPublisher(server.getChannelGroup(), server.getBookFrameCache());
 
         // --- 4. Subscribers (must precede start). Independent consumers, each with its own

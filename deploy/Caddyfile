@@ -32,7 +32,7 @@ davidsexchange.com {
 	import private
 
 	# The venue: exact paths only (the router passes only the exact /ws).
-	@backend path /ws /health /api /api/* /market/*
+	@backend path /ws /health /api /api/* /market/* /auth/*
 	handle @backend {
 		reverse_proxy 127.0.0.1:8080
 	}

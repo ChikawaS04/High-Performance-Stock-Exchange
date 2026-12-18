@@ -11,19 +11,20 @@ import db.TestDatabase;
 final class ReportSeed {
 
     static final long HOUSE = 1L;
-    static final long BROKER_A = 2L;
-    static final long BROKER_B = 3L;
+    static final long BROKER_A = 901L;
+    static final long BROKER_B = 902L;
 
     private long inboundSeq;
     private long outboundSeq;
     private long tradeId;
 
-    /** Broker A and Broker B, external, with accounts 1 and 2; and a second instrument, NVDA. */
+    /** Broker A and Broker B, external, each with an account; and a second instrument, NVDA. */
     ReportSeed brokers() {
         TestDatabase.execute("INSERT INTO instrument VALUES ('NVDA', 1, 1, 10000)");
-        TestDatabase.execute("INSERT INTO participant VALUES (" + BROKER_A + ", 'Broker A', 'EXTERNAL'), ("
-                + BROKER_B + ", 'Broker B', 'EXTERNAL')");
-        TestDatabase.execute("INSERT INTO account (participant_id) VALUES (" + BROKER_A + "), (" + BROKER_B + ")");
+        TestDatabase.transaction("INSERT INTO participant (participant_id, name, participant_type, kind, access_type,"
+                + " status, created_ts) VALUES (" + BROKER_A + ", 'Broker A', 'EXTERNAL', 'FIRM', 'MEMBER', 'ACTIVE', 0), ("
+                + BROKER_B + ", 'Broker B', 'EXTERNAL', 'FIRM', 'MEMBER', 'ACTIVE', 0)",
+                "INSERT INTO account (participant_id) VALUES (" + BROKER_A + "), (" + BROKER_B + ")");
         return this;
     }
 

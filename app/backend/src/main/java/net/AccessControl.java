@@ -227,6 +227,21 @@ public final class AccessControl {
         return ClientKey.of(socketIp);
     }
 
+    /**
+     * Who an HTTP request's client is (P24-2, for the {@code /auth} limits), by the same rule as an upgrade: the
+     * socket address, or the rightmost {@code X-Forwarded-For} entry when the socket is the trusted proxy. Counts
+     * and logs nothing; a missing or malformed header from the proxy gives the proxy's own address.
+     */
+    String clientKeyText(SocketAddress remote, List<String> forwardedFor) {
+        InetAddress socketIp = remote instanceof InetSocketAddress isa ? isa.getAddress() : null;
+        if (socketIp == null) return ClientKey.UNKNOWN.toString();
+        if (trusted.contains(socketIp)) {
+            byte[] forwarded = ClientKey.rightmostForwardedFor(forwardedFor);
+            if (forwarded != null) return ClientKey.of(forwarded).toString();
+        }
+        return ClientKey.of(socketIp).toString();
+    }
+
     private void logRefused(long now, ClientKey key, String cap) {
         long held = refusedLog.occurrence(now);
         if (held >= 0) {

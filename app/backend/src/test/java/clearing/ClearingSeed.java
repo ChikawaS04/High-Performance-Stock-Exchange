@@ -17,8 +17,10 @@ import java.sql.Statement;
 final class ClearingSeed {
 
     static final long HOUSE = 1L;
-    static final long BROKER_A = 2L;
-    static final long BROKER_B = 3L;
+    /** CREDO Demo, seeded by V15: an external account with no rows, present in every clearing run. */
+    static final long DEMO = 2L;
+    static final long BROKER_A = 901L;
+    static final long BROKER_B = 902L;
 
     private long inboundSeq;
     private long outboundSeq;
@@ -26,9 +28,10 @@ final class ClearingSeed {
 
     /** Two external participants, each with an account. */
     ClearingSeed brokers() {
-        TestDatabase.execute("INSERT INTO participant VALUES (" + BROKER_A + ", 'Broker A', 'EXTERNAL'), ("
-                + BROKER_B + ", 'Broker B', 'EXTERNAL')");
-        TestDatabase.execute("INSERT INTO account (participant_id) VALUES (" + BROKER_A + "), (" + BROKER_B + ")");
+        TestDatabase.transaction("INSERT INTO participant (participant_id, name, participant_type, kind, access_type,"
+                + " status, created_ts) VALUES (" + BROKER_A + ", 'Broker A', 'EXTERNAL', 'FIRM', 'MEMBER', 'ACTIVE', 0), ("
+                + BROKER_B + ", 'Broker B', 'EXTERNAL', 'FIRM', 'MEMBER', 'ACTIVE', 0)",
+                "INSERT INTO account (participant_id) VALUES (" + BROKER_A + "), (" + BROKER_B + ")");
         return this;
     }
 

@@ -5,6 +5,8 @@
 #   migrate    apply pending Flyway migrations and exit (db.MigrateCommand)
 #   retention-once  one database retention pass against a scratch copy of the database, then exit
 #              (clearing.RetentionOnceCommand, P16-12; refuses any database not named *_bench or *_test)
+#   admin-bootstrap  create the first venue admin and write its setup link to a 0600 file (auth.AuthAdminCommand,
+#              P24-2); prints only the file's path
 #   bots       the five-bot simulation (participant.ParticipantSimMain); further arguments are
 #              passed to it as flags
 #
@@ -23,8 +25,9 @@ case "$mode" in
     migrate)  main="db.MigrateCommand" ;;
     bots)     main="participant.ParticipantSimMain" ;;
     retention-once) main="clearing.RetentionOnceCommand" ;;
+    admin-bootstrap) main="auth.AuthAdminCommand" ;;
     *)
-        echo "usage: entrypoint.sh exchange|migrate|retention-once|bots [bot flags...]; got '$mode'" >&2
+        echo "usage: entrypoint.sh exchange|migrate|retention-once|admin-bootstrap|bots [bot flags...]; got '$mode'" >&2
         exit 64
         ;;
 esac

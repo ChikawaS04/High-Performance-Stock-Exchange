@@ -26,6 +26,8 @@
         <!-- Phase 15 database (P15-9). -->
         <postgresql.version>42.7.14</postgresql.version>
         <flyway.version>13.10.3</flyway.version>
+        <!-- Phase 24 authentication (P24-2): Argon2id from Bouncy Castle, pure Java, no framework. -->
+        <bouncycastle.version>1.87</bouncycastle.version>
     </properties>
 
     <dependencies>
@@ -115,6 +117,14 @@
             <groupId>org.flywaydb</groupId>
             <artifactId>flyway-database-postgresql</artifactId>
             <version>${flyway.version}</version>
+        </dependency>
+
+        <!-- Phase 24 authentication (P24-2, D4): Argon2id password hashing (Argon2BytesGenerator). Used off the
+             event loop, on the auth executor only; TOTP is in house on javax.crypto. -->
+        <dependency>
+            <groupId>org.bouncycastle</groupId>
+            <artifactId>bcprov-jdk18on</artifactId>
+            <version>${bouncycastle.version}</version>
         </dependency>
     </dependencies>
 

@@ -123,6 +123,24 @@ services:
       ALPACA_KEY_ID: ${ALPACA_KEY_ID:-}
       ALPACA_SECRET_KEY: ${ALPACA_SECRET_KEY:-}
       ALPACA_DATA_URL: ${ALPACA_DATA_URL:-}
+      AUTH_ENFORCED: ${AUTH_ENFORCED:-}
+      AUTH_ALLOWED_ORIGINS: ${AUTH_ALLOWED_ORIGINS:-}
+      AUTH_SESSION_IDLE_MS: ${AUTH_SESSION_IDLE_MS:-}
+      AUTH_SESSION_MAX_MS: ${AUTH_SESSION_MAX_MS:-}
+      AUTH_ADMIN_IDLE_MS: ${AUTH_ADMIN_IDLE_MS:-}
+      AUTH_ADMIN_MAX_MS: ${AUTH_ADMIN_MAX_MS:-}
+      AUTH_DEMO_IDLE_MS: ${AUTH_DEMO_IDLE_MS:-}
+      AUTH_DEMO_MAX_MS: ${AUTH_DEMO_MAX_MS:-}
+      AUTH_DEMO_RATE_PER_HOUR: ${AUTH_DEMO_RATE_PER_HOUR:-}
+      AUTH_SETUP_LINK_TTL_MS: ${AUTH_SETUP_LINK_TTL_MS:-}
+      AUTH_LOGIN_RATE: ${AUTH_LOGIN_RATE:-}
+      AUTH_LOGIN_BURST: ${AUTH_LOGIN_BURST:-}
+      AUTH_EMAIL_RATE: ${AUTH_EMAIL_RATE:-}
+      AUTH_EMAIL_BURST: ${AUTH_EMAIL_BURST:-}
+      AUTH_PUBLIC_RATE: ${AUTH_PUBLIC_RATE:-}
+      AUTH_PUBLIC_BURST: ${AUTH_PUBLIC_BURST:-}
+      AUTH_LOCKOUT_FAILURES: ${AUTH_LOCKOUT_FAILURES:-}
+      AUTH_LOCKOUT_MS: ${AUTH_LOCKOUT_MS:-}
     healthcheck:
       test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/health"]
       interval: 10s
@@ -133,6 +151,27 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+    networks:
+      - credo
+
+  # One-shot, never started by `up` (profile tools): creates the first venue admin (P24-2). Run as david, so the
+  # 0600 link file it writes into the mounted directory is david's alone; it prints only the file's path:
+  #   install -d -m 700 /srv/credo/bootstrap
+  #   docker compose --env-file credo.env run --rm --no-deps --user "$(id -u):$(id -g)" \
+  #       -v /srv/credo/bootstrap:/out admin-bootstrap --email <email> --out /out/admin-setup-link
+  admin-bootstrap:
+    image: credo-exchange:${IMAGE_TAG:?set IMAGE_TAG in credo.env}
+    command: ["admin-bootstrap"]
+    profiles: ["tools"]
+    restart: "no"
+    mem_limit: 512m
+    environment:
+      JAVA_OPTS: ${MIGRATE_JAVA_OPTS:--Xmx256m}
+      DB_URL: ${DB_URL:?set DB_URL in credo.env}
+      DB_USER: ${DB_USER:?set DB_USER in credo.env}
+      DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in credo.env}
+      AUTH_ALLOWED_ORIGINS: ${AUTH_ALLOWED_ORIGINS:-}
+      AUTH_SETUP_LINK_TTL_MS: ${AUTH_SETUP_LINK_TTL_MS:-}
     networks:
       - credo
 

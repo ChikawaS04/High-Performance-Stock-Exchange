@@ -21,8 +21,9 @@ function backendUrl(value: string | undefined): string {
 }
 
 // Development mirrors production (P16-4, D10): the terminal talks only to same-origin paths, and the
-// dev server forwards /ws (WebSocket upgrades included), /api, /health and /market to the venue, the
-// way Caddy does in production. Only EXCHANGE_-prefixed variables are loaded (from the shell or
+// dev server forwards /ws (WebSocket upgrades included), /api, /health, /market and /auth to the venue,
+// the way Caddy does in production. The proxy keeps the browser's Origin (no changeOrigin), which the
+// venue checks on every /auth POST against AUTH_ALLOWED_ORIGINS (default http://localhost:5173). Only EXCHANGE_-prefixed variables are loaded (from the shell or
 // .env.local); none of them is VITE_-prefixed, so none reaches the client bundle. No credential is
 // loaded here: the venue fetches the ignition price itself (P16-3).
 export default defineConfig(({ mode }) => {
@@ -37,6 +38,7 @@ export default defineConfig(({ mode }) => {
                 '/api': { target },
                 '/health': { target },
                 '/market': { target },
+                '/auth': { target },
             },
         },
         test: {

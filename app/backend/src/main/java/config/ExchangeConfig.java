@@ -11,6 +11,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
 
+import auth.AuthSettings;
 import event.BookSnapshotEvent;
 import io.netty.util.NetUtil;
 
@@ -84,6 +85,29 @@ public final class ExchangeConfig {
     public static final String RESEND_PUBLIC_MAX_EVENTS      = "RESEND_PUBLIC_MAX_EVENTS";
     /** BOOK depth (P22-5, D6): levels per side each snapshot slot holds and every BOOK frame carries at most. */
     public static final String BOOK_DEPTH_LEVELS             = "BOOK_DEPTH_LEVELS";
+    // Authentication (P24-2). Durations in milliseconds. Every key blank means its default.
+    public static final String AUTH_ENFORCED             = "AUTH_ENFORCED";
+    public static final String AUTH_ALLOWED_ORIGINS      = "AUTH_ALLOWED_ORIGINS";
+    public static final String AUTH_SESSION_IDLE_MS      = "AUTH_SESSION_IDLE_MS";
+    public static final String AUTH_SESSION_MAX_MS       = "AUTH_SESSION_MAX_MS";
+    public static final String AUTH_ADMIN_IDLE_MS        = "AUTH_ADMIN_IDLE_MS";
+    public static final String AUTH_ADMIN_MAX_MS         = "AUTH_ADMIN_MAX_MS";
+    public static final String AUTH_DEMO_IDLE_MS         = "AUTH_DEMO_IDLE_MS";
+    public static final String AUTH_DEMO_MAX_MS          = "AUTH_DEMO_MAX_MS";
+    /** Demo sessions per client address an hour. */
+    public static final String AUTH_DEMO_RATE_PER_HOUR   = "AUTH_DEMO_RATE_PER_HOUR";
+    public static final String AUTH_SETUP_LINK_TTL_MS    = "AUTH_SETUP_LINK_TTL_MS";
+    /** Credential checks (sign-in, setup, enrolment) per client address a minute, and their burst. */
+    public static final String AUTH_LOGIN_RATE           = "AUTH_LOGIN_RATE";
+    public static final String AUTH_LOGIN_BURST          = "AUTH_LOGIN_BURST";
+    /** Sign-ins per email a minute, and their burst. */
+    public static final String AUTH_EMAIL_RATE           = "AUTH_EMAIL_RATE";
+    public static final String AUTH_EMAIL_BURST          = "AUTH_EMAIL_BURST";
+    /** Every /auth request venue-wide, a second, and the burst. */
+    public static final String AUTH_PUBLIC_RATE          = "AUTH_PUBLIC_RATE";
+    public static final String AUTH_PUBLIC_BURST         = "AUTH_PUBLIC_BURST";
+    public static final String AUTH_LOCKOUT_FAILURES     = "AUTH_LOCKOUT_FAILURES";
+    public static final String AUTH_LOCKOUT_MS           = "AUTH_LOCKOUT_MS";
     // Session reference data (P15-8). With DB_URL set, the database supplies all but the symbol, which names its row.
     public static final String SESSION_SYMBOL        = "SESSION_SYMBOL";
     public static final String SESSION_TICK_SIZE      = "SESSION_TICK_SIZE";
@@ -256,6 +280,7 @@ public final class ExchangeConfig {
     private final long    resendPublicIntervalMillis;
     private final int     resendPublicMaxEvents;
     private final int     bookDepthLevels;
+    private final AuthSettings authSettings;
 
     private ExchangeConfig(Map<String, String> env) {
         this.port                 = intValue(env, EXCHANGE_PORT, DEFAULT_PORT, 1, 65_535);
@@ -321,6 +346,7 @@ public final class ExchangeConfig {
                 1, 10_000_000);
         this.bookDepthLevels      = intValue(env, BOOK_DEPTH_LEVELS, DEFAULT_BOOK_DEPTH_LEVELS,
                 MIN_BOOK_DEPTH_LEVELS, MAX_BOOK_DEPTH_LEVELS);
+        this.authSettings = authValue(env);
         for (String address : wsExemptAddresses) {
             if (wsTrustedProxies.contains(address)) {
                 // A connection from the trusted proxy carries any client's traffic: exempting it would exempt everyone.
@@ -534,6 +560,9 @@ public final class ExchangeConfig {
     /** Levels per side a BOOK snapshot holds (P22-5); fixed at start-up, sizes every snapshot slot. */
     public int bookDepthLevels() { return bookDepthLevels; }
 
+    /** The {@code AUTH_*} settings (P24-2); holds no secret. */
+    public AuthSettings authSettings() { return authSettings; }
+
     @Override
     public String toString() {
         return "ExchangeConfig{port=" + port
@@ -582,6 +611,8 @@ public final class ExchangeConfig {
                 + ", resendPublicIntervalMillis=" + resendPublicIntervalMillis
                 + ", resendPublicMaxEvents=" + resendPublicMaxEvents
                 + ", bookDepthLevels=" + bookDepthLevels
+                + ", authEnforced=" + authSettings.enforced()
+                + ", authAllowedOrigins=" + authSettings.allowedOrigins()
                 + '}';
     }
 
@@ -728,6 +759,66 @@ public final class ExchangeConfig {
         }
         return List.copyOf(out);
     }
+
+    private static final long MS = 1_000_000L;
+
+    /** The {@code AUTH_*} keys (P24-2), each blank meaning the {@link AuthSettings#defaults()} value. */
+    private static AuthSettings authValue(Map<String, String> env) {
+        AuthSettings d = AuthSettings.defaults();
+        long day = 86_400_000L;
+        return new AuthSettings(
+                booleanValue(env, AUTH_ENFORCED, d.enforced()),
+                originListValue(env, AUTH_ALLOWED_ORIGINS, d.allowedOrigins()),
+                msValue(env, AUTH_SESSION_IDLE_MS, d.sessionIdleNanos(), 30 * day),
+                msValue(env, AUTH_SESSION_MAX_MS, d.sessionMaxNanos(), 30 * day),
+                msValue(env, AUTH_ADMIN_IDLE_MS, d.adminIdleNanos(), day),
+                msValue(env, AUTH_ADMIN_MAX_MS, d.adminMaxNanos(), day),
+                msValue(env, AUTH_DEMO_IDLE_MS, d.demoIdleNanos(), day),
+                msValue(env, AUTH_DEMO_MAX_MS, d.demoMaxNanos(), day),
+                intValue(env, AUTH_DEMO_RATE_PER_HOUR, d.demoPerHour(), 1, 3_600),
+                msValue(env, AUTH_SETUP_LINK_TTL_MS, d.setupLinkTtlNanos(), 30 * day),
+                intValue(env, AUTH_LOGIN_RATE, d.loginPerMinute(), 1, 60_000),
+                intValue(env, AUTH_LOGIN_BURST, d.loginBurst(), 1, 10_000),
+                intValue(env, AUTH_EMAIL_RATE, d.emailPerMinute(), 1, 60_000),
+                intValue(env, AUTH_EMAIL_BURST, d.emailBurst(), 1, 10_000),
+                intValue(env, AUTH_PUBLIC_RATE, d.publicPerSecond(), 1, 1_000_000),
+                intValue(env, AUTH_PUBLIC_BURST, d.publicBurst(), 1, 1_000_000),
+                intValue(env, AUTH_LOCKOUT_FAILURES, d.lockoutFailures(), 1, 1_000),
+                msValue(env, AUTH_LOCKOUT_MS, d.lockoutNanos(), day));
+    }
+
+    /** A duration key in milliseconds, from 1 ms to {@code maxMs}, returned in nanoseconds. */
+    private static long msValue(Map<String, String> env, String name, long fallbackNanos, long maxMs) {
+        long ms = longValue(env, name, fallbackNanos / MS, 1L);
+        if (ms > maxMs) {
+            throw new IllegalArgumentException(name + " must be at most " + maxMs + ": " + ms);
+        }
+        return ms * MS;
+    }
+
+    /**
+     * A comma-separated list of exact origins (P24-2): {@code http} or {@code https}, a host, an optional port, and
+     * nothing after it (no path, no trailing slash), as a browser sends in {@code Origin}. Returned lower-cased.
+     */
+    private static List<String> originListValue(Map<String, String> env, String name, List<String> fallback) {
+        String value = raw(env, name);
+        if (value == null) return fallback;
+        List<String> out = new ArrayList<>();
+        for (String part : value.split(",")) {
+            String origin = part.trim().toLowerCase(Locale.ROOT);
+            if (origin.isEmpty()) continue;
+            if (!ORIGIN.matcher(origin).matches()) {
+                throw new IllegalArgumentException(name + " must list origins such as https://example.com "
+                        + "(a scheme, a host, an optional port, no path): " + origin);
+            }
+            if (!out.contains(origin)) out.add(origin);
+        }
+        if (out.isEmpty()) throw new IllegalArgumentException(name + " lists no origin");
+        return List.copyOf(out);
+    }
+
+    private static final Pattern ORIGIN =
+            Pattern.compile("^https?://[a-z0-9.\\-]+(:[0-9]{1,5})?$");
 
     private static boolean booleanValue(Map<String, String> env, String name, boolean fallback) {
         String value = raw(env, name);

@@ -3,6 +3,7 @@ package net;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import gateway.OrderGateway;
 import http.ApiHandler;
+import http.AuthHandler;
 import market.IgnitionService;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.channel.Channel;
@@ -84,6 +85,9 @@ public final class WebSocketServer {
     /** The public access limits (P16-9); null when this server applies none. */
     private final AccessControl access;
 
+    /** The {@code /auth} routes (P24-2); null when this server serves none. Closed by {@link #stop()}. */
+    private final AuthHandler auth;
+
     /** L3_SUBSCRIBE / L3_UNSUBSCRIBE (P23-2): the worker-side gate in front of the L3 publisher. */
     private final L3Requests l3Requests;
 
@@ -149,6 +153,18 @@ public final class WebSocketServer {
     public WebSocketServer(int port, OrderGateway gateway, LongSupplier clock, ResendService resend,
                            VenueStatus status, ApiHandler api, IgnitionService ignition, AccessControl access,
                            L3Publisher l3) {
+        this(port, gateway, clock, resend, status, api, ignition, access, l3, null);
+    }
+
+    /**
+     * @param l3   the L3 channel, as in the nine-argument constructor
+     * @param auth the {@code /auth} routes (P24-2); null means this server answers all of {@code /auth} with 404.
+     *             The server owns it from here and closes it in {@link #stop()}, with the api
+     */
+    public WebSocketServer(int port, OrderGateway gateway, LongSupplier clock, ResendService resend,
+                           VenueStatus status, ApiHandler api, IgnitionService ignition, AccessControl access,
+                           L3Publisher l3, AuthHandler auth) {
+        this.auth = auth;
         this.l3Requests = new L3Requests(l3);
         this.access = access;
         this.port = port;
@@ -221,7 +237,7 @@ public final class WebSocketServer {
                         // every other path end here.
                         ChannelAccess channelAccess = access == null ? null : new ChannelAccess();
                         p.addLast(new HttpRouter(WEBSOCKET_PATH, status, objectMapper, api, ignition, access,
-                                channelAccess, resend));
+                                channelAccess, resend, auth));
                         if (access != null) {
                             // Ahead of the protocol handler (and the UTF-8 validator Netty puts directly before
                             // it), so every frame, pings and garbage included, is metered before anything acts.
@@ -255,6 +271,9 @@ public final class WebSocketServer {
         }
         if (api != null) {
             api.close();      // no more /api reads; an answer still in flight is dropped with its channel
+        }
+        if (auth != null) {
+            auth.close();     // no more /auth work; an answer still in flight is dropped with its channel
         }
         if (ignition != null) {
             ignition.close(); // no more upstream calls
