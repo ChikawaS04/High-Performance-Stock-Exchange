@@ -88,13 +88,15 @@ image_label() {
 # The rollback command for a tag, with --force when the tag is below the compatibility floor (credo-lib.sh).
 rollback_cmd() {
     credo_rollback_hint "$HISTORY" "$1" "$(image_label "$1" credo.flyway)" "$(image_label "$1" credo.snapshot)" \
-        "$(image_label "$1" credo.journal)"
+        "$(image_label "$1" credo.journal)" "$(image_label "$1" credo.ownership)"
 }
 
-# The owner warning for a rollback to a tag, as a line of its own; nothing when it does not apply.
+# The owner warnings for a rollback to a tag, each a line of its own; nothing when they do not apply.
 rollback_warning() {
     local w
     w=$(credo_owner_warning "$HISTORY" "$(image_label "$1" credo.journal)")
+    [ -z "$w" ] || say "$w"
+    w=$(credo_ownership_warning "$HISTORY" "$(image_label "$1" credo.ownership)")
     [ -z "$w" ] || say "$w"
 }
 
@@ -112,9 +114,9 @@ take_deploy_lock() {
     refuse_during_bench
 }
 
-history_add() {   # tag status flyway snapshot journal
-    printf '%s %s %s flyway=%s snapshot=%s journal=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$2" "${3:-0}" "${4:-0}" \
-        "${5:-1}" >> "$HISTORY"
+history_add() {   # tag status flyway snapshot journal ownership
+    printf '%s %s %s flyway=%s snapshot=%s journal=%s ownership=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$2" \
+        "${3:-0}" "${4:-0}" "${5:-1}" "${6:-0}" >> "$HISTORY"
 }
 
 set_image_tag() {
@@ -231,12 +233,13 @@ cmd_deploy() {
     check_env_file
     docker image inspect "credo-exchange:$tag" > /dev/null 2>&1 \
         || die "image credo-exchange:$tag is not on the server$( [ "$rollback" -eq 1 ] && echo " (pruned?); deploy that commit again without --tag")"
-    local sha flyway snapshot journal
+    local sha flyway snapshot journal ownership
     sha=$(image_label "$tag" credo.sha)
     [ "${sha:0:12}" = "$tag" ] || die "image credo-exchange:$tag carries credo.sha '${sha:-none}', not a sha starting $tag"
     flyway=$(image_label "$tag" credo.flyway); flyway=${flyway:-0}
     snapshot=$(image_label "$tag" credo.snapshot); snapshot=${snapshot:-0}
     journal=$(image_label "$tag" credo.journal); journal=${journal:-1}   # no label: from before P24-3
+    ownership=$(image_label "$tag" credo.ownership); ownership=${ownership:-0}   # no label: from before P24-4
     local bundle="$CREDO_DIR/bundles/$tag"
     if [ "$rollback" -eq 1 ]; then
         [ -d "$bundle" ] || die "no bundle for $tag on the server (pruned?); deploy that commit again without --tag"
@@ -246,20 +249,33 @@ cmd_deploy() {
         [ -n "$stage" ] && [ -d "$stage" ] || die "--stage <dir> is required for a deploy"
         check_env_keys "$stage/bundle/credo.env.example"
     fi
-    if credo_below_floor "$HISTORY" "$flyway" "$snapshot" "$journal"; then
-        local fl fl_tag sn sn_tag jn jn_tag
+    if credo_below_floor "$HISTORY" "$flyway" "$snapshot" "$journal" "$ownership"; then
+        local fl fl_tag sn sn_tag jn jn_tag ow ow_tag
         read -r fl fl_tag < <(credo_floor_of "$HISTORY" flyway)
         read -r sn sn_tag < <(credo_floor_of "$HISTORY" snapshot)
         read -r jn jn_tag < <(credo_floor_of "$HISTORY" journal 1)
-        local why="credo-exchange:$tag has migrations to V$flyway, snapshot schema $snapshot and journal schema $journal,"
+        read -r ow ow_tag < <(credo_floor_of "$HISTORY" ownership)
+        local why="credo-exchange:$tag has migrations to V$flyway, snapshot schema $snapshot, journal schema $journal"
+        why="$why and ownership $ownership,"
         why="$why below the floor (V$fl set by $fl_tag, snapshot schema $sn set by $sn_tag, journal schema $jn set by"
-        why="$why $jn_tag). A migration, a newer snapshot or a newer journal cannot be undone: the older image would run"
-        why="$why on a newer schema"
+        why="$why $jn_tag, ownership $ow set by $ow_tag). A migration, a newer snapshot or a newer journal cannot"
+        why="$why be undone: the older image would run on a newer schema"
         rollback_warning "$tag"
-        # P24-3: once trading is signed in, this is not a floor --force may step under.
-        if credo_below_owners "$HISTORY" "$journal" && credo_auth_enforced; then
-            local does="credo-exchange:$tag gives every order and trade it replays, whoever owns it, to participant 1."
-            does="$does Once it writes a snapshot that is permanent: a later deploy forward does not give them back"
+        # P24-3, P24-4: once trading is signed in, these are not floors --force may step under.
+        local does=""
+        if credo_auth_enforced; then
+            if credo_below_owners "$HISTORY" "$journal"; then
+                does="credo-exchange:$tag gives every order and trade it replays, whoever owns it, to participant 1."
+                does="$does Once it writes a snapshot that is permanent: a later deploy forward does not give them back"
+            fi
+            if credo_below_ownership "$HISTORY" "$ownership"; then
+                does="${does:+$does. }credo-exchange:$tag does not keep participants apart: it sends every execution to"
+                does="$does every connection, lets any participant cancel any order, and finds an order by its ClOrdID"
+                does="$does alone. It refuses a snapshot in which two participants use one ClOrdID, then replays the"
+                does="$does journal from further back and rejects the second of those orders"
+            fi
+        fi
+        if [ -n "$does" ]; then
             [ "$reassign" -eq 1 ] || die "$does. --force alone does not override this; only --force --force-reassign-owners does"
             say "WARN $does. Going ahead because of --force-reassign-owners"
         fi
@@ -295,7 +311,7 @@ cmd_deploy() {
     credo_compose stop exchange
 
     # S5, S6: one deadline over compose up and the /health wait.
-    history_add "$tag" attempt "$flyway" "$snapshot" "$journal"
+    history_add "$tag" attempt "$flyway" "$snapshot" "$journal" "$ownership"
     local start remaining ok=0 rc=0 why=""
     start=$(date +%s)
     say "compose up (bound $bound s)"
@@ -316,7 +332,7 @@ cmd_deploy() {
         fi
     fi
     if [ "$ok" -ne 1 ]; then
-        history_add "$tag" failed "$flyway" "$snapshot" "$journal"
+        history_add "$tag" failed "$flyway" "$snapshot" "$journal" "$ownership"
         echo
         say "FAILED: credo-exchange:$tag: $why"
         credo_compose ps --format 'table {{.Service}}\t{{.State}}\t{{.Status}}' || true
@@ -341,7 +357,7 @@ cmd_deploy() {
     say "current -> $(readlink "$CREDO_WEB_DIR/current")"
 
     # S8: history, pruning, the previous tag.
-    history_add "$tag" ok "$flyway" "$snapshot" "$journal"
+    history_add "$tag" ok "$flyway" "$snapshot" "$journal" "$ownership"
     prune "$tag" "$previous"
     if [ -n "$stage" ] && [ -d "$stage" ]; then rm -rf "$stage"; fi
     echo

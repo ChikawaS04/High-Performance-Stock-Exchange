@@ -41,6 +41,15 @@ final class ChannelRegistry {
     /** Who a channel acts for; set at its upgrade, replaced by {@link Identity#PUBLIC} when it is being closed. */
     static final AttributeKey<Identity> IDENTITY = AttributeKey.valueOf("credo.identity");
 
+    /**
+     * The participant whose EXEC frames {@code channel} gets (P24-4); -1 for a signed-out channel, one that is
+     * being closed, or one whose upgrade is not complete. Any thread: the attribute is an atomic reference.
+     */
+    static long participantOf(Channel channel) {
+        Identity identity = channel.attr(IDENTITY).get();
+        return identity == null ? Identity.PUBLIC.participantId() : identity.participantId();
+    }
+
     static final int RECHECK_SECONDS = 30;
     /** In the range RFC 6455 leaves to applications. */
     static final int CLOSE_CODE = 4401;

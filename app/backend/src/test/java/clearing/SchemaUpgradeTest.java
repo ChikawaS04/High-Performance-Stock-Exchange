@@ -81,11 +81,13 @@ class SchemaUpgradeTest {
 
         new Migrator(TestDatabase.database(), true).run();
 
-        assertEquals("15", TestDatabase.queryOne("SELECT max(version::int) FROM flyway_schema_history WHERE success"));
+        assertEquals("16", TestDatabase.queryOne("SELECT max(version::int) FROM flyway_schema_history WHERE success"));
         List<List<String>> after = everyTable();
         for (int i = 0; i < TABLES.size(); i++) {
             List<String> expected = new ArrayList<>(before.get(i));
-            if (TABLES.get(i).contains("FROM participant")) {
+            if (TABLES.get(i).contains("FROM orders")) {
+                expected.replaceAll(row -> row + " null");   // V16: trader_id, unknown for every order before it
+            } else if (TABLES.get(i).contains("FROM participant")) {
                 expected.add("2 CREDO Demo EXTERNAL");
             } else if (TABLES.get(i).contains("FROM account ORDER")) {
                 expected.add(account(DEMO) + " " + DEMO);

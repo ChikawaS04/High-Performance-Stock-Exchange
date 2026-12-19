@@ -19,8 +19,6 @@ function entry(overrides: Partial<TapeEntry> = {}): TapeEntry {
         tradeId: 1,
         pricePx: 1500000,
         quantity: 10,
-        aggressorOrderId: 2,
-        passiveOrderId: 1,
         timestamp: 1_700_000_000_123_000_000,
         mine: false,
         ...overrides,

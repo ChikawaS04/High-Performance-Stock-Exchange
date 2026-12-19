@@ -25,7 +25,7 @@ class ReporterStoreTest {
     }
 
     private static ReporterBatch.OrderRow order(long seq, long id) {
-        return new ReporterBatch.OrderRow(seq, id, 1L, DAY, "ASML", "BUY", "LIMIT", "GTC", 1_000_000L, 10L, null, 5L);
+        return new ReporterBatch.OrderRow(seq, id, 1L, null, DAY, "ASML", "BUY", "LIMIT", "GTC", 1_000_000L, 10L, null, 5L);
     }
 
     private static ReporterBatch.ExecutionRow fillRow(long seq, Long orderSeq, Long passiveSeq, long tradeId) {

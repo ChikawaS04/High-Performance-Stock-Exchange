@@ -28,6 +28,7 @@ import org.slf4j.LoggerFactory;
 import java.net.InetSocketAddress;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
+import java.util.function.ToLongFunction;
 
 import publisher.L3Publisher;
 import util.BookFrameCache;
@@ -194,6 +195,14 @@ public final class WebSocketServer {
     /** Shared connected-client registry; P4-6's publisher writes execution/book frames to this. */
     public ChannelGroup getChannelGroup() {
         return channelGroup;
+    }
+
+    /**
+     * The participant a channel of {@link #getChannelGroup()} acts for now, 0 or less for none: how the
+     * publisher routes EXEC frames (P24-4). Any thread.
+     */
+    public ToLongFunction<Channel> participants() {
+        return ChannelRegistry::participantOf;
     }
 
     /**

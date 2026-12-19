@@ -2,12 +2,13 @@ import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 import { PriceChart } from "../src/components/PriceChart";
-import { initialState, reducer } from "../src/state/reducer";
+import { initialState } from "../src/state/reducer";
 import type { Action, AppState } from "../src/state/reducer";
 import type { ExecFrame } from "../src/protocol/messages";
 import { SETTING_KEYS } from "../src/settings/persist";
 import { resetLastFolders } from "../src/settings/chartSettingsTree";
 import { openFolder } from "./settingsFolders";
+import { venueReducer as reducer } from "./venueFrames";
 
 // P19-9: Bollinger bands.
 

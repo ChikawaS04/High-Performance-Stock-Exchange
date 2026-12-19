@@ -48,6 +48,11 @@ public interface ExecutionHistory {
     record Result(long lastSeq, long count, boolean stopped, long firstSeq, long scanned, long bytesRead,
                   long startPosition) {
 
+        /** This result with another {@code count}: a visitor that does not act on every event it is handed. */
+        public Result withCount(long count) {
+            return new Result(lastSeq, count, stopped, firstSeq, scanned, bytesRead, startPosition);
+        }
+
         /** A result that does not report the first seq. */
         public Result(long lastSeq, long count, boolean stopped) {
             this(lastSeq, count, stopped, 0L);

@@ -340,14 +340,14 @@ public final class MatchingEngineHandler
                     return;
                 }
                 // Accepted in either session state, so participants can always withdraw GTC orders.
-                // The event names the cancelled order's owner, which is not checked against the sender until P24-4.
-                Order cancelled = engine.cancel(event.originalOrderId);
-                if (cancelled == null) {
+                // Only the sender's own orders are looked at (P24-4, D9): another participant's order is refused
+                // exactly like an id that is not resting, so a cancel cannot probe for one.
+                if (!engine.cancelOrder(event.participantId, event.originalOrderId)) {
                     reject(event.originalOrderId, null);
                     return;
                 }
                 publish(ExecutionEventType.ORDER_CANCELLED, event.originalOrderId, NA, NA, NA, NA, NA, NA, null, NA, NA,
-                        cancelled.getParticipantID(), null, (int) NA);
+                        event.participantId, null, (int) NA);
                 releasePendingDelete();   // the L3 DELETE, now that its ORDER_CANCELLED has a seq
                 return;
             case SESSION_OPEN:
@@ -412,9 +412,9 @@ public final class MatchingEngineHandler
             return;
         }
 
-        // D3 (SRS §3.3): a NEW reusing the id of an order still resting is rejected before any
-        // Order is built, so the resting order stays fillable and cancellable.
-        if (engine.hasOpenOrder(event.orderId)) {
+        // D3 (SRS §3.3): a NEW reusing the id of an order its participant still has resting is rejected
+        // before any Order is built, so the resting order stays fillable and cancellable.
+        if (engine.hasOpenOrder(event.participantId, event.orderId)) {
             reject(event.orderId, null);
             return;
         }

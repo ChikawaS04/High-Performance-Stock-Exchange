@@ -47,8 +47,6 @@ function tapeEntry(tradeId: number, side: "BUY" | "SELL" | undefined): TapeEntry
         tradeId,
         pricePx: 1_500_000,
         quantity: 10,
-        aggressorOrderId: 2,
-        passiveOrderId: 1,
         timestamp: 1_700_000_000_000_000_000 + tradeId,
         mine: side !== undefined,
         aggressorSide: side,

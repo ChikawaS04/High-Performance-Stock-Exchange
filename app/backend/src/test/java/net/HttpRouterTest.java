@@ -561,7 +561,7 @@ class HttpRouterTest {
         api.now = OK_BODY;
         apiChannel(api);
         exchange(get("/api/trades?date=20261107&limit=5&limit=6")).release();
-        assertEquals(new ApiRequest("/api/trades", Map.of("date", List.of("20261107"), "limit", List.of("5", "6"))),
+        assertEquals(new ApiRequest("/api/trades", Map.of("date", List.of("20261107"), "limit", List.of("5", "6")), ApiRequest.SIGNED_OUT),
                 api.requests.get(0));
     }
 

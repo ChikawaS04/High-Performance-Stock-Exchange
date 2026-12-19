@@ -48,7 +48,7 @@ const ORDER: MyOrder = {
 };
 
 const TAPE: TapeEntry[] = [
-    { tradeId: 1, pricePx: 1_500_000, quantity: 5, aggressorOrderId: 9, passiveOrderId: 8, timestamp: 1, mine: false },
+    { tradeId: 1, pricePx: 1_500_000, quantity: 5, timestamp: 1, mine: false },
 ];
 
 describe("§11.5 dropdown lists escape their card", () => {

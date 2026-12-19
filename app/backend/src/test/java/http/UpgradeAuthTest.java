@@ -148,9 +148,10 @@ class UpgradeAuthTest {
             }
         });
         OrderGateway gateway = venue.gateway();
-        ResendService resend = new ResendService(venue.pipeline().outboundHistory(), new ExecutionFrames()::toJson);
+        ResendService resend = new ResendService(venue.pipeline().outboundHistory(), new ExecutionFrames());
         server = new WebSocketServer(0, gateway, () -> now, resend, venue.pipeline(), null, null, access, null, routes);
-        WebSocketPublisher publisher = new WebSocketPublisher(server.getChannelGroup(), server.getBookFrameCache());
+        WebSocketPublisher publisher = new WebSocketPublisher(server.getChannelGroup(), server.getBookFrameCache(),
+                server.participants());
         venue.outbound().handleEventsWith(publisher.executionHandler());
         venue.snapshots().handleEventsWith(publisher.snapshotHandler());
         VenueStartup.start(venue.config(), venue.pipeline(), server, gateway, JournaledVenue.CLOCK);
@@ -527,7 +528,7 @@ class UpgradeAuthTest {
 
     // ------------------------------------------------------------------ the wire
 
-    /** The owner is journaled and recorded, and never sent (routing is P24-4). */
+    /** The owner is journaled and recorded, and never sent. */
     @Test
     void theExecFrameDoesNotNameTheOwner() throws Exception {
         start(true);

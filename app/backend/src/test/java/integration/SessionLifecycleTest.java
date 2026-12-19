@@ -218,7 +218,7 @@ class SessionLifecycleTest {
             throws Exception {
         JournaledVenue venue = JournaledVenue.create(root);
         OrderGateway gateway = venue.gateway();
-        ResendService resend = new ResendService(venue.pipeline().outboundHistory(), new ExecutionFrames()::toJson);
+        ResendService resend = new ResendService(venue.pipeline().outboundHistory(), new ExecutionFrames());
         WebSocketServer server = new WebSocketServer(0, gateway, new EpochNanoClock(), resend, venue.pipeline());
         WebSocketPublisher publisher = new WebSocketPublisher(server.getChannelGroup(), server.getBookFrameCache());
         venue.outbound().handleEventsWith(publisher.executionHandler(), new TradeLogger());

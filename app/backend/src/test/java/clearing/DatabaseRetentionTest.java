@@ -298,16 +298,16 @@ class DatabaseRetentionTest {
         // As at the orders step of a real pass: the purged date's 60,000 orders, whose own audit and execution
         // rows are already gone, beside a kept date's 60,000 orders with 60,000 executions and audit rows that
         // reference them (and, on the passive side, a few of the purged date's).
-        TestDatabase.execute("INSERT INTO orders (inbound_seq, order_id, participant_id, business_date, symbol, side,"
+        TestDatabase.load("INSERT INTO orders (inbound_seq, order_id, participant_id, business_date, symbol, side,"
                 + " ord_type, time_in_force, limit_price, quantity, received_ts, status, cum_quantity, last_outbound_seq)"
                 + " SELECT 100 + g, g, 1, CASE WHEN g <= 60000 THEN " + D1 + " ELSE " + D2 + " END, 'ASML', 'BUY',"
                 + " 'LIMIT', 'GTC', 1000000, 5, g, 'FILLED', 5, 1000 + g FROM generate_series(1, 120000) g");
-        TestDatabase.execute("INSERT INTO executions (outbound_seq, event_type, order_inbound_seq, order_id,"
+        TestDatabase.load("INSERT INTO executions (outbound_seq, event_type, order_inbound_seq, order_id,"
                 + " passive_order_inbound_seq, remaining_quantity, business_date, event_ts)"
                 + " SELECT 200000 + g, 'ORDER_ACCEPTED', 60100 + g, g,"
                 + " CASE WHEN g % 1000 = 0 THEN 100 + g ELSE 60100 + g END, 5, " + D2 + ", g"
                 + " FROM generate_series(1, 60000) g");
-        TestDatabase.execute("INSERT INTO order_audit (stream, seq, order_inbound_seq, order_id, event, business_date,"
+        TestDatabase.load("INSERT INTO order_audit (stream, seq, order_inbound_seq, order_id, event, business_date,"
                 + " event_ts) SELECT 'IN', 1000 + g, 60100 + g, g, 'NEW_ORDER', " + D2 + ", g"
                 + " FROM generate_series(1, 60000) g");
         TestDatabase.execute("ANALYZE orders");
@@ -343,7 +343,7 @@ class DatabaseRetentionTest {
         Map<String, List<String>> params = new java.util.HashMap<>();
         for (int i = 0; i < pairs.length; i += 2) params.put(pairs[i], List.of(pairs[i + 1]));
         CompletableFuture<ApiResponse> later = new CompletableFuture<>();
-        ApiResponse now = api.handle(new ApiRequest(path, params), later::complete);
+        ApiResponse now = api.handle(new ApiRequest(path, params, ApiRequest.HOUSE), later::complete);
         return now != null ? now : later.get(10, TimeUnit.SECONDS);
     }
 

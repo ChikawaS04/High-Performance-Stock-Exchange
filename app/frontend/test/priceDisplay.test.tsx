@@ -26,7 +26,7 @@ const BOOK: BookState = {
 };
 
 function print(tradeId: number, pricePx: number): TapeEntry {
-    return { tradeId, pricePx, quantity: 1, aggressorOrderId: 9, passiveOrderId: 8, timestamp: tradeId, mine: false };
+    return { tradeId, pricePx, quantity: 1, timestamp: tradeId, mine: false };
 }
 
 describe("tape and header format the same move the same way (D1)", () => {

@@ -15,13 +15,26 @@ public class MatchingEngine implements BookView {
 
     private final TreeMap<Long, Deque<Order>> asks = new TreeMap<>();
 
-    private final Map<Long, Order> openOrders = new HashMap<>();
+    /** The participant of the overloads that name none, as in every command before P24-3: the house. */
+    private static final long HOUSE = 1L;
+
+    /** Every resting order by (participant, client order id) (P24-4, D9). */
+    private final OpenOrderIndex openOrders;
 
     /** Resting midpoint peg orders in FIFO order, outside the price maps (Phase 14 D9); one pool per side. */
     private final Deque<Order> pegBids = new ArrayDeque<>();
     private final Deque<Order> pegAsks = new ArrayDeque<>();
 
     private ExecutionListener executionListener = ExecutionListener.NO_OP;
+
+    public MatchingEngine() {
+        this(new OpenOrderIndex());
+    }
+
+    /** Seam: the allocation test measures this engine over another index. */
+    MatchingEngine(OpenOrderIndex openOrders) {
+        this.openOrders = openOrders;
+    }
 
     /** Told of every displayed-book change (P23-1); NO_OP unless an L3 consumer is wired. */
     private DisplayedBookListener displayedBookListener = DisplayedBookListener.NO_OP;
@@ -99,7 +112,7 @@ public class MatchingEngine implements BookView {
      * share one object graph. Called with the orders in restore order on a pristine engine, this
      * rebuilds identical queues and pools. Nothing is matched and nothing is reported.
      *
-     * @throws IllegalStateException if an open order already has this id, or if the order's type
+     * @throws IllegalStateException if its participant already has an open order with this id, or if the order's type
      *                               contradicts {@code pegged}
      */
     public void restoreResting(Order order, boolean pegged) {
@@ -107,8 +120,9 @@ public class MatchingEngine implements BookView {
             throw new IllegalStateException("Order " + order.getOrderID() + " of type " + order.getOrdType()
                     + " restored " + (pegged ? "into a peg pool" : "onto a lit level"));
         }
-        if (openOrders.putIfAbsent(order.getOrderID(), order) != null) {
-            throw new IllegalStateException("Duplicate resting order id " + order.getOrderID());
+        if (!openOrders.add(order)) {
+            throw new IllegalStateException("Duplicate resting order id " + order.getOrderID() + " of participant "
+                    + order.getParticipantID());
         }
         if (pegged) {
             ((order.getSide() == Side.BUY) ? pegBids : pegAsks).addLast(order);
@@ -125,12 +139,18 @@ public class MatchingEngine implements BookView {
     }
 
     /**
-     * True when {@code orderId} belongs to an order still resting on the book or in a peg pool.
-     * The handler checks this before building a NEW's Order, so a duplicate id is rejected without
-     * touching the resting order (D3, SRS §3.3).
+     * True when {@code participantId} has an order with id {@code orderId} still resting on the book or in
+     * a peg pool. The handler checks this before building a NEW's Order, so a duplicate id is rejected without
+     * touching the resting order (D3, SRS §3.3). Another participant's order with the same id does not count
+     * (P24-4, D9).
      */
+    public boolean hasOpenOrder(long participantId, long orderId) {
+        return openOrders.get(participantId, orderId) != null;
+    }
+
+    /** As {@link #hasOpenOrder(long, long)} for the house. */
     public boolean hasOpenOrder(long orderId) {
-        return openOrders.containsKey(orderId);
+        return hasOpenOrder(HOUSE, orderId);
     }
 
     /**
@@ -199,7 +219,7 @@ public class MatchingEngine implements BookView {
 
             if (askOrder.getQuantity() == 0) {
                 bestAskQueue.removeFirst();
-                openOrders.remove(askOrder.getOrderID());   // passive fully consumed — no longer cancellable
+                forget(askOrder);   // passive fully consumed: no longer cancellable
                 if (bestAskQueue.isEmpty()) {
                     asks.pollFirstEntry();
                 }
@@ -245,7 +265,7 @@ public class MatchingEngine implements BookView {
 
             if (bidOrder.getQuantity() == 0) {
                 bestBidQueue.removeFirst();
-                openOrders.remove(bidOrder.getOrderID());   // passive fully consumed — no longer cancellable
+                forget(bidOrder);   // passive fully consumed: no longer cancellable
                 if (bestBidQueue.isEmpty()) {
                     bids.pollFirstEntry();
                 }
@@ -430,7 +450,7 @@ public class MatchingEngine implements BookView {
 
             if (resting.getQuantity() == 0) {
                 pool.removeFirst();
-                openOrders.remove(resting.getOrderID());   // passive fully consumed — no longer cancellable
+                forget(resting);   // passive fully consumed: no longer cancellable
             }
         }
     }
@@ -445,7 +465,7 @@ public class MatchingEngine implements BookView {
     private void restPeg(Order order) {
         Deque<Order> pool = (order.getSide() == Side.BUY) ? pegBids : pegAsks;
         pool.addLast(order);
-        openOrders.put(order.getOrderID(), order);
+        remember(order);
         executionListener.onAccepted(order.getOrderID(), order.getSide(), order.getPrice(), order.getQuantity());
     }
 
@@ -456,7 +476,7 @@ public class MatchingEngine implements BookView {
      * side, creating a mid; a cancel can never create a mid, so it never needs this. The mid is
      * read once and is constant through the loop, because crossing pegs does not touch the lit
      * book. Neither crossing order is the incoming one, so the aggressor named in each fill is the
-     * later-arriving peg (greater timeStamp, ties broken by greater orderID; decision F): the order
+     * later-arriving peg (greater timeStamp, ties broken as in {@link #laterArrival}; decision F): the order
      * that waited longer provided the liquidity.
      */
     private void crossPegPools() {
@@ -489,42 +509,61 @@ public class MatchingEngine implements BookView {
 
             if (bid.getQuantity() == 0) {
                 pegBids.removeFirst();
-                openOrders.remove(bid.getOrderID());
+                forget(bid);
             }
             if (ask.getQuantity() == 0) {
                 pegAsks.removeFirst();
-                openOrders.remove(ask.getOrderID());
+                forget(ask);
             }
         }
     }
 
-    /** The later-arriving of two resting pegs: greater timeStamp, ties broken by greater orderID (decision F). */
+    /** An order that now rests: from here its participant can cancel it and cannot reuse its id. */
+    private void remember(Order order) {
+        if (!openOrders.add(order)) {
+            // The handler checks a NEW before building it, so only a direct caller can get here.
+            throw new IllegalStateException("Participant " + order.getParticipantID()
+                    + " already has an open order with id " + order.getOrderID());
+        }
+    }
+
+    /** An order that rests no more: no longer cancellable, and its id is free. */
+    private void forget(Order order) {
+        openOrders.remove(order.getParticipantID(), order.getOrderID());
+    }
+
+    /**
+     * The later-arriving of two resting pegs: greater timeStamp, ties broken by greater orderID (decision F), and
+     * two participants' equal ids by the greater public reference, the later NEW (P24-4). Ids were unique across
+     * the venue before, so the last rule decides nothing in an older journal.
+     */
     private static Order laterArrival(Order a, Order b) {
         if (a.getTimeStamp() != b.getTimeStamp()) {
             return (a.getTimeStamp() > b.getTimeStamp()) ? a : b;
         }
-        return (a.getOrderID() > b.getOrderID()) ? a : b;
+        if (a.getOrderID() != b.getOrderID()) {
+            return (a.getOrderID() > b.getOrderID()) ? a : b;
+        }
+        return (a.getPublicRef() > b.getPublicRef()) ? a : b;
     }
 
     private void addToBook(TreeMap<Long, Deque<Order>> book, Order order) {
         order.refreshDisplay();   // set the visible slice for the resting order (iceberg tip); no-op for a plain order
         book.computeIfAbsent(order.getPrice(), k -> new ArrayDeque<>()).addLast(order);
-        openOrders.put(order.getOrderID(), order);   // register resting order for O(1) cancel
+        remember(order);   // register resting order for O(1) cancel
     }
 
     /**
+     * Cancels the resting order {@code orderID} of {@code participantId}. Another participant's order is not
+     * found, exactly like an id that was never used (P24-4, D9).
+     *
      * @return true if a live resting order was found and cancelled; false for an
      *         unknown id or an order already fully filled. The outbound adapter
      *         maps this to ORDER_CANCELLED vs ORDER_REJECTED.
      */
-    public boolean cancelOrder(long orderID) {
-        return cancel(orderID) != null;
-    }
-
-    /** As {@link #cancelOrder}, returning the cancelled order so its owner can be reported (P24-3); null for none. */
-    Order cancel(long orderID) {
-        Order order = openOrders.remove(orderID);
-        if (order == null || order.getQuantity() == 0) return null;
+    public boolean cancelOrder(long participantId, long orderID) {
+        Order order = openOrders.remove(participantId, orderID);
+        if (order == null || order.getQuantity() == 0) return false;
 
         order.cancel();
 
@@ -543,7 +582,12 @@ public class MatchingEngine implements BookView {
             displayedBookListener.onDisplayedDelete(order.getPublicRef(), order.getSide(), order.getPrice(),
                     order.getVisibleQty());
         }
-        return order;
+        return true;
+    }
+
+    /** As {@link #cancelOrder(long, long)} for the house. */
+    public boolean cancelOrder(long orderID) {
+        return cancelOrder(HOUSE, orderID);
     }
 
     public void printBook() {

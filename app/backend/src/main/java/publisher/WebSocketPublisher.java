@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.lmax.disruptor.EventHandler;
 import event.BookSnapshotEvent;
 import event.ExecutionEvent;
+import io.netty.channel.Channel;
 import io.netty.channel.group.ChannelGroup;
 import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
 import org.slf4j.Logger;
@@ -14,14 +15,23 @@ import org.slf4j.LoggerFactory;
 
 import util.BookFrameCache;
 
+import java.util.function.ToLongFunction;
+
 /**
- * WebSocket fan-out publisher (SRS §3.5 / §3.6). Serves the two outbound streams to every
- * connected React client as typed JSON text frames:
+ * WebSocket fan-out publisher (SRS §3.5 / §3.6). Serves the two outbound streams to the
+ * connected clients as typed JSON text frames:
  *
  * <ul>
- *   <li>{@code EXEC} frames from {@link ExecutionEvent} on the outbound ring, and</li>
+ *   <li>{@code TRADE}, {@code SESSION} and {@code EXEC} frames from {@link ExecutionEvent} on the outbound ring, and</li>
  *   <li>{@code BOOK} frames from {@link BookSnapshotEvent} on the snapshot ring.</li>
  * </ul>
+ *
+ * <p><b>Routing (P24-4, D9).</b> TRADE, SESSION and BOOK go to every channel. An EXEC goes only to the channels
+ * of the participant it concerns, and each side of a trade gets its own ({@link ExecutionFrames} says what is in
+ * it). Who a channel acts for is asked per event, on this consumer thread, of {@code participants}: nothing is
+ * kept here, so a channel whose session ends stops receiving as soon as its identity is taken away. A fill's
+ * TRADE is written before its EXEC, and each channel gets frames in the order they are written. One connection
+ * therefore sees gaps in {@code seq}: a missing seq is an event that does not concern it.
  *
  * <p><b>Two roles, two objects (erasure).</b> A single class cannot implement both
  * {@code EventHandler<ExecutionEvent>} and {@code EventHandler<BookSnapshotEvent>} — the same
@@ -57,9 +67,15 @@ public final class WebSocketPublisher {
 
     private static final Logger log = LoggerFactory.getLogger(WebSocketPublisher.class);
 
+    /** The participant of every channel when nothing says otherwise: the house. */
+    private static final long HOUSE = 1L;
+
     private final ChannelGroup channelGroup;
     private final ObjectMapper mapper;
     private final ExecutionFrames executionFrames;
+
+    /** The participant each channel acts for; 0 or less for a channel that gets public frames only. */
+    private final ToLongFunction<Channel> participants;
 
     /** Shared latest-BOOK cache for snapshot-on-connect; null when unwired (test seam). */
     private final BookFrameCache bookCache;
@@ -68,18 +84,29 @@ public final class WebSocketPublisher {
     private final EventHandler<ExecutionEvent> executionHandler = this::onExecution;
     private final EventHandler<BookSnapshotEvent> snapshotHandler = this::onSnapshot;
 
-    /** Production entry point with no book cache: the publisher owns its own {@link ObjectMapper}. */
+    /** No book cache, and every channel is the house: for a venue without sign-in (tests). */
     public WebSocketPublisher(ChannelGroup channelGroup) {
         this(channelGroup, null, new ObjectMapper());
+    }
+
+    /**
+     * As {@link #WebSocketPublisher(ChannelGroup, BookFrameCache, ToLongFunction)} with every channel the house:
+     * for a venue without sign-in (tests).
+     */
+    public WebSocketPublisher(ChannelGroup channelGroup, BookFrameCache bookCache) {
+        this(channelGroup, bookCache, new ObjectMapper());
     }
 
     /**
      * Production entry point with the shared {@link BookFrameCache}: every BOOK frame this publisher
      * emits is also stashed in the cache so a newly connected client can be sent the current depth
      * on connect (see {@code net.WebSocketFrameHandler}).
+     *
+     * @param participants the participant a channel acts for, 0 or less for none; called on the consumer thread
      */
-    public WebSocketPublisher(ChannelGroup channelGroup, BookFrameCache bookCache) {
-        this(channelGroup, bookCache, new ObjectMapper());
+    public WebSocketPublisher(ChannelGroup channelGroup, BookFrameCache bookCache,
+                              ToLongFunction<Channel> participants) {
+        this(channelGroup, bookCache, new ObjectMapper(), participants);
     }
 
     /** Test / reuse seam: inject a shared, pre-configured {@link ObjectMapper}; no book cache. */
@@ -89,13 +116,19 @@ public final class WebSocketPublisher {
 
     /** Full seam: both the book cache and the mapper are injected. */
     WebSocketPublisher(ChannelGroup channelGroup, BookFrameCache bookCache, ObjectMapper mapper) {
+        this(channelGroup, bookCache, mapper, channel -> HOUSE);
+    }
+
+    WebSocketPublisher(ChannelGroup channelGroup, BookFrameCache bookCache, ObjectMapper mapper,
+                       ToLongFunction<Channel> participants) {
+        this.participants = participants;
         this.channelGroup = channelGroup;
         this.bookCache = bookCache;
         this.mapper = mapper;
         this.executionFrames = new ExecutionFrames(mapper);
     }
 
-    /** Register on the outbound (execution) ring — emits {@code EXEC} frames. */
+    /** Register on the outbound (execution) ring: emits {@code TRADE}, {@code SESSION} and {@code EXEC} frames. */
     public EventHandler<ExecutionEvent> executionHandler() {
         return executionHandler;
     }
@@ -111,15 +144,41 @@ public final class WebSocketPublisher {
         if (channelGroup.isEmpty()) {
             return; // no clients — skip serialization entirely
         }
-        final String json;
         try {
-            json = serializeExecution(event);
+            String everybody = executionFrames.publicJson(event);
+            if (everybody != null) {
+                channelGroup.writeAndFlush(new TextWebSocketFrame(everybody));
+            }
+            if (ExecutionFrames.isFill(event)) {
+                sendExec(event, event.aggressorParticipantId);
+                if (event.passiveParticipantId != event.aggressorParticipantId) {
+                    sendExec(event, event.passiveParticipantId);
+                }
+            } else {
+                sendExec(event, event.ownerParticipantId);
+            }
         } catch (RuntimeException ex) {
-            log.warn("EXEC serialization failed; dropping frame", ex);
-            return;
+            log.warn("Serialization of outbound seq {} failed; dropping its frames", event.seq, ex);
         }
-        channelGroup.writeAndFlush(new TextWebSocketFrame(json));
-        log.debug("dispatched EXEC frame to {} client(s)", channelGroup.size());
+    }
+
+    /** One EXEC to each channel of {@code participantId}, serialized only when there is one. */
+    private void sendExec(ExecutionEvent event, long participantId) {
+        if (participantId <= 0) return;   // a session event, or a reject that names nobody
+        TextWebSocketFrame frame = null;
+        try {
+            for (Channel channel : channelGroup) {
+                if (participants.applyAsLong(channel) != participantId) continue;
+                if (frame == null) {
+                    String json = executionFrames.execJson(event, participantId);
+                    if (json == null) return;
+                    frame = new TextWebSocketFrame(json);
+                }
+                channel.writeAndFlush(frame.retainedDuplicate());
+            }
+        } finally {
+            if (frame != null) frame.release();
+        }
     }
 
     private void onSnapshot(BookSnapshotEvent event, long sequence, boolean endOfBatch) {
@@ -152,7 +211,7 @@ public final class WebSocketPublisher {
 
     // --- serialization (package-private for direct unit testing) ------------------------
 
-    /** The EXEC frame, built by {@link ExecutionFrames} so RESEND sends the identical JSON (P15-6). */
+    /** The whole event's frame, as the house sees it; {@link ExecutionFrames} builds RESEND's too (P15-6). */
     String serializeExecution(ExecutionEvent e) {
         return executionFrames.toJson(e);
     }

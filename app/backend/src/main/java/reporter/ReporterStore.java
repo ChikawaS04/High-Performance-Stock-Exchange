@@ -36,17 +36,17 @@ final class ReporterStore {
             + " outbound_position, session_business_date, session_symbol, inbound_recording_id, inbound_recording_ts,"
             + " outbound_recording_id, outbound_recording_ts FROM reporter_checkpoint WHERE id = 1";
 
-    private static final String LOAD_OPEN = "SELECT inbound_seq, order_id, quantity, cum_quantity FROM orders"
+    private static final String LOAD_OPEN = "SELECT inbound_seq, participant_id, order_id, quantity, cum_quantity FROM orders"
             + " WHERE status IN ('OPEN', 'PARTIALLY_FILLED')";
 
-    private static final String LOAD_ORDER = "SELECT inbound_seq, order_id, quantity, cum_quantity FROM orders"
+    private static final String LOAD_ORDER = "SELECT inbound_seq, participant_id, order_id, quantity, cum_quantity FROM orders"
             + " WHERE inbound_seq = ?";
 
     private static final String MAX_EXECUTION = "SELECT max(outbound_seq) FROM executions";
 
     private static final String INSERT_ORDER = "INSERT INTO orders (inbound_seq, order_id, participant_id, business_date,"
-            + " symbol, side, ord_type, time_in_force, limit_price, quantity, display_quantity, received_ts)"
-            + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (inbound_seq) DO NOTHING";
+            + " symbol, side, ord_type, time_in_force, limit_price, quantity, display_quantity, received_ts,"
+            + " trader_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (inbound_seq) DO NOTHING";
 
     private static final String INSERT_EXECUTION = "INSERT INTO executions (outbound_seq, event_type, order_inbound_seq,"
             + " order_id, trade_id, price, filled_quantity, remaining_quantity, aggressor_order_id, passive_order_id,"
@@ -57,6 +57,8 @@ final class ReporterStore {
     private static final String FOREIGN_KEY_VIOLATION = "23503";
 
     private static final String PARTICIPANT_EXISTS = "SELECT 1 FROM participant WHERE participant_id = ?";
+
+    private static final String TRADER_EXISTS = "SELECT 1 FROM trader WHERE trader_id = ?";
 
     private static final String INSERT_AUDIT = "INSERT INTO order_audit (stream, seq, order_inbound_seq, order_id, event,"
             + " business_date, event_ts, price, quantity, remaining_quantity) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
@@ -153,7 +155,8 @@ final class ReporterStore {
     }
 
     private static EventAttributor.OpenOrder openOrder(ResultSet row) throws SQLException {
-        return new EventAttributor.OpenOrder(row.getLong(1), row.getLong(2), row.getLong(3), row.getLong(4));
+        return new EventAttributor.OpenOrder(row.getLong(1), row.getLong(2), row.getLong(3), row.getLong(4),
+                row.getLong(5));
     }
 
     /**
@@ -191,6 +194,7 @@ final class ReporterStore {
                 s.setLong(10, r.quantity());
                 setLong(s, 11, r.displayQuantity());
                 s.setLong(12, r.receivedTs());
+                setLong(s, 13, r.traderId());
                 s.addBatch();
             }
             s.executeBatch();
@@ -228,8 +232,8 @@ final class ReporterStore {
     }
 
     /**
-     * A refused foreign key, explained (P24-3): the first record that names a participant this database does not
-     * have, such as one restored from a backup older than the participant. The driver's error names neither the
+     * A refused foreign key, explained (P24-3): the first record that names a participant or a trader (P24-4) this
+     * database does not have, such as one restored from a backup older than the participant. The driver's error names neither the
      * seq nor, for a batch, which row it was. Runs only after a failure, so a batch that commits pays nothing.
      *
      * @return what to throw: {@code failure} itself when it is anything else
@@ -239,31 +243,36 @@ final class ReporterStore {
         if (!FOREIGN_KEY_VIOLATION.equals(failure.getSQLState())) return failure;
         connection.rollback();   // nothing of the batch stays, and the connection can be asked again
         for (ReporterBatch.OrderRow r : batch.orders) {
-            refuseUnknown(connection, r.participantId(), "Inbound seq " + r.inboundSeq() + " (NEW, order "
-                    + r.orderId() + ")", failure);
+            String record = "Inbound seq " + r.inboundSeq() + " (NEW, order " + r.orderId() + ")";
+            refuseUnknown(connection, "participant", r.participantId(), record, failure);
+            if (r.traderId() != null) {
+                refuseUnknown(connection, "trader", r.traderId(), record, failure);
+            }
         }
         for (ReporterBatch.ExecutionRow r : batch.executions) {
             String record = "Outbound seq " + r.outboundSeq() + " (" + r.eventType() + ", order " + r.orderId() + ")";
             if (r.aggressorParticipantId() != null) {
-                refuseUnknown(connection, r.aggressorParticipantId(), record, failure);
+                refuseUnknown(connection, "participant", r.aggressorParticipantId(), record, failure);
             }
             if (r.passiveParticipantId() != null) {
-                refuseUnknown(connection, r.passiveParticipantId(), record, failure);
+                refuseUnknown(connection, "participant", r.passiveParticipantId(), record, failure);
             }
         }
         return failure;
     }
 
-    private static void refuseUnknown(Connection connection, long participantId, String record, SQLException failure)
+    /** @param who {@code participant} or {@code trader}, whose id {@code id} is */
+    private static void refuseUnknown(Connection connection, String who, long id, String record, SQLException failure)
             throws SQLException {
-        try (PreparedStatement s = connection.prepareStatement(PARTICIPANT_EXISTS)) {
-            s.setLong(1, participantId);
+        String exists = "trader".equals(who) ? TRADER_EXISTS : PARTICIPANT_EXISTS;
+        try (PreparedStatement s = connection.prepareStatement(exists)) {
+            s.setLong(1, id);
             try (ResultSet r = s.executeQuery()) {
                 if (r.next()) return;
             }
         }
-        throw new ReporterInconsistencyException(record + " names participant " + participantId
-                + ", which this database does not have. Nothing was written or skipped; restore the participant, then"
+        throw new ReporterInconsistencyException(record + " names " + who + " " + id
+                + ", which this database does not have. Nothing was written or skipped; restore the " + who + ", then"
                 + " restart the venue.", failure);
     }
 

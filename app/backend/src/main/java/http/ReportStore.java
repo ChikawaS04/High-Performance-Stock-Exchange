@@ -35,8 +35,7 @@ final class ReportStore {
     private static final String SYMBOL_EXISTS = "SELECT 1 FROM instrument WHERE symbol = ?";
 
     private static final String TRADES = "SELECT e.outbound_seq, e.trade_id, e.event_ts, o.symbol, e.price,"
-            + " e.filled_quantity, e.aggressor_side, e.aggressor_order_id, e.passive_order_id,"
-            + " e.aggressor_participant_id, e.passive_participant_id FROM executions e"
+            + " e.filled_quantity, e.aggressor_side FROM executions e"
             + " LEFT JOIN orders o ON o.inbound_seq = e.order_inbound_seq"
             + " WHERE e.business_date = ? AND e.trade_id IS NOT NULL AND e.outbound_seq > ?"
             + " ORDER BY e.outbound_seq LIMIT ?";
@@ -54,7 +53,7 @@ final class ReportStore {
             + " fill_count, volume FROM clearing_run WHERE business_date = ?";
     private static final String OBLIGATIONS = "SELECT participant_id, symbol, bought_quantity, sold_quantity,"
             + " net_quantity, cash_obligation FROM clearing_obligation WHERE business_date = ?"
-            + " ORDER BY participant_id, symbol";
+            + " AND participant_id = ? ORDER BY symbol";
 
     // P16-8: dates not purged come from executions, purged dates from daily_summary. A date mid-purge is marked
     // purged before any row goes, so it is read from the summary only and never counted twice.
@@ -96,7 +95,66 @@ final class ReportStore {
     private static final String CANDLES = "SELECT bucket_start_ts, open, high, low, close, volume, trade_count"
             + " FROM candle WHERE symbol = ? AND business_date = ? ORDER BY bucket_start_ts";
 
+    // Served by orders_participant (V16). A NEW whose first event the Reporter has not applied yet has no status
+    // and is left out: that event's seq is above the checkpoint read with these rows.
+    private static final String OPEN_ORDERS = "SELECT inbound_seq, order_id, trader_id, business_date, symbol, side,"
+            + " ord_type, time_in_force, limit_price, quantity, cum_quantity, display_quantity, received_ts, status"
+            + " FROM orders WHERE participant_id = ? AND status IN ('OPEN', 'PARTIALLY_FILLED')"
+            + " ORDER BY inbound_seq LIMIT ?";
+
     private ReportStore() {
+    }
+
+    /**
+     * GET /api/orders/open: the resting orders of {@code participantId}, oldest first, as the Reporter has them at
+     * {@code asOfOutboundSeq} (P24-4, for the terminal after sign-in). The seq and the rows are one snapshot, so a
+     * client that then applies its EXEC frames with a seq above {@code asOfOutboundSeq}, and no other, has exactly
+     * its open orders. {@code ref} is the order's public L3 reference, as on its ORDER_ACCEPTED.
+     *
+     * @param max rows at most; {@code truncated} says there are more
+     */
+    static ObjectNode openOrders(Connection c, ObjectMapper mapper, long participantId, int max) throws SQLException {
+        ObjectNode body = mapper.createObjectNode();
+        try (PreparedStatement s = c.prepareStatement(CHECKPOINT); ResultSet r = s.executeQuery()) {
+            if (!r.next()) throw new SQLException("reporter_checkpoint has no row");
+            body.put("asOfOutboundSeq", r.getLong(1));
+        }
+        body.put("participantId", participantId);
+        ArrayNode orders = mapper.createArrayNode();
+        boolean truncated = false;
+        try (PreparedStatement s = c.prepareStatement(OPEN_ORDERS)) {
+            s.setLong(1, participantId);
+            s.setInt(2, max + 1);
+            try (ResultSet r = s.executeQuery()) {
+                while (r.next()) {
+                    if (orders.size() == max) {
+                        truncated = true;
+                        break;
+                    }
+                    ObjectNode o = orders.addObject();
+                    o.put("ref", r.getLong(1));
+                    o.put("orderId", r.getLong(2));
+                    putLong(o, "traderId", r, 3);
+                    putInt(o, "businessDate", r, 4);
+                    o.put("symbol", r.getString(5));
+                    o.put("side", r.getString(6));
+                    o.put("ordType", r.getString(7));
+                    o.put("timeInForce", r.getString(8));
+                    putLong(o, "limitPrice", r, 9);
+                    long quantity = r.getLong(10);
+                    long filled = r.getLong(11);
+                    o.put("quantity", quantity);
+                    o.put("cumQuantity", filled);
+                    o.put("remainingQuantity", quantity - filled);
+                    putLong(o, "displayQuantity", r, 12);
+                    o.put("receivedTs", r.getLong(13));
+                    o.put("status", r.getString(14));
+                }
+            }
+        }
+        body.put("truncated", truncated);
+        body.set("orders", orders);
+        return body;
     }
 
     /**
@@ -121,7 +179,10 @@ final class ReportStore {
         }
     }
 
-    /** GET /api/trades: the date's fills in outbound seq order, a page at a time; 410 once the date is purged. */
+    /**
+     * GET /api/trades: the date's fills in outbound seq order, a page at a time; 410 once the date is purged. A
+     * public print names no participant, order id or client order id (P24-4, D9).
+     */
     static ObjectNode trades(Connection c, ObjectMapper mapper, int date, long afterSeq, int limit) throws SQLException {
         Context ctx = context(c, date);
         if (ctx.purged()) throw ApiException.purged();
@@ -150,10 +211,6 @@ final class ReportStore {
                     t.put("price", r.getLong(5));
                     t.put("quantity", r.getLong(6));
                     t.put("aggressorSide", r.getString(7));
-                    putLong(t, "aggressorOrderId", r, 8);
-                    putLong(t, "passiveOrderId", r, 9);
-                    putLong(t, "aggressorParticipantId", r, 10);
-                    putLong(t, "passiveParticipantId", r, 11);
                 }
             }
         }
@@ -161,8 +218,11 @@ final class ReportStore {
         return body;
     }
 
-    /** GET /api/reports/daily: per-symbol figures, the clearing run, and its obligations once COMPLETE. */
-    static ObjectNode daily(Connection c, ObjectMapper mapper, int date) throws SQLException {
+    /**
+     * GET /api/reports/daily: per-symbol figures, the clearing run, and once COMPLETE the obligations of
+     * {@code participantId} only (P24-4, D9); none for a signed-out caller.
+     */
+    static ObjectNode daily(Connection c, ObjectMapper mapper, int date, long participantId) throws SQLException {
         Context ctx = context(c, date);
         ObjectNode body = header(mapper, date, ctx);
         ObjectNode run = null;
@@ -215,6 +275,7 @@ final class ReportStore {
         ArrayNode obligations = body.putArray("obligations");
         try (PreparedStatement s = c.prepareStatement(OBLIGATIONS)) {
             s.setInt(1, date);
+            s.setLong(2, participantId);
             try (ResultSet r = s.executeQuery()) {
                 while (r.next()) {
                     ObjectNode o = obligations.addObject();

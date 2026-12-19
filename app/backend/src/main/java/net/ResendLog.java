@@ -4,7 +4,7 @@ import event.ExecutionHistory;
 
 /**
  * The INFO line of a completed RESEND (P16-12, P16-9 finding 2). Pure, so its format is pinned by a test:
- * besides the frames sent it says how much of the outbound recording the linear read went through,
+ * besides the events sent for (a fill is one, though it sends a TRADE and an EXEC) it says how much of the outbound recording the linear read went through,
  * which is the cost a full retained window puts on every reconnecting bot.
  */
 final class ResendLog {

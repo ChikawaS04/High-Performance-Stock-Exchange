@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { foldExec, initialState, isOwnOrder, OWN_FILLS_CAP, reducer, sessionVwap } from "../src/state/reducer";
+import { foldExec, initialState, isOwnOrder, OWN_FILLS_CAP, sessionVwap } from "../src/state/reducer";
 import type { Action, AppState } from "../src/state/reducer";
 import { buildOwnExecutions } from "../src/ownExecutions";
 import { newOrderFrame } from "../src/protocol/encode";
 import type { ExecFrame, ExecType, OrdType, Side, TimeInForce } from "../src/protocol/messages";
 import { BOT_BLOCK } from "../src/participants";
+import { venueReducer as reducer } from "./venueFrames";
 
 function run(state: AppState, ...actions: Action[]): AppState {
     return actions.reduce(reducer, state);

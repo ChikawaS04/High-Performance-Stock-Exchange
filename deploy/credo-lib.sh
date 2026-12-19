@@ -127,7 +127,7 @@ credo_previous_ok() {
 }
 
 # The compatibility floor for one label: "<highest value> <tag that set it>" over every attempt in the history file
-# $1 that reached compose up, for $2 (flyway, snapshot or journal). A line without the field counts as $3 (default 0).
+# $1 that reached compose up, for $2 (flyway, snapshot, journal or ownership). A line without the field counts as $3 (default 0).
 credo_floor_of() {
     [ -f "$1" ] || { echo "${3:-0} -"; return 0; }
     awk -v k="$2=" -v d="${3:-0}" 'BEGIN { best = d; tag = "-" } { for (i = 4; i <= NF; i++) if (index($i, k) == 1) {
@@ -139,13 +139,21 @@ credo_floor_of() {
 # history line without the field, are from before it: schema 1.
 CREDO_JOURNAL_OWNERS=2
 
-# Whether an image with migrations $2, snapshot schema $3 and journal schema $4 is below the floor of history $1.
+# The ownership level from which the venue keys orders by (participant, ClOrdID), lets only the owner cancel and
+# sends an execution only to its owner (P24-4). It is not a schema: the snapshot schema stays 3, but a snapshot may
+# then hold one ClOrdID in two firms, which an older image refuses. An image without the credo.ownership label, and
+# a history line without the field, count as 0.
+CREDO_OWNERSHIP_SCOPED=1
+
+# Whether an image with migrations $2, snapshot schema $3, journal schema $4 and ownership $5 is below the floor of
+# history $1.
 credo_below_floor() {
-    local fl sn jn _t
+    local fl sn jn ow _t
     read -r fl _t < <(credo_floor_of "$1" flyway)
     read -r sn _t < <(credo_floor_of "$1" snapshot)
     read -r jn _t < <(credo_floor_of "$1" journal 1)
-    [ "${2:-0}" -lt "$fl" ] || [ "${3:-0}" -lt "$sn" ] || [ "${4:-1}" -lt "$jn" ]
+    read -r ow _t < <(credo_floor_of "$1" ownership)
+    [ "${2:-0}" -lt "$fl" ] || [ "${3:-0}" -lt "$sn" ] || [ "${4:-1}" -lt "$jn" ] || [ "${5:-0}" -lt "$ow" ]
 }
 
 # Whether an image of journal schema $2 would take the orders of history $1 from their owners: the journal may
@@ -154,6 +162,13 @@ credo_below_owners() {
     local jn _t
     read -r jn _t < <(credo_floor_of "$1" journal 1)
     [ "${2:-1}" -lt "$CREDO_JOURNAL_OWNERS" ] && [ "$jn" -ge "$CREDO_JOURNAL_OWNERS" ]
+}
+
+# Whether an image of ownership $2 would run history $1 without keeping participants apart.
+credo_below_ownership() {
+    local ow _t
+    read -r ow _t < <(credo_floor_of "$1" ownership)
+    [ "${2:-0}" -lt "$CREDO_OWNERSHIP_SCOPED" ] && [ "$ow" -ge "$CREDO_OWNERSHIP_SCOPED" ]
 }
 
 # Whether credo.env has AUTH_ENFORCED on, so owners other than participant 1 can exist. Quotes are stripped as
@@ -165,16 +180,20 @@ credo_auth_enforced() {
     case "$v" in ""|false) return 1 ;; *) return 0 ;; esac
 }
 
-# The rollback command for tag $2 with labels $3 (flyway), $4 (snapshot), $5 (journal) against history $1: with
-# --force when the tag is below the floor, and --force-reassign-owners too when it would reassign owners.
+# The rollback command for tag $2 with labels $3 (flyway), $4 (snapshot), $5 (journal), $6 (ownership) against
+# history $1: with --force when the tag is below the floor, and --force-reassign-owners too when sign-in is enforced
+# and the tag would reassign owners or not keep them apart.
 credo_rollback_hint() {
-    local fl sn jn _t flags="--force"
-    if credo_below_owners "$1" "$5" && credo_auth_enforced; then flags="--force --force-reassign-owners"; fi
-    if credo_below_floor "$1" "$3" "$4" "$5"; then
+    local fl sn jn ow _t flags="--force"
+    if { credo_below_owners "$1" "$5" || credo_below_ownership "$1" "${6:-}"; } && credo_auth_enforced; then
+        flags="--force --force-reassign-owners"
+    fi
+    if credo_below_floor "$1" "$3" "$4" "$5" "${6:-}"; then
         read -r fl _t < <(credo_floor_of "$1" flyway)
         read -r sn _t < <(credo_floor_of "$1" snapshot)
         read -r jn _t < <(credo_floor_of "$1" journal 1)
-        echo "deploy/deploy.sh --tag $2 $flags (it is below the compatibility floor V$fl, snapshot schema $sn, journal schema $jn)"
+        read -r ow _t < <(credo_floor_of "$1" ownership)
+        echo "deploy/deploy.sh --tag $2 $flags (it is below the compatibility floor V$fl, snapshot schema $sn, journal schema $jn, ownership $ow)"
     else
         echo "deploy/deploy.sh --tag $2"
     fi
@@ -191,6 +210,18 @@ credo_owner_warning() {
         now="It is not true now, so unless it was true earlier every order is participant 1's already"
     fi
     echo "WARN a rollback below journal schema $CREDO_JOURNAL_OWNERS reassigns every owner to participant 1 once AUTH_ENFORCED=true. $now"
+}
+
+# The same for a rollback to ownership $2 (P24-4): nothing unless credo_below_ownership.
+credo_ownership_warning() {
+    local now
+    credo_below_ownership "$1" "${2:-}" || return 0
+    if credo_auth_enforced; then
+        now="It is true now, so such a rollback is refused: --force does not override that, only --force-reassign-owners beside it does"
+    else
+        now="It is not true now, so unless it was true earlier every order and connection is participant 1's"
+    fi
+    echo "WARN a rollback below ownership $CREDO_OWNERSHIP_SCOPED stops keeping participants apart once AUTH_ENFORCED=true. $now"
 }
 
 # The IMAGE_TAG message: old value $1 (may be empty), new value $2.

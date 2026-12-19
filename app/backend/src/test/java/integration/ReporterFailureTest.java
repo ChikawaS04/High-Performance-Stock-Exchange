@@ -320,13 +320,15 @@ class ReporterFailureTest {
 
             TestDatabase.transaction("INSERT INTO participant (participant_id, name, participant_type, kind,"
                             + " access_type, status, created_ts) VALUES (4242, 'Restored', 'EXTERNAL', 'FIRM', 'MEMBER',"
-                            + " 'ACTIVE', 1)", "INSERT INTO account (participant_id) VALUES (4242)");
+                            + " 'ACTIVE', 1)", "INSERT INTO account (participant_id) VALUES (4242)",
+                    "INSERT INTO trader (trader_id, participant_id, email, display_name, role, status, created_ts)"
+                            + " OVERRIDING SYSTEM VALUE VALUES (77, 4242, NULL, 'Restored', 'TRADER', 'ACTIVE', 1)");
             Reporter second = reporter(venue);
             second.start();
             awaitCheckpoint(second, 7L);
             assertTrue(second.stop());
             assertCompleteThrough(7, 3);
-            assertEquals(List.of("2000 4242", "2001 1"), rows("SELECT order_id, participant_id FROM orders"
+            assertEquals(List.of("2000 4242 77", "2001 1 null"), rows("SELECT order_id, participant_id, trader_id FROM orders"
                     + " WHERE order_id >= 2000 ORDER BY order_id"));
             assertEquals("1 4242", rows("SELECT aggressor_participant_id, passive_participant_id FROM executions"
                     + " WHERE outbound_seq = 7").get(0));

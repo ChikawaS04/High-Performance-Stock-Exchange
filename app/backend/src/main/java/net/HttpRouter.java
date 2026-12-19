@@ -2,6 +2,7 @@ package net;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import http.ApiCallers;
 import http.ApiHandler;
 import http.AuthHandler;
 import http.AuthRequest;
@@ -40,6 +41,7 @@ import util.VenueStatus;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.RejectedExecutionException;
 
 /**
@@ -364,8 +366,47 @@ public final class HttpRouter extends SimpleChannelInboundHandler<FullHttpReques
             return;
         }
         HttpVersion version = req.protocolVersion();
-        ApiRequest request = new ApiRequest(path, new QueryStringDecoder(req.uri()).parameters());
+        Map<String, List<String>> parameters = new QueryStringDecoder(req.uri()).parameters();
         awaitingApi = true;
+        if (!api.isScoped(path)) {
+            handleApi(ctx, version, keepAlive, new ApiRequest(path, parameters, ApiRequest.SIGNED_OUT));
+            return;
+        }
+        ApiCallers callers = auth == null ? null : auth.callers();
+        if (callers == null) {   // a venue without sign-in: everything is the house's
+            handleApi(ctx, version, keepAlive, new ApiRequest(path, parameters, ApiRequest.HOUSE));
+            return;
+        }
+        UpgradeHandler.Request presented = new UpgradeHandler.Request(req.headers().get(HttpHeaderNames.ORIGIN),
+                req.headers().getAll(HttpHeaderNames.COOKIE), req.headers().get(HttpHeaderNames.AUTHORIZATION));
+        ApiCallers.Decision now = callers.resolve(presented, decision -> {
+            try {
+                ctx.executor().execute(() -> handleApiFor(ctx, version, keepAlive, path, parameters, decision));
+            } catch (RejectedExecutionException e) {
+                // The event loop has shut down (server stop): the channel is gone with it.
+            }
+        });
+        if (now != null) {
+            handleApiFor(ctx, version, keepAlive, path, parameters, now);
+        } else {
+            ctx.channel().config().setAutoRead(false);   // nothing more is read until the answer is written
+        }
+    }
+
+    /** On the event loop: the request as its caller's (P24-4), or the refusal. */
+    private void handleApiFor(ChannelHandlerContext ctx, HttpVersion version, boolean keepAlive, String path,
+                              Map<String, List<String>> parameters, ApiCallers.Decision decision) {
+        if (decision.refusal() != null) {
+            answerApi(ctx, version, keepAlive, decision.refusal());
+        } else if (!ctx.channel().isActive()) {   // the client gave up while its caller was looked up
+            awaitingApi = false;
+            releaseHeld();
+        } else {
+            handleApi(ctx, version, keepAlive, new ApiRequest(path, parameters, decision.participantId()));
+        }
+    }
+
+    private void handleApi(ChannelHandlerContext ctx, HttpVersion version, boolean keepAlive, ApiRequest request) {
         ApiResponse now = api.handle(request, answer -> answerFromExecutor(ctx, version, keepAlive, answer));
         if (now != null) {
             answerApi(ctx, version, keepAlive, now);

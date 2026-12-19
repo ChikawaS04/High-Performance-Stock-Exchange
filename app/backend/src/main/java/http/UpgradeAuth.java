@@ -141,7 +141,7 @@ final class UpgradeAuth implements UpgradeHandler {
     }
 
     /** The credentials of a {@code Bearer} header, empty when it has none; null for no header or another scheme. */
-    private static String bearer(String authorization) {
+    static String bearer(String authorization) {
         if (authorization == null) return null;
         String text = authorization.trim();
         int space = text.indexOf(' ');

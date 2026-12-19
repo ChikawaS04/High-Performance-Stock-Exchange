@@ -14,14 +14,16 @@ import java.util.Map;
  * no clock of its own.
  *
  * Every event carries the inbound seq of the command that caused it. That is not always the order
- * the event is about, so attribution also needs the map of resting orders:
+ * the event is about, so attribution also needs the map of resting orders, by participant and client order id as
+ * the engine keeps them (P24-4, D9): two participants may each have an order under one id.
  * <ul>
  *   <li>ACCEPTED, EXPIRED, and REJECTED of a NEW: the NEW's own row. A duplicate-id reject therefore
  *       never touches the resting order under that id.</li>
- *   <li>REJECTED of a CANCEL: no order. The engine rejects a cancel only when the id is not resting.</li>
+ *   <li>REJECTED of a CANCEL: no order. The engine rejects a cancel only when its sender has no
+ *       resting order under the id.</li>
  *   <li>CANCELLED: the resting order.</li>
- *   <li>A fill naming the NEW as aggressor: the NEW's own row. D3 means no resting order shares a live
- *       NEW's id. Any other aggressor is a resting peg crossing another in {@code crossPegPools}, under
+ *   <li>A fill naming the NEW as aggressor: the NEW's own row. D3 means no resting order of its participant
+ *       shares a live NEW's id. Any other aggressor is a resting peg crossing another in {@code crossPegPools}, under
  *       a lit NEW: resolved through the map.</li>
  *   <li>The passive side of a fill: always the map. Passive orders get no event of their own, so their
  *       cumulative quantity is tracked here and they leave the map at zero remaining. A reused id is
@@ -40,12 +42,14 @@ final class EventAttributor {
     /** One order the attributor may still see events for. Its row is the source of truth on a resume. */
     static final class OpenOrder {
         final long inboundSeq;
+        final long participantId;
         final long orderId;
         final long quantity;
         long cumQuantity;
 
-        OpenOrder(long inboundSeq, long orderId, long quantity, long cumQuantity) {
+        OpenOrder(long inboundSeq, long participantId, long orderId, long quantity, long cumQuantity) {
             this.inboundSeq = inboundSeq;
+            this.participantId = participantId;
             this.orderId = orderId;
             this.quantity = quantity;
             this.cumQuantity = cumQuantity;
@@ -54,6 +58,14 @@ final class EventAttributor {
         long remaining() {
             return quantity - cumQuantity;
         }
+
+        private OrderKey key() {
+            return new OrderKey(participantId, orderId);
+        }
+    }
+
+    /** A resting order's name: a client order id is unique only within its participant. */
+    private record OrderKey(long participantId, long orderId) {
     }
 
     /**
@@ -71,7 +83,7 @@ final class EventAttributor {
 
     private enum Pending { NONE, NEW, CANCEL, SESSION_OPEN, SESSION_CLOSE }
 
-    private final Map<Long, OpenOrder> resting = new HashMap<>();
+    private final Map<OrderKey, OpenOrder> resting = new HashMap<>();
     private long inboundSeq;
     private long outboundSeq;
     private Integer sessionDate;
@@ -83,7 +95,7 @@ final class EventAttributor {
     private OpenOrder current;
     /** Whether a NEW or CANCEL has had an event yet: one with none is a bug, not a refusal. */
     private boolean eventSeen;
-    private long cancelTarget;
+    private OrderKey cancelTarget;
     private int pendingDate;
     private String pendingSymbol;
 
@@ -93,11 +105,11 @@ final class EventAttributor {
         this.sessionDate = resume.sessionDate();
         this.sessionSymbol = resume.sessionSymbol();
         for (OpenOrder order : resume.resting()) {
-            resting.put(order.orderId, order);
+            resting.put(order.key(), order);
         }
         OpenOrder resumed = resume.current();
         if (resumed != null) {
-            OpenOrder same = resting.get(resumed.orderId);
+            OpenOrder same = resting.get(resumed.key());
             this.current = (same != null && same.inboundSeq == resumed.inboundSeq) ? same : resumed;
             this.pending = Pending.NEW;
         } else {
@@ -169,17 +181,17 @@ final class EventAttributor {
         switch (c.eventType) {
             case NEW_ORDER -> {
                 pending = Pending.NEW;
-                current = new OpenOrder(seq, c.orderId, c.quantity, 0L);
+                current = new OpenOrder(seq, c.participantId, c.orderId, c.quantity, 0L);
                 batch.orders.add(new ReporterBatch.OrderRow(seq, c.orderId, c.participantId,
-                        sessionDate, sessionSymbol, c.side.name(), c.ordType.name(), c.tif.name(),
+                        c.traderId == OrderEvent.NO_TRADER ? null : c.traderId, sessionDate, sessionSymbol, c.side.name(), c.ordType.name(), c.tif.name(),
                         nullable(c.price), c.quantity, c.maxFloor == 0L ? null : c.maxFloor, c.timestamp));
                 batch.audit.add(new ReporterBatch.AuditRow("IN", seq, seq, c.orderId, "NEW_ORDER", sessionDate,
                         c.timestamp, nullable(c.price), c.quantity, null));
             }
             case CANCEL_ORDER -> {
                 pending = Pending.CANCEL;
-                cancelTarget = c.originalOrderId;
-                OpenOrder target = resting.get(c.originalOrderId);
+                cancelTarget = new OrderKey(c.participantId, c.originalOrderId);
+                OpenOrder target = resting.get(cancelTarget);
                 batch.audit.add(new ReporterBatch.AuditRow("IN", seq, target == null ? null : target.inboundSeq,
                         c.originalOrderId, "CANCEL_ORDER", sessionDate, c.timestamp, null, null, null));
             }
@@ -250,11 +262,11 @@ final class EventAttributor {
     private void accepted(ExecutionEvent e, ReporterBatch batch) {
         OpenOrder order = theNew(e);
         requireRemaining(e, order, e.remainingQuantity);
-        OpenOrder other = resting.get(order.orderId);
+        OpenOrder other = resting.get(order.key());
         if (other != null && other != order) {
             throw inconsistent(e, "ORDER_ACCEPTED for id " + order.orderId + " already resting as command " + other.inboundSeq);
         }
-        resting.put(order.orderId, order);
+        resting.put(order.key(), order);
         batch.orderUpdates.add(new ReporterBatch.OrderUpdate(order.inboundSeq,
                 order.cumQuantity == 0L ? "OPEN" : "PARTIALLY_FILLED", order.cumQuantity, e.seq));
         report(e, order.inboundSeq, null, batch);
@@ -270,11 +282,12 @@ final class EventAttributor {
 
     private void rejected(ExecutionEvent e, ReporterBatch batch) {
         if (pending == Pending.CANCEL) {
-            if (e.orderId != cancelTarget) {
-                throw inconsistent(e, "ORDER_REJECTED for order " + e.orderId + " under a CANCEL of " + cancelTarget);
+            if (e.orderId != cancelTarget.orderId()) {
+                throw inconsistent(e, "ORDER_REJECTED for order " + e.orderId + " under a CANCEL of " + cancelTarget.orderId());
             }
-            if (resting.containsKey(e.orderId)) {
-                throw inconsistent(e, "a CANCEL rejected while order " + e.orderId + " is resting");
+            if (resting.containsKey(cancelTarget)) {
+                throw inconsistent(e, "a CANCEL rejected while order " + e.orderId + " of participant "
+                        + cancelTarget.participantId() + " is resting");
             }
             report(e, null, null, batch);
         } else {
@@ -286,10 +299,10 @@ final class EventAttributor {
     }
 
     private void cancelled(ExecutionEvent e, ReporterBatch batch) {
-        if (pending != Pending.CANCEL || e.orderId != cancelTarget) {
+        if (pending != Pending.CANCEL || e.orderId != cancelTarget.orderId()) {
             throw inconsistent(e, "ORDER_CANCELLED for order " + e.orderId + " not under its CANCEL");
         }
-        OpenOrder order = resting.remove(e.orderId);
+        OpenOrder order = resting.remove(cancelTarget);
         if (order == null) {
             throw inconsistent(e, "ORDER_CANCELLED for order " + e.orderId + ", which is not resting");
         }
@@ -305,8 +318,10 @@ final class EventAttributor {
         if (sessionDate == null || sessionSymbol == null) {
             throw inconsistent(e, "a fill outside a session");
         }
-        OpenOrder aggressor = (e.aggressorOrderId == current.orderId) ? current : restingOrder(e, e.aggressorOrderId);
-        OpenOrder passive = restingOrder(e, e.passiveOrderId);
+        // The id alone would take another participant's resting peg for the NEW that set off the cross.
+        boolean byTheNew = e.aggressorOrderId == current.orderId && e.aggressorParticipantId == current.participantId;
+        OpenOrder aggressor = byTheNew ? current : restingOrder(e, e.aggressorParticipantId, e.aggressorOrderId);
+        OpenOrder passive = restingOrder(e, e.passiveParticipantId, e.passiveOrderId);
         if (aggressor == passive) {
             throw inconsistent(e, "order " + e.aggressorOrderId + " on both sides of a fill");
         }
@@ -318,10 +333,10 @@ final class EventAttributor {
             throw inconsistent(e, "passive order " + passive.orderId + " overfilled");
         }
         if (aggressor.remaining() == 0L) {
-            resting.remove(aggressor.orderId, aggressor);
+            resting.remove(aggressor.key(), aggressor);
         }
         if (passive.remaining() == 0L) {
-            resting.remove(passive.orderId);
+            resting.remove(passive.key());
         }
 
         batch.orderUpdates.add(new ReporterBatch.OrderUpdate(aggressor.inboundSeq, fillStatus(aggressor),
@@ -333,10 +348,11 @@ final class EventAttributor {
                 e.price, e.filledQuantity, e.seq));
     }
 
-    private OpenOrder restingOrder(ExecutionEvent e, long orderId) {
-        OpenOrder order = resting.get(orderId);
+    private OpenOrder restingOrder(ExecutionEvent e, long participantId, long orderId) {
+        OpenOrder order = resting.get(new OrderKey(participantId, orderId));
         if (order == null) {
-            throw inconsistent(e, "a fill names order " + orderId + ", which is not resting");
+            throw inconsistent(e, "a fill names order " + orderId + " of participant " + participantId
+                    + ", which is not resting");
         }
         return order;
     }

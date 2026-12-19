@@ -329,6 +329,20 @@ class SnapshotCodecTest {
         assertInvalid(buffer, len[0] + 8, "follow the last order");
     }
 
+    /** P24-4: one id in two participants is two orders, and is what a venue with two firms writes. */
+    @Test
+    void oneOrderIdInTwoParticipantsIsAccepted() throws Exception {
+        int[] len = new int[1];
+        ExpandableDirectByteBuffer buffer = encoded(len);
+        long id = new codec.snapshot.RestingOrderDecoder().wrap(buffer, orderOffset(0)
+                + MessageHeaderEncoder.ENCODED_LENGTH, RestingOrderEncoder.BLOCK_LENGTH, 0).orderId();
+        orderAt(buffer, 1).orderId(id).participantId(987_654L);
+        RestoredSnapshot restored = SnapshotCodec.decode(buffer, len[0]);
+        assertEquals(id, restored.orders().get(0).order().getOrderID());
+        assertEquals(id, restored.orders().get(1).order().getOrderID());
+        assertEquals(987_654L, restored.orders().get(1).order().getParticipantID());
+    }
+
     @Test
     void aDuplicateOrderIdIsRejected() {
         int[] len = new int[1];

@@ -77,13 +77,18 @@ class ReportPurgeTest {
         api.close();
     }
 
+    /** As the participant a statement asks for, and the house for everything else. */
+    private static long caller(String path, Map<String, List<String>> params) {
+        return ApiService.STATEMENT.equals(path) ? Long.parseLong(params.get("participantId").get(0)) : ApiRequest.HOUSE;
+    }
+
     private ApiResponse get(String path, String... pairs) {
         Map<String, List<String>> params = new HashMap<>();
         for (int i = 0; i < pairs.length; i += 2) {
             params.computeIfAbsent(pairs[i], k -> new ArrayList<>()).add(pairs[i + 1]);
         }
         CompletableFuture<ApiResponse> later = new CompletableFuture<>();
-        ApiResponse now = api.handle(new ApiRequest(path, params), later::complete);
+        ApiResponse now = api.handle(new ApiRequest(path, params, caller(path, params)), later::complete);
         if (now != null) return now;
         try {
             return later.get(10, TimeUnit.SECONDS);

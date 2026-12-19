@@ -9,6 +9,7 @@ import io.netty.channel.ChannelId;
 import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import publisher.ExecutionFrames;
 
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -16,14 +17,19 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.LockSupport;
-import java.util.function.Function;
 import java.util.function.LongSupplier;
 
 /**
- * Serves RESEND requests (SRS §3.6, D16): {@code {"type":"RESEND","fromSeq":N}} replays every
- * recorded execution event from {@code N} to the requesting channel only, as frames identical to
+ * Serves RESEND requests (SRS §3.6, D16): {@code {"type":"RESEND","fromSeq":N}} replays the
+ * recorded execution events from {@code N} to the requesting channel only, as frames identical to
  * the originals (the live serializer, seq included), then
  * {@code {"type":"RESEND_COMPLETE","fromSeq":N,"toSeq":M,"count":C}}, M being the last seq read.
+ *
+ * Scope (P24-4, D9). The requester gets what its channel would have got live: the public frames (SESSION, and
+ * TRADE for each fill) and the EXEC frames of the participant it acted for when it asked. An event with neither
+ * sends nothing, so seqs are missing from the answer; M still counts them, and once RESEND_COMPLETE has come a
+ * missing seq up to M is an event that does not concern the requester. C counts the events that sent a frame.
+ * The recording is read in full either way: leaving events out saves serializing and sending, not reading.
  *
  * Threading. Requests arrive on the Netty worker and are only queued there. One dedicated daemon
  * thread, {@code resend}, serves them one at a time, never on an event loop, so at most one Archive
@@ -54,8 +60,9 @@ import java.util.function.LongSupplier;
  *
  * Interleaving. Live EXEC frames (publisher thread) and resent frames (this thread) reach the
  * channel's event loop with no order between them, so a client can see a seq twice, in either
- * order. Frames with the same seq are identical: a client dedupes by seq and applies in seq order.
- * Every seq up to the request's {@link ExecutionHistory#publishedSeq()} is resent, so an event
+ * order. Frames of one type with the same seq are identical, and a fill is two types (TRADE, then EXEC), so a
+ * client dedupes by type and seq and applies in seq order.
+ * Every seq up to the request's {@link ExecutionHistory#publishedSeq()} is read, so an event
  * broadcast before the client joined is never missed, even if it was not yet recorded.
  *
  * Out of range (SRS §3.6): a fromSeq below 1 resends from seq 1; one beyond the last seq sends no
@@ -95,7 +102,7 @@ public final class ResendService implements AutoCloseable {
     }
 
     private final ExecutionHistory history;
-    private final Function<ExecutionEvent, String> frames;
+    private final ExecutionFrames frames;
     private final Limits limits;
     private final LongSupplier nanos;
     private final ObjectMapper mapper = new ObjectMapper();
@@ -116,25 +123,25 @@ public final class ResendService implements AutoCloseable {
     private volatile boolean running = true;
 
     /**
-     * @param servedFrom where the replay starts: {@code fromSeq}, or the public depth floor above it
+     * @param participantId whose EXEC frames to send
+     * @param servedFrom    where the replay starts: {@code fromSeq}, or the public depth floor above it
      */
-    private record Request(Channel channel, long fromSeq, long throughSeq, boolean isPublic, long servedFrom) { }
+    private record Request(Channel channel, long participantId, long fromSeq, long throughSeq, boolean isPublic, long servedFrom) { }
 
     /**
      * @param history the recorded execution history
-     * @param frames  the live EXEC serializer ({@code publisher.ExecutionFrames::toJson})
+     * @param frames  the live serializer
      */
-    public ResendService(ExecutionHistory history, Function<ExecutionEvent, String> frames) {
+    public ResendService(ExecutionHistory history, ExecutionFrames frames) {
         this(history, frames, Limits.DEFAULT);
     }
 
     /** With the public RESEND limits (P16-9); Main's form. */
-    public ResendService(ExecutionHistory history, Function<ExecutionEvent, String> frames, Limits limits) {
+    public ResendService(ExecutionHistory history, ExecutionFrames frames, Limits limits) {
         this(history, frames, limits, System::nanoTime);
     }
 
-    ResendService(ExecutionHistory history, Function<ExecutionEvent, String> frames, Limits limits,
-                  LongSupplier nanos) {
+    ResendService(ExecutionHistory history, ExecutionFrames frames, Limits limits, LongSupplier nanos) {
         this.history = history;
         this.frames = frames;
         this.limits = limits;
@@ -147,8 +154,10 @@ public final class ResendService implements AutoCloseable {
     /**
      * Queues a resend for {@code channel}. Called on the Netty worker; never blocks. The target
      * seq is taken now, after the channel joined the broadcast group.
+     *
+     * @param participantId whose EXEC frames the channel may see, as it is bound now
      */
-    public void request(Channel channel, long fromSeq) {
+    public void request(Channel channel, long participantId, long fromSeq) {
         if (!running) {
             log.warn("RESEND from {} ignored: the server is stopping", channel.remoteAddress());
             return;
@@ -162,7 +171,7 @@ public final class ResendService implements AutoCloseable {
         }
         ChannelAccess access = channel.attr(ChannelAccess.KEY).get();
         if (access != null && access.isPublic()) {
-            requestPublic(channel, fromSeq, access.client);
+            requestPublic(channel, participantId, fromSeq, access.client);
             return;
         }
         if (pending.incrementAndGet() > MAX_PENDING) {
@@ -174,7 +183,7 @@ public final class ResendService implements AutoCloseable {
             reject(channel, fromSeq, "BUSY");
             return;
         }
-        exemptQueue.add(new Request(channel, fromSeq, history.publishedSeq(), false, fromSeq));
+        exemptQueue.add(new Request(channel, participantId, fromSeq, history.publishedSeq(), false, fromSeq));
         LockSupport.unpark(thread);
     }
 
@@ -182,7 +191,7 @@ public final class ResendService implements AutoCloseable {
      * A public client's request (P16-9), on the worker thread: the client's interval first, then the public pool.
      * Both refusals answer BUSY; neither is logged per request (the counters show them on {@code /health}).
      */
-    private void requestPublic(Channel channel, long fromSeq, ChannelAccess.ClientState client) {
+    private void requestPublic(Channel channel, long participantId, long fromSeq, ChannelAccess.ClientState client) {
         long now = nanos.getAsLong();
         if (client.resent && now - client.lastResendNanos < limits.publicIntervalNanos()) {
             inFlight.remove(channel.id());
@@ -201,7 +210,7 @@ public final class ResendService implements AutoCloseable {
         client.lastResendNanos = now;
         long through = history.publishedSeq();
         long floor = Math.max(1L, through - limits.publicMaxEvents() + 1L);
-        publicQueue.add(new Request(channel, fromSeq, through, true, Math.max(fromSeq, floor)));
+        publicQueue.add(new Request(channel, participantId, fromSeq, through, true, Math.max(fromSeq, floor)));
         LockSupport.unpark(thread);
     }
 
@@ -290,7 +299,7 @@ public final class ResendService implements AutoCloseable {
             from = 1;
         }
         long startNanos = System.nanoTime();
-        ChannelVisitor visitor = new ChannelVisitor(channel);
+        ChannelVisitor visitor = new ChannelVisitor(channel, request.participantId());
         ExecutionHistory.Result result;
         try {
             result = history.replay(from, request.throughSeq(), visitor);
@@ -302,6 +311,7 @@ public final class ResendService implements AutoCloseable {
             return;
         }
         channel.flush();
+        result = result.withCount(visitor.events);   // what was sent for, not everything that was read
         if (result.stopped()) {
             if (!channel.isActive()) {
                 log.info("RESEND fromSeq {}: {} disconnected after {} frames", request.fromSeq(),
@@ -352,26 +362,38 @@ public final class ResendService implements AutoCloseable {
         channel.writeAndFlush(new TextWebSocketFrame(frame.toString()));
     }
 
-    /** Writes each event to one channel, waiting (bounded) while the channel is not writable. */
+    /** Writes each event's frames to one channel, waiting (bounded) while the channel is not writable. */
     private final class ChannelVisitor implements ExecutionHistory.Visitor {
         private final Channel channel;
+        private final long participantId;
+        /** Events that sent at least one frame, and the frames. */
+        private long events;
         private long sent;
         private int unflushed;
 
-        ChannelVisitor(Channel channel) {
+        ChannelVisitor(Channel channel, long participantId) {
             this.channel = channel;
+            this.participantId = participantId;
         }
 
         @Override
         public boolean onEvent(ExecutionEvent event) {
             if (!awaitWritable()) return false;
-            channel.write(new TextWebSocketFrame(frames.apply(event)));
+            String everybody = frames.publicJson(event);
+            String own = frames.execJson(event, participantId);
+            if (everybody != null) write(everybody);   // a fill's TRADE before its EXEC, as live
+            if (own != null) write(own);
+            if (everybody != null || own != null) events++;
+            return true;
+        }
+
+        private void write(String json) {
+            channel.write(new TextWebSocketFrame(json));
             sent++;
             if (++unflushed >= FLUSH_EVERY) {
                 channel.flush();
                 unflushed = 0;
             }
-            return true;
         }
 
         @Override

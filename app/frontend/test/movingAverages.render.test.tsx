@@ -2,10 +2,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 
 import { PriceChart } from "../src/components/PriceChart";
-import { initialState, reducer } from "../src/state/reducer";
+import { initialState } from "../src/state/reducer";
 import type { Action, AppState } from "../src/state/reducer";
 import type { ExecFrame } from "../src/protocol/messages";
 import { SETTING_KEYS } from "../src/settings/persist";
+import { venueReducer as reducer } from "./venueFrames";
 
 // P19-8: moving average lines and their readout.
 

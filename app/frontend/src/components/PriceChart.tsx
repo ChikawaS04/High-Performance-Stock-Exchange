@@ -100,7 +100,7 @@ import { INDICATORS, drawableIds } from "../indicators/registry";
 import type { IndicatorDescriptor } from "../indicators/registry";
 import { layoutPanes } from "../indicators/layoutPanes";
 import type { PaneLayout } from "../indicators/layoutPanes";
-import type { OwnFill, TapeEntry } from "../state/reducer";
+import type { OwnFill, TapeEntry, TradePrint } from "../state/reducer";
 import {
     candleQuoteSteps,
     lineQuoteSteps,
@@ -357,7 +357,7 @@ export interface PriceChartProps {
     /** The session's depth history (useOrderBook's recorder) for the heatmap (P20-5); Charts page only. */
     readonly depth?: DepthRecorder;
     /** Every fill, oldest first (state.heatTrades), for the heatmap's bubbles (P20-4). */
-    readonly heatTrades?: readonly TapeEntry[];
+    readonly heatTrades?: readonly TradePrint[];
 }
 
 const NO_FILLS: readonly OwnFill[] = [];
@@ -366,7 +366,7 @@ const NO_IDS: readonly number[] = [];
 const NO_QUOTES: readonly QuotePoint[] = [];
 const NO_QUOTE_BARS: QuoteSet = emptyQuoteSet();
 const NO_VAP: ReadonlyMap<number, number> = new Map<number, number>();
-const NO_TRADES: readonly TapeEntry[] = [];
+const NO_TRADES: readonly TradePrint[] = [];
 /** An empty recorder for a chart given none (the floating window, tests). */
 const NO_DEPTH = new DepthRecorder();
 /** Order tag height, and the gap kept between a tag and the price axis. */

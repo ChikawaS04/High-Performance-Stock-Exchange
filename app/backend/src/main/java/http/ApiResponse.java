@@ -10,6 +10,10 @@ public record ApiResponse(int status, byte[] body, int retryAfterSeconds) {
 
     public static final ApiResponse BAD_REQUEST = error(400, "BAD_REQUEST", 0);
     public static final ApiResponse NOT_FOUND = error(404, "NOT_FOUND", 0);
+    /** The route needs a caller and the request names none, or its API key is not valid (P24-4). */
+    public static final ApiResponse UNAUTHENTICATED = error(401, "UNAUTHENTICATED", 0);
+    /** A foreign {@code Origin}, or an API key without the read scope (P24-4). */
+    public static final ApiResponse FORBIDDEN = error(403, "FORBIDDEN", 0);
     /**
      * The date's detail rows were deleted by database retention (P16-8): an empty list would read as "no
      * trades", so the route says the record is gone instead.

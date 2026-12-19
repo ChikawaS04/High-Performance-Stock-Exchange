@@ -27,7 +27,14 @@ import java.util.function.Consumer;
  *   <tr><td>{@code /api/reports/volume}</td><td>{@code from}, {@code to}, {@code symbol}</td></tr>
  *   <tr><td>{@code /api/reports/statement}</td><td>{@code participantId}, {@code date}, {@code afterSeq}, {@code limit}</td></tr>
  *   <tr><td>{@code /api/candles}</td><td>{@code symbol}, {@code date}, {@code interval}</td></tr>
+ *   <tr><td>{@code /api/orders/open}</td><td>none</td></tr>
  * </table>
+ *
+ * Whose data (P24-4, D9). Trades, volume and candles are public and name no owner. The other routes are
+ * {@linkplain #isScoped scoped}: the router finds the caller first, and {@link ApiRequest#participantId} says who it
+ * is. The daily report is public but for its obligations, which are the caller's own and none for a signed-out
+ * one. A statement and the open orders need a caller (401), and a statement of any participant but the caller is
+ * 404, the answer for one that does not exist.
  *
  * Database. Each executor thread holds one connection, opened when first needed: read only,
  * REPEATABLE READ, with a statement timeout, so each request is one consistent snapshot. A database
@@ -46,13 +53,20 @@ public final class ApiService implements ApiHandler {
     static final String VOLUME = "/api/reports/volume";
     static final String STATEMENT = "/api/reports/statement";
     static final String CANDLES = "/api/candles";
+    static final String OPEN_ORDERS = "/api/orders/open";
 
     private static final Map<String, Set<String>> ROUTES = Map.of(
             TRADES, Set.of("date", "afterSeq", "limit"),
             DAILY, Set.of("date"),
             VOLUME, Set.of("from", "to", "symbol"),
             STATEMENT, Set.of("participantId", "date", "afterSeq", "limit"),
-            CANDLES, Set.of("symbol", "date", "interval"));
+            CANDLES, Set.of("symbol", "date", "interval"),
+            OPEN_ORDERS, Set.of());
+
+    private static final Set<String> SCOPED = Set.of(DAILY, STATEMENT, OPEN_ORDERS);
+
+    /** Rows of one open-orders answer; beyond it the answer says it was cut. */
+    static final int MAX_OPEN_ORDERS = 1_000;
 
     static final int THREADS = 2;
     static final int MAX_PENDING = 16;
@@ -116,12 +130,17 @@ public final class ApiService implements ApiHandler {
     }
 
     @Override
+    public boolean isScoped(String path) {
+        return SCOPED.contains(path);
+    }
+
+    @Override
     public ApiResponse handle(ApiRequest request, Consumer<ApiResponse> done) {
         Set<String> allowed = ROUTES.get(request.path());
         if (allowed == null) return ApiResponse.NOT_FOUND;
         Query query;
         try {
-            query = parse(request.path(), new ApiParams(request.parameters(), allowed));
+            query = parse(request, new ApiParams(request.parameters(), allowed));
         } catch (ApiException e) {
             return e.response();
         }
@@ -139,8 +158,9 @@ public final class ApiService implements ApiHandler {
         return queued ? null : ApiResponse.BUSY;
     }
 
-    private Query parse(String path, ApiParams p) {
-        switch (path) {
+    private Query parse(ApiRequest request, ApiParams p) {
+        long caller = request.participantId();
+        switch (request.path()) {
             case TRADES -> {
                 int date = p.date("date");
                 long afterSeq = p.afterSeq();
@@ -149,7 +169,7 @@ public final class ApiService implements ApiHandler {
             }
             case DAILY -> {
                 int date = p.date("date");
-                return c -> ReportStore.daily(c, mapper, date);
+                return c -> ReportStore.daily(c, mapper, date, caller);
             }
             case VOLUME -> {
                 int from = p.date("from");
@@ -159,10 +179,12 @@ public final class ApiService implements ApiHandler {
                 return c -> ReportStore.volume(c, mapper, from, to, symbol);
             }
             case STATEMENT -> {
+                if (request.signedOut()) throw ApiException.unauthenticated();
                 long participantId = p.requiredLong("participantId", 1L, Long.MAX_VALUE);
                 int date = p.date("date");
                 long afterSeq = p.afterSeq();
                 int limit = p.limit();
+                if (participantId != caller) throw ApiException.notFound();   // nothing says whether it exists
                 return c -> ReportStore.statement(c, mapper, participantId, date, afterSeq, limit);
             }
             case CANDLES -> {
@@ -171,7 +193,11 @@ public final class ApiService implements ApiHandler {
                 int interval = p.intervalMinutes();
                 return c -> ReportStore.candles(c, mapper, symbol, date, interval);
             }
-            default -> throw new IllegalStateException("unrouted " + path);
+            case OPEN_ORDERS -> {
+                if (request.signedOut()) throw ApiException.unauthenticated();
+                return c -> ReportStore.openOrders(c, mapper, caller, MAX_OPEN_ORDERS);
+            }
+            default -> throw new IllegalStateException("unrouted " + request.path());
         }
     }
 

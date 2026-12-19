@@ -4,11 +4,12 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { PriceChart } from "../src/components/PriceChart";
-import { initialState, reducer } from "../src/state/reducer";
+import { initialState } from "../src/state/reducer";
 import type { Action, AppState } from "../src/state/reducer";
 import { SETTING_KEYS } from "../src/settings/persist";
 import { resetLastFolders } from "../src/settings/chartSettingsTree";
 import { openFolder } from "./settingsFolders";
+import { venueReducer as reducer } from "./venueFrames";
 
 // Wicks and colours (Charts follow-up, decisions 5 and 6).
 

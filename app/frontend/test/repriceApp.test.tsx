@@ -41,8 +41,9 @@ vi.mock("../src/state/useOrderBook", async () => {
 vi.mock("../src/state/useIgnitionPrice", () => ({ useIgnitionPrice: () => ({ openPx: undefined }) }));
 
 import App from "../src/App";
-import { initialState, reducer } from "../src/state/reducer";
+import { initialState } from "../src/state/reducer";
 import { newOrderFrame } from "../src/protocol/encode";
+import { venueReducer as reducer } from "./venueFrames";
 
 const S = 1_000_000_000;
 const NS = 15 * S;

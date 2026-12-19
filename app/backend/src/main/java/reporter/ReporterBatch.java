@@ -11,7 +11,8 @@ import java.util.List;
 public final class ReporterBatch {
 
     /** A NEW command. Nullable values are SQL NULL. */
-    public record OrderRow(long inboundSeq, long orderId, long participantId, Integer businessDate, String symbol,
+    public record OrderRow(long inboundSeq, long orderId, long participantId, Long traderId, Integer businessDate,
+                           String symbol,
                            String side, String ordType, String timeInForce, Long limitPrice, long quantity,
                            Long displayQuantity, long receivedTs) {
     }

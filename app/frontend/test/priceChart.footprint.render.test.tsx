@@ -3,11 +3,12 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 import { PriceChart } from "../src/components/PriceChart";
 import { FOOTPRINT_CAP } from "../src/bars";
-import { initialState, reducer } from "../src/state/reducer";
+import { initialState } from "../src/state/reducer";
 import type { Action, AppState } from "../src/state/reducer";
 import type { ExecFrame, Side } from "../src/protocol/messages";
 import { SETTING_KEYS } from "../src/settings/persist";
 import { resetLastFolders } from "../src/settings/chartSettingsTree";
+import { venueReducer as reducer } from "./venueFrames";
 
 // P19-6: the footprint chart type.
 

@@ -152,6 +152,8 @@ public class WebSocketFrameHandler extends SimpleChannelInboundHandler<WebSocket
     @Override
     public void userEventTriggered(ChannelHandlerContext ctx, Object evt) throws Exception {
         if (evt instanceof WebSocketServerProtocolHandler.HandshakeComplete) {
+            // Before it can receive anything: from the moment it is in the group, EXEC frames are routed by this.
+            ctx.channel().attr(ChannelRegistry.IDENTITY).setIfAbsent(unbound);
             channelGroup.add(ctx.channel());
             log.info("WS client connected: {} ({} total)",
                     ctx.channel().remoteAddress(), channelGroup.size());
@@ -335,7 +337,7 @@ public class WebSocketFrameHandler extends SimpleChannelInboundHandler<WebSocket
             resend.refuse(channel, fromSeq.longValue(), "UNAUTHENTICATED");   // P24-3: market data only
             return;
         }
-        resend.request(channel, fromSeq.longValue());
+        resend.request(channel, identity.participantId(), fromSeq.longValue());
     }
 
     /**

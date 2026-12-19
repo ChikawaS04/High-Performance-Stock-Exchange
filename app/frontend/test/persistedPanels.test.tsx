@@ -32,8 +32,8 @@ const BOOK: BookState = {
 };
 
 const TAPE: TapeEntry[] = [
-    { tradeId: 2, pricePx: 1_502_500, quantity: 300, aggressorOrderId: 9, passiveOrderId: 8, timestamp: 2, mine: false },
-    { tradeId: 1, pricePx: 1_500_000, quantity: 100, aggressorOrderId: 9, passiveOrderId: 8, timestamp: 1, mine: false },
+    { tradeId: 2, pricePx: 1_502_500, quantity: 300, timestamp: 2, mine: false },
+    { tradeId: 1, pricePx: 1_500_000, quantity: 100, timestamp: 1, mine: false },
 ];
 
 describe("persisted panel settings survive a page switch (D10)", () => {

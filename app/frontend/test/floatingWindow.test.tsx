@@ -183,8 +183,8 @@ const BOOK: BookState = {
 };
 
 const TAPE: TapeEntry[] = [
-    { tradeId: 2, pricePx: 14_466_900, quantity: 5, aggressorOrderId: 9, passiveOrderId: 8, timestamp: 2e9, mine: false },
-    { tradeId: 1, pricePx: 14_466_800, quantity: 5, aggressorOrderId: 9, passiveOrderId: 8, timestamp: 1e9, mine: false },
+    { tradeId: 2, pricePx: 14_466_900, quantity: 5, timestamp: 2e9, mine: false },
+    { tradeId: 1, pricePx: 14_466_800, quantity: 5, timestamp: 1e9, mine: false },
 ];
 
 function stubBox(width: number, height: number): void {

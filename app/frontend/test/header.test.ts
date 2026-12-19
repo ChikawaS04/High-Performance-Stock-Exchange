@@ -15,8 +15,6 @@ function tapeAt(pricePx: number, timestamp = 0): TapeEntry[] {
             tradeId: 1,
             pricePx,
             quantity: 1,
-            aggressorOrderId: 1,
-            passiveOrderId: 2,
             timestamp,
             mine: false,
         },

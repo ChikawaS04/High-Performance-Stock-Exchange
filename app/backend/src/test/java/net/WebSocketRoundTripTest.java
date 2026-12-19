@@ -103,7 +103,7 @@ class WebSocketRoundTripTest {
         // P7-2: the edge needs a clock for the raw-FIX echo stamp. A real EpochNanoClock here
         // rather than a fixed supplier, so the echo assertions also prove a sane epoch value.
         // P15-6: RESEND wired as Main wires it; the server owns the service and stops it.
-        ResendService resend = new ResendService(venue.pipeline().outboundHistory(), new ExecutionFrames()::toJson);
+        ResendService resend = new ResendService(venue.pipeline().outboundHistory(), new ExecutionFrames());
         server = new WebSocketServer(0, gateway, new EpochNanoClock(), resend);
         WebSocketPublisher publisher = new WebSocketPublisher(server.getChannelGroup());
 

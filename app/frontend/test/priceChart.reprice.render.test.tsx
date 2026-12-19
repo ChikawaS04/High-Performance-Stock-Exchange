@@ -3,11 +3,12 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 import { PriceChart } from "../src/components/PriceChart";
 import { PriceChartOverlay } from "../src/components/PriceChartOverlay";
-import { initialState, reducer } from "../src/state/reducer";
+import { initialState } from "../src/state/reducer";
 import type { Action, AppState } from "../src/state/reducer";
 import type { WorkingOrder } from "../src/ownExecutions";
 import { formatPrice } from "../src/format";
 import { isOnTick } from "../src/prices";
+import { venueReducer as reducer } from "./venueFrames";
 
 // P18-4: drag a working limit order's tag to reprice it, confirmed in Modify order.
 

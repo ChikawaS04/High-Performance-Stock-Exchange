@@ -95,6 +95,7 @@ public final class AuthRoutes implements AuthHandler {
     private final AllowedOrigins origins;
     private final ApiExecutor<AuthConnection> executor;
     private final UpgradeAuth upgrades;
+    private final ApiCallers callers;
     /** Run after a request that may have ended a session has committed (P24-3); null until the server sets it. */
     private volatile Runnable sessionsChanged;
     private final ObjectMapper mapper = new ObjectMapper();
@@ -115,6 +116,7 @@ public final class AuthRoutes implements AuthHandler {
         this.executor = new ApiExecutor<>("auth", threads, maxPending,
                 () -> new AuthConnection(connections, STATEMENT_TIMEOUT_MS), AuthConnection::close, CLOSE_TIMEOUT_MS);
         this.upgrades = new UpgradeAuth(service, connections);
+        this.callers = new ApiCallers(service, connections);
     }
 
     public AuthRoutes(AuthService service, AuthLimiter limiter, ApiService.ConnectionSource connections) {
@@ -138,6 +140,11 @@ public final class AuthRoutes implements AuthHandler {
     @Override
     public UpgradeHandler upgrades() {
         return upgrades;
+    }
+
+    @Override
+    public ApiCallers callers() {
+        return callers;
     }
 
     @Override
@@ -414,5 +421,6 @@ public final class AuthRoutes implements AuthHandler {
     public void close() {
         executor.close();
         upgrades.close();
+        callers.close();
     }
 }

@@ -2,12 +2,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 import { PriceChart, priceChartLayout } from "../src/components/PriceChart";
-import { initialState, reducer } from "../src/state/reducer";
+import { initialState } from "../src/state/reducer";
 import type { Action, AppState } from "../src/state/reducer";
 import type { ExecFrame } from "../src/protocol/messages";
 import { formatClockNanos, formatPrice, formatQty } from "../src/format";
 import { emptyBars } from "../src/bars";
 import { SETTING_KEYS } from "../src/settings/persist";
+import { venueReducer as reducer } from "./venueFrames";
 
 afterEach(() => {
     cleanup();

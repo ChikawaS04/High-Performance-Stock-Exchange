@@ -57,7 +57,8 @@
  * bot) left of the status filter, persisted like it, and an Owner column. Other
  * participants' rows come from the reducer's marketOrders slice, built from the
  * EXEC stream alone; blotterRows merges both sources into one row shape. Cancel is
- * offered only on this terminal's own rows: the venue has no ownership check, so a
+ * offered only on this terminal's own rows. The venue refuses a cancel of another
+ * participant's order (P24-4), but while sign-in is off everyone is one participant, so a
  * cancel on a bot's row would really cancel the bot's order. For another
  * participant's row the Sent column shows the venue time of its first report, and
  * TIF and Price show a dash where the wire never stated them.

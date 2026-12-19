@@ -11,6 +11,11 @@ public interface ApiHandler extends AutoCloseable {
     /** True if {@code path} (no query string) is one of the routes; anything else under /api is a 404. */
     boolean isRoute(String path);
 
+    /** True if the answer depends on who is asking, so the caller must be found before {@link #handle} (P24-4). */
+    default boolean isScoped(String path) {
+        return false;
+    }
+
     /**
      * Starts a GET of a route. Called on the event loop; never blocks and never touches the database.
      *

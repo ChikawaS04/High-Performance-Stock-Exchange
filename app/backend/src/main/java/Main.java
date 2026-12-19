@@ -187,7 +187,7 @@ public final class Main {
         disk.start();
         // RESEND: replays the outbound recording with the live EXEC serializer; the server owns it.
         // Public clients get their own small pool, an interval and a depth floor (P16-9).
-        ResendService resend = new ResendService(pipeline.outboundHistory(), new ExecutionFrames()::toJson,
+        ResendService resend = new ResendService(pipeline.outboundHistory(), new ExecutionFrames(),
                 new ResendService.Limits(config.resendPublicMaxPending(),
                         config.resendPublicIntervalMillis() * 1_000_000L, config.resendPublicMaxEvents()));
         // Public access limits on the WebSocket port (P16-9, D15): frame buckets, the 1008 close, connection caps.
@@ -214,7 +214,8 @@ public final class Main {
         // The L3 channel (P23-2): the pipeline owns the builder; the server queues subscribe requests to it.
         WebSocketServer server = new WebSocketServer(config.port(), gateway, clock, resend, pipeline, api, ignition,
                 access, pipeline.l3Publisher(), auth);
-        WebSocketPublisher publisher = new WebSocketPublisher(server.getChannelGroup(), server.getBookFrameCache());
+        WebSocketPublisher publisher = new WebSocketPublisher(server.getChannelGroup(), server.getBookFrameCache(),
+                server.participants());
 
         // --- 4. Subscribers (must precede start). Independent consumers, each with its own
         // sequence (§3.4); an exception in one is logged and never stalls the engine. ------

@@ -36,7 +36,7 @@ class ApiServiceTest {
         for (int i = 0; i < pairs.length; i += 2) {
             params.computeIfAbsent(pairs[i], k -> new ArrayList<>()).add(pairs[i + 1]);
         }
-        return new ApiRequest(path, params);
+        return new ApiRequest(path, params, ApiRequest.HOUSE);
     }
 
     private static ApiService.ConnectionSource refusing(String sqlState) {
@@ -57,10 +57,10 @@ class ApiServiceTest {
     void theRoutesAreTheFixedSet() {
         api = new ApiService(refusing("08001"));
         for (String path : List.of("/api/trades", "/api/reports/daily", "/api/reports/volume", "/api/reports/statement",
-                "/api/candles")) {
+                "/api/candles", "/api/orders/open")) {
             assertTrue(api.isRoute(path), path);
         }
-        for (String path : List.of("/api", "/api/", "/api/trades/", "/api/reports", "/api/Trades")) {
+        for (String path : List.of("/api", "/api/", "/api/trades/", "/api/reports", "/api/Trades", "/api/orders")) {
             assertFalse(api.isRoute(path), path);
         }
         assertSame(ApiResponse.NOT_FOUND, api.handle(request("/api/nope"), r -> fail("never queued")));

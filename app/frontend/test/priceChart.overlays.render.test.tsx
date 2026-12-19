@@ -5,7 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import { PriceChart } from "../src/components/PriceChart";
 import { PriceChartOverlay } from "../src/components/PriceChartOverlay";
 import { ChartsPage } from "../src/pages/ChartsPage";
-import { initialState, reducer } from "../src/state/reducer";
+import { initialState } from "../src/state/reducer";
 import type { Action, AppState, OwnFill } from "../src/state/reducer";
 import type { WorkingOrder } from "../src/ownExecutions";
 import type { ExecFrame, Side } from "../src/protocol/messages";
@@ -13,6 +13,7 @@ import { newOrderFrame } from "../src/protocol/encode";
 import { BOT_BLOCK } from "../src/participants";
 import { formatPrice, formatQty } from "../src/format";
 import { SETTING_KEYS } from "../src/settings/persist";
+import { venueReducer as reducer } from "./venueFrames";
 
 // P18-2: own fill markers on the chart.
 

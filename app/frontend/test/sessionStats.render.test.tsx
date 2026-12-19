@@ -22,8 +22,6 @@ function entry(partial: Partial<TapeEntry> = {}): TapeEntry {
         tradeId: 1,
         pricePx: 1500000,
         quantity: 1,
-        aggressorOrderId: 1,
-        passiveOrderId: 2,
         timestamp: 1,
         mine: false,
         ...partial,

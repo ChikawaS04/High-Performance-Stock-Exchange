@@ -17,10 +17,8 @@
  *    microsecond the digits reflect JSON-number (IEEE-754) transport rounding, not
  *    engine truth.
  *
- *  - Aggressor side on every print. The fill frame's aggressorSide (sent by the
- *    server on every fill) is copied onto TapeEntry by the reducer, so bot and other
- *    participants' prints show BUY or SELL too; a frame without it falls back to the
- *    P7-6 derivation from this client's own orders. Shown as the Side
+ *  - Aggressor side on every print, from the venue's public TRADE frame (P24-4), so
+ *    every participant's prints show BUY or SELL. Shown as the Side
  *    cell, styled exactly like the open-orders Side cell (DESIGN_SYSTEM.md §9): the
  *    legible quote colour on a translucent wash of the same hue.
  *
@@ -304,7 +302,7 @@ export function TradeTape({ tape }: TradeTapeProps) {
                     <span className="trade-tape__head-chg trade-tape__head-chg--pct">Change %</span>
                     <span className="trade-tape__head-price">Price</span>
                     <span className="trade-tape__head-qty">Size</span>
-                    <span className="trade-tape__head-side" title="Aggressor side, shown for your own trades only">
+                    <span className="trade-tape__head-side" title="Aggressor side">
                         Side
                     </span>
                 </div>

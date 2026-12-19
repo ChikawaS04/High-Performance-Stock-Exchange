@@ -16,10 +16,11 @@ import {
 import { BUBBLE_MAX_R, gridFor, rowReadout, xOfNs, yOfPx } from "../src/heatmap/layout";
 import type { HeatView } from "../src/heatmap/layout";
 import { HEATMAP_TICK_NS, createDepthRing, ingestBook } from "../src/heatmap/depthRing";
-import { HEATMAP_TRADE_CAP, initialState, reducer } from "../src/state/reducer";
+import { HEATMAP_TRADE_CAP, initialState } from "../src/state/reducer";
 import type { Action, AppState, TapeEntry } from "../src/state/reducer";
 import { parseServerFrame } from "../src/protocol/messages";
 import type { ServerFrame } from "../src/protocol/messages";
+import { venueReducer as reducer } from "./venueFrames";
 
 const T = 100;
 const PX = 1_500_000;
@@ -34,8 +35,6 @@ function trade(i: number, over: Partial<TapeEntry> = {}): TapeEntry {
         tradeId: i,
         pricePx: PX,
         quantity: 100,
-        aggressorOrderId: 1,
-        passiveOrderId: 2,
         timestamp: T0 + i * S,
         mine: false,
         aggressorSide: "BUY",

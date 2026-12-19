@@ -52,6 +52,14 @@ class ResendServiceTest {
     private ResendService service;
     private final List<EmbeddedChannel> channels = new ArrayList<>();
 
+    /** The house on both sides: every field of the event is the requester's to see, as on the live venue. */
+    private static ExecutionEvent event(long seq) {
+        ExecutionEvent e = OutboundRecordings.fill(seq);
+        e.aggressorParticipantId = 1;
+        e.passiveParticipantId = 1;
+        return e;
+    }
+
     /** Events 1..n; may hold every replay until released, or fail. */
     private static final class ScriptedHistory implements ExecutionHistory {
         final List<ExecutionEvent> events = new ArrayList<>();
@@ -63,7 +71,7 @@ class ResendServiceTest {
         volatile long firstAvailable = 1;
 
         ScriptedHistory(int n) {
-            for (int i = 1; i <= n; i++) events.add(OutboundRecordings.fill(i));
+            for (int i = 1; i <= n; i++) events.add(event(i));
             published.set(n);
         }
 
@@ -103,7 +111,7 @@ class ResendServiceTest {
     void setUp() {
         group = new DefaultChannelGroup("test", GlobalEventExecutor.INSTANCE);
         history = new ScriptedHistory(EVENTS);
-        service = new ResendService(history, frames::toJson);
+        service = new ResendService(history, frames);
     }
 
     @AfterEach
@@ -142,8 +150,16 @@ class ResendServiceTest {
 
     private List<String> execs(int from, int to) {
         List<String> out = new ArrayList<>();
-        for (int i = from; i <= to; i++) out.add(frames.toJson(OutboundRecordings.fill(i)));
+        for (int i = from; i <= to; i++) {
+            out.add(frames.publicJson(event(i)));   // TRADE, then the EXEC of the same seq
+            out.add(frames.toJson(event(i)));
+        }
         return out;
+    }
+
+    private static List<String> withLast(List<String> list, String last) {
+        list.add(last);
+        return list;
     }
 
     private JsonNode json(String text) {
@@ -245,8 +261,9 @@ class ResendServiceTest {
         history.hold.countDown();
         awaitFinished(ResendService.MAX_PENDING);
         for (EmbeddedChannel ch : served) {
-            assertEquals(List.of(frames.toJson(OutboundRecordings.fill(9)), frames.toJson(OutboundRecordings.fill(10)),
-                    complete(9, EVENTS, 2)), drain(ch));
+            List<String> expected = execs(9, EVENTS);
+            expected.add(complete(9, EVENTS, 2));
+            assertEquals(expected, drain(ch));
         }
     }
 
@@ -268,7 +285,7 @@ class ResendServiceTest {
         resend(a, "1");
         awaitFinished(1);
         List<String> seenByA = drain(a);
-        assertEquals(execs(1, 3), seenByA, "three frames, then the replay stopped: no completion frame");
+        assertEquals(execs(1, 2).subList(0, 3), seenByA, "three frames, then the replay stopped: no completion frame");
         assertFalse(a.isActive());
 
         resend(b, "8");
@@ -289,7 +306,7 @@ class ResendServiceTest {
         history.failure = null;
         resend(a, "10");
         awaitFinished(2);
-        assertEquals(List.of(frames.toJson(OutboundRecordings.fill(10)), complete(10, EVENTS, 1)), drain(a),
+        assertEquals(withLast(execs(10, 10), complete(10, EVENTS, 1)), drain(a),
                 "the service carries on after a failed resend");
     }
 
@@ -330,7 +347,7 @@ class ResendServiceTest {
         assertEquals(4, done.path("fromSeq").asLong());
         assertEquals(EVENTS, done.path("toSeq").asLong());
         assertEquals(EVENTS - 3, done.path("count").asLong());
-        assertEquals(EVENTS - 3, out.size() - 1);
+        assertEquals(2 * (EVENTS - 3), out.size() - 1, "each event is a fill: a TRADE and an EXEC");
     }
 
     @Test
@@ -349,7 +366,7 @@ class ResendServiceTest {
     /** A service with public limits on a test clock: {@code pool} public slots, a 60 s interval, {@code depth} events. */
     private ResendService limited(int pool, long depth) {
         service.close();
-        service = new ResendService(history, frames::toJson,
+        service = new ResendService(history, frames,
                 new ResendService.Limits(pool, 60_000_000_000L, depth), nanos::get);
         return service;
     }
@@ -383,8 +400,7 @@ class ResendServiceTest {
 
         history.hold.countDown();
         awaitFinished(1);
-        assertEquals(List.of(frames.toJson(OutboundRecordings.fill(9)), frames.toJson(OutboundRecordings.fill(10)),
-                complete(9, EVENTS, 2)), drain(first));
+        assertEquals(withLast(execs(9, EVENTS), complete(9, EVENTS, 2)), drain(first));
     }
 
     @Test
@@ -404,7 +420,7 @@ class ResendServiceTest {
         nanos.addAndGet(60_000_000_000L);           // the interval has passed
         resend(b, "10");
         awaitFinished(2);
-        assertEquals(List.of(frames.toJson(OutboundRecordings.fill(10)), complete(10, EVENTS, 1)), drain(b));
+        assertEquals(withLast(execs(10, 10), complete(10, EVENTS, 1)), drain(b));
     }
 
     @Test
@@ -431,7 +447,7 @@ class ResendServiceTest {
         history.hold.countDown();
         awaitFinished(1 + ResendService.MAX_PENDING);
         for (EmbeddedChannel bot : bots) {
-            assertEquals(List.of(frames.toJson(OutboundRecordings.fill(10)), complete(10, EVENTS, 1)), drain(bot));
+            assertEquals(withLast(execs(10, 10), complete(10, EVENTS, 1)), drain(bot));
         }
         assertEquals(0, service.refusedBusy());
     }

@@ -6,8 +6,9 @@
  * a guide summary. Every price is integer units of $0.0001 in both directions;
  * dollars exist only at the render/parse edge (format.ts).
  *
- * Server -> client: BOOK (authoritative book state) | EXEC (notification) |
- * FIX (raw inbound packet echo). Client -> server: NEW | CANCEL.
+ * Server -> client: BOOK (authoritative book state) | TRADE (public print, P24-4) |
+ * EXEC (report to the participant concerned) | FIX (raw inbound packet echo).
+ * Client -> server: NEW | CANCEL.
  */
 
 /** Single instrument; the server emits no symbol field, and expects this one inbound. */
@@ -77,13 +78,41 @@ export function bookMaxLevels(frame: BookFrame): number {
 }
 
 /**
- * Execution report. All nine fields are always present; `-1` marks NA — the
+ * The public trade print (P24-4): one for every trade, to every connection, sent just
+ * before the EXECs of the same trade. It names no participant and no order, so it alone
+ * feeds the tape and everything derived from it; an EXEC then says which prints are ours.
+ */
+export interface TradeFrame {
+    readonly type: "TRADE";
+    readonly tradeId: number;
+    readonly price: number;
+    readonly quantity: number;
+    readonly timestamp: number;
+    /**
+     * The venue's outbound sequence number, the same as on the EXECs of this trade: a
+     * duplicate is a frame whose type and seq were both seen. The parser requires it;
+     * absent only on frames built by hand.
+     */
+    readonly seq?: number;
+    /** The aggressor's side; the venue sends it on every trade. */
+    readonly aggressorSide?: Side;
+}
+
+/**
+ * Execution report, sent only to the connections of the participant it concerns
+ * (P24-4). All nine fields are always present; `-1` marks NA: the
  * server emits a fixed schema and never omits keys.
  *
- * On ORDER_FILLED / ORDER_PARTIALLY_FILLED, `orderId === aggressorOrderId` and
- * `remainingQuantity` is the AGGRESSOR's remaining size. A passive resting order
- * that is hit receives no EXEC of its own (confirmed against MatchingEngine's
- * match loops) — see reducer.ts for how that gap is modelled.
+ * On ORDER_FILLED / ORDER_PARTIALLY_FILLED, when the aggressor is our participant's,
+ * `orderId === aggressorOrderId` and `remainingQuantity` is the AGGRESSOR's remaining
+ * size. When both orders are our participant's (every trade while sign-in is off) that
+ * one EXEC names them both, the resting one in `passiveOrderId`.
+ *
+ * When only the resting order is our participant's, the EXEC is its view of the trade:
+ * always ORDER_PARTIALLY_FILLED, `passiveOrderId` and `filledQuantity` set, and
+ * `orderId`, `aggressorOrderId` and `remainingQuantity` -1, because what is left of the
+ * other side's order is not ours to know. In both cases what is left of a resting order
+ * is derived here from its own quantity (passiveFill in reducer.ts).
  *
  * On ORDER_EXPIRED (P14-5), `orderId` names the expired order and
  * `remainingQuantity` is the quantity that expired unexecuted; every other field
@@ -152,7 +181,7 @@ export interface FixFrame {
     readonly timestamp: number;
 }
 
-export type ServerFrame = BookFrame | ExecFrame | FixFrame;
+export type ServerFrame = BookFrame | TradeFrame | ExecFrame | FixFrame;
 
 /**
  * The outbound NEW order. P14-6 widens it with the three order-attribute fields
@@ -288,7 +317,7 @@ function parseRecord(raw: string): Record<string, unknown> | null {
     return isRecord(parsed) ? parsed : null;
 }
 
-/** BOOK, EXEC or FIX from a parsed object; null for anything else, the L3 types included. */
+/** BOOK, TRADE, EXEC or FIX from a parsed object; null for anything else, the L3 types included. */
 function narrowServerFrame(parsed: Record<string, unknown>): ServerFrame | null {
     switch (parsed.type) {
         case "BOOK": {
@@ -303,6 +332,24 @@ function narrowServerFrame(parsed: Record<string, unknown>): ServerFrame | null 
             const sent = int(parsed.maxLevels);
             const maxLevels = sent !== null && sent > 0 ? sent : LEGACY_BOOK_MAX_LEVELS;
             return { type: "BOOK", bestBid, bestAsk, bids, asks, timestamp, maxLevels };
+        }
+        case "TRADE": {
+            const tradeId = int(parsed.tradeId);
+            const price = int(parsed.price);
+            const quantity = int(parsed.quantity);
+            const timestamp = int(parsed.timestamp);
+            const seq = int(parsed.seq);
+            const aggressorSide = side(parsed.aggressorSide);
+            if (tradeId === null || price === null || quantity === null || timestamp === null || seq === null) return null;
+            return {
+                type: "TRADE",
+                tradeId,
+                price,
+                quantity,
+                timestamp,
+                seq,
+                ...(aggressorSide !== null ? { aggressorSide } : {}),
+            };
         }
         case "EXEC": {
             const execType = parsed.execType;
@@ -380,7 +427,7 @@ export function isFill(frame: ExecFrame): boolean {
  * only by its signed public reference (v2 stand-ins are negative).
  *
  * These frames are a union of their own, never part of ServerFrame: the main
- * reducer sends every non-BOOK, non-FIX frame to its EXEC path, so parseServerFrame
+ * reducer sends every frame that is not BOOK, TRADE or FIX to its EXEC path, so parseServerFrame
  * keeps returning null for them. parseInboundFrame is the one entry for both.
  */
 export type L3EventKind = "ADD" | "EXECUTE" | "DELETE";

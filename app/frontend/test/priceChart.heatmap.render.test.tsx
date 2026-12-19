@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 import { PriceChart } from "../src/components/PriceChart";
-import { initialState, reducer } from "../src/state/reducer";
+import { initialState } from "../src/state/reducer";
 import type { Action, AppState, OwnFill } from "../src/state/reducer";
 import type { BookFrame, ExecFrame, Side } from "../src/protocol/messages";
 import type { WorkingOrder } from "../src/ownExecutions";
@@ -14,6 +14,7 @@ import { HEATMAP_TICK_NS, bucketStartNs } from "../src/heatmap/depthRing";
 import { gridFor, nextDomain, xOfNs, yOfPx } from "../src/heatmap/layout";
 import type { HeatView } from "../src/heatmap/layout";
 import { installFakeCanvas } from "./fakeCanvas";
+import { venueReducer as reducer } from "./venueFrames";
 
 // P20-5: the heatmap chart type on the Charts page.
 

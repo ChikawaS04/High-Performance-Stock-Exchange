@@ -9,8 +9,6 @@ function tapeEntry(tradeId: number, pricePx: number, quantity = 1): TapeEntry {
         tradeId,
         pricePx,
         quantity,
-        aggressorOrderId: -1,
-        passiveOrderId: -1,
         timestamp: tradeId,
         mine: false,
     };

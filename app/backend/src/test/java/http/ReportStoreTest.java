@@ -90,12 +90,19 @@ class ReportStoreTest {
     }
 
     private ApiResponse get(String path, String... pairs) {
+        return getAs(null, path, pairs);
+    }
+
+    /** @param caller who asks; null for the participant a statement names, and the house on the other routes */
+    private ApiResponse getAs(Long caller, String path, String... pairs) {
         Map<String, List<String>> params = new HashMap<>();
         for (int i = 0; i < pairs.length; i += 2) {
             params.computeIfAbsent(pairs[i], k -> new ArrayList<>()).add(pairs[i + 1]);
         }
+        long who = caller != null ? caller : ApiService.STATEMENT.equals(path)
+                ? Long.parseLong(params.get("participantId").get(0)) : ApiRequest.HOUSE;
         CompletableFuture<ApiResponse> later = new CompletableFuture<>();
-        ApiResponse now = api.handle(new ApiRequest(path, params), later::complete);
+        ApiResponse now = api.handle(new ApiRequest(path, params, who), later::complete);
         if (now != null) return now;
         try {
             return later.get(10, TimeUnit.SECONDS);
@@ -105,18 +112,22 @@ class ReportStoreTest {
     }
 
     private String json(String path, String... pairs) {
-        ApiResponse r = get(path, pairs);
+        return jsonAs(null, path, pairs);
+    }
+
+    private String jsonAs(Long caller, String path, String... pairs) {
+        ApiResponse r = getAs(caller, path, pairs);
         String body = new String(r.body(), StandardCharsets.UTF_8);
         assertEquals(200, r.status(), body);
         return body;
     }
 
+    /** A public print: whoever traded, and under whatever order ids, is not in it (P24-4). */
     private static String trade(long seq, long tradeId, String symbol, long price, long qty, String side, long aggOrder,
                                 long passOrder, long aggressor, long passive) {
         return "{\"outboundSeq\":" + seq + ",\"tradeId\":" + tradeId + ",\"timestamp\":" + (1_000 + seq) + ",\"symbol\":\""
                 + symbol + "\",\"price\":" + price + ",\"quantity\":" + qty + ",\"aggressorSide\":\"" + side
-                + "\",\"aggressorOrderId\":" + aggOrder + ",\"passiveOrderId\":" + passOrder + ",\"aggressorParticipantId\":"
-                + aggressor + ",\"passiveParticipantId\":" + passive + "}";
+                + "\"}";
     }
 
     private static String leg(long seq, long tradeId, String symbol, String role, String side, long price, long qty) {
@@ -193,10 +204,64 @@ class ReportStoreTest {
                 + "\"open\":1000000,\"high\":1000100,\"low\":1000000,\"close\":1000100,\"firstTradeTs\":1003,\"lastTradeTs\":1005},"
                 + "{\"symbol\":\"NVDA\",\"tradeCount\":1,\"volume\":1,\"notional\":500050,\"vwap\":500050,"
                 + "\"open\":500050,\"high\":500050,\"low\":500050,\"close\":500050,\"firstTradeTs\":1006,\"lastTradeTs\":1006}],"
-                + "\"obligations\":[{\"participantId\":1,\"symbol\":\"NVDA\",\"bought\":1,\"sold\":1,\"net\":0,\"cashObligation\":0},"
-                + "{\"participantId\":" + BROKER_A + ",\"symbol\":\"ASML\",\"bought\":5,\"sold\":0,\"net\":5,\"cashObligation\":5000200},"
-                + "{\"participantId\":" + BROKER_B + ",\"symbol\":\"ASML\",\"bought\":0,\"sold\":5,\"net\":-5,\"cashObligation\":-5000200}]}",
+                + "\"obligations\":[{\"participantId\":1,\"symbol\":\"NVDA\",\"bought\":1,\"sold\":1,\"net\":0,\"cashObligation\":0}]}",
                 json(ApiService.DAILY, "date", "20261105"));
+    }
+
+    /** P24-4: the same public figures for everyone, and nobody's obligations but the caller's. */
+    @Test
+    void dailyObligationsAreTheCallersOwn() {
+        String house = json(ApiService.DAILY, "date", "20261105");
+        String figures = house.substring(0, house.indexOf("\"obligations\""));
+        assertEquals(figures + "\"obligations\":[{\"participantId\":" + BROKER_A + ",\"symbol\":\"ASML\",\"bought\":5,"
+                + "\"sold\":0,\"net\":5,\"cashObligation\":5000200}]}", jsonAs(BROKER_A, ApiService.DAILY, "date", "20261105"));
+        assertEquals(figures + "\"obligations\":[{\"participantId\":" + BROKER_B + ",\"symbol\":\"ASML\",\"bought\":0,"
+                + "\"sold\":5,\"net\":-5,\"cashObligation\":-5000200}]}", jsonAs(BROKER_B, ApiService.DAILY, "date", "20261105"));
+        assertEquals(figures + "\"obligations\":[]}", jsonAs(ApiRequest.SIGNED_OUT, ApiService.DAILY, "date", "20261105"));
+    }
+
+    /** P24-4: someone else's statement and nobody's are told apart from neither: both 404. Signed out, 401. */
+    @Test
+    void aStatementIsItsParticipantsOnly() {
+        for (long caller : new long[]{1L, BROKER_B}) {
+            assertSame(ApiResponse.NOT_FOUND, getAs(caller, ApiService.STATEMENT, "participantId",
+                    String.valueOf(BROKER_A), "date", "20261105"));
+            assertSame(ApiResponse.NOT_FOUND, getAs(caller, ApiService.STATEMENT, "participantId", "99", "date", "20261105"));
+        }
+        assertSame(ApiResponse.UNAUTHENTICATED, getAs(ApiRequest.SIGNED_OUT, ApiService.STATEMENT, "participantId",
+                String.valueOf(BROKER_A), "date", "20261105"));
+        assertSame(ApiResponse.UNAUTHENTICATED, getAs(ApiRequest.SIGNED_OUT, ApiService.OPEN_ORDERS));
+    }
+
+    /** P24-4: resting orders only, the caller's only, with the checkpoint of the same snapshot. */
+    @Test
+    void openOrdersAreTheCallersRestingOnes() {
+        String insert = "INSERT INTO orders (inbound_seq, order_id, participant_id, business_date, symbol, side, ord_type,"
+                + " time_in_force, limit_price, quantity, display_quantity, received_ts, status, cum_quantity,"
+                + " last_outbound_seq) VALUES ";
+        TestDatabase.execute(insert
+                + "(9001, 5, " + BROKER_A + ", 20261106, 'ASML', 'BUY', 'LIMIT', 'GTC', 1000000, 10, 4, 77, 'PARTIALLY_FILLED', 3, 9),"
+                + "(9002, 6, " + BROKER_A + ", 20261106, 'ASML', 'SELL', 'PEG_MID', 'GTC', NULL, 8, NULL, 78, 'OPEN', 0, 9),"
+                + "(9003, 7, " + BROKER_A + ", 20261106, 'ASML', 'BUY', 'LIMIT', 'GTC', 1000000, 10, NULL, 79, 'CANCELLED', 0, 9),"
+                + "(9004, 8, " + BROKER_A + ", 20261106, 'ASML', 'BUY', 'LIMIT', 'GTC', 1000000, 10, NULL, 80, NULL, 0, 0),"
+                + "(9005, 5, " + BROKER_B + ", 20261106, 'ASML', 'BUY', 'LIMIT', 'GTC', 1000000, 10, NULL, 81, 'OPEN', 0, 9)");
+        String first = "{\"ref\":9001,\"orderId\":5,\"traderId\":null,\"businessDate\":20261106,\"symbol\":\"ASML\","
+                + "\"side\":\"BUY\",\"ordType\":\"LIMIT\",\"timeInForce\":\"GTC\",\"limitPrice\":1000000,\"quantity\":10,"
+                + "\"cumQuantity\":3,\"remainingQuantity\":7,\"displayQuantity\":4,\"receivedTs\":77,"
+                + "\"status\":\"PARTIALLY_FILLED\"}";
+        assertEquals("{\"asOfOutboundSeq\":11,\"participantId\":" + BROKER_A + ",\"truncated\":false,\"orders\":[" + first
+                + ",{\"ref\":9002,\"orderId\":6,\"traderId\":null,\"businessDate\":20261106,\"symbol\":\"ASML\","
+                + "\"side\":\"SELL\",\"ordType\":\"PEG_MID\",\"timeInForce\":\"GTC\",\"limitPrice\":null,\"quantity\":8,"
+                + "\"cumQuantity\":0,\"remainingQuantity\":8,\"displayQuantity\":null,\"receivedTs\":78,"
+                + "\"status\":\"OPEN\"}]}", jsonAs(BROKER_A, ApiService.OPEN_ORDERS));
+        assertEquals("{\"asOfOutboundSeq\":11,\"participantId\":4242,\"truncated\":false,\"orders\":[]}",
+                jsonAs(4242L, ApiService.OPEN_ORDERS));
+
+        TestDatabase.execute(insert.replace(" VALUES ", "") + " SELECT 10000 + g, g, " + BROKER_B + ", 20261106, 'ASML',"
+                + " 'BUY', 'LIMIT', 'GTC', 1000000, 1, NULL, 1, 'OPEN', 0, 9 FROM generate_series(1, 1000) g");
+        String cut = jsonAs(BROKER_B, ApiService.OPEN_ORDERS);
+        assertTrue(cut.contains("\"truncated\":true"), "1,001 orders");
+        assertEquals(ApiService.MAX_OPEN_ORDERS, cut.split("\"ref\":", -1).length - 1);
     }
 
     @Test

@@ -229,7 +229,7 @@ ${p}Session for business date 20261126 is open (recovered); trading resumes"
   printf '%s\n' "$o" "t2 bbbbbbbbbbbb attempt flyway=15 snapshot=3 journal=2" "t3 bbbbbbbbbbbb failed flyway=15 snapshot=3 journal=2" > "$h"
   eq "floor: an attempt that failed still sets the journal floor" "$(credo_floor_of "$h" journal 1)" "2 bbbbbbbbbbbb"
   eq "hint: an unlabelled image is below journal 2" "$(credo_rollback_hint "$h" aaaaaaaaaaaa 15 3 "")" \
-     "deploy/deploy.sh --tag aaaaaaaaaaaa --force (it is below the compatibility floor V15, snapshot schema 3, journal schema 2)"
+     "deploy/deploy.sh --tag aaaaaaaaaaaa --force (it is below the compatibility floor V15, snapshot schema 3, journal schema 2, ownership 0)"
   eq "hint: an image of journal 2 is not" "$(credo_rollback_hint "$h" cccccccccccc 15 3 2)" "deploy/deploy.sh --tag cccccccccccc"
   eq "hint: an older migration still needs --force" "$(credo_rollback_hint "$h" cccccccccccc 14 3 2 | grep -c -e --force)" 1
   eq "owner warning: none for an image of journal 2" "$(credo_owner_warning "$h" 2)" ""
@@ -241,6 +241,25 @@ ${p}Session for business date 20261126 is open (recovered); trading resumes"
   eq "hint: enforced, it names both flags" "$(credo_rollback_hint "$h" aaaaaaaaaaaa 15 3 "" | grep -c -e '--tag aaaaaaaaaaaa --force --force-reassign-owners (')" 1
   eq "hint: enforced, an image of journal 2 needs neither" "$(credo_rollback_hint "$h" cccccccccccc 15 3 2)" "deploy/deploy.sh --tag cccccccccccc"
   eq "hint: enforced, below the migrations only needs --force alone" "$(credo_rollback_hint "$h" cccccccccccc 14 3 2 | grep -c reassign)" 0
+
+  # The ownership floor (P24-4): same schemas, so only the label tells the images apart.
+  h4="$tmp/history4"
+  printf '%s\n' "$o journal=2" "t2 dddddddddddd attempt flyway=15 snapshot=3 journal=2 ownership=1" > "$h4"
+  eq "floor: a history from before the ownership field is 0" "$(credo_floor_of "$h" ownership)" "0 -"
+  eq "floor: an attempt sets the ownership floor" "$(credo_floor_of "$h4" ownership)" "1 dddddddddddd"
+  own="WARN a rollback below ownership 1 stops keeping participants apart once AUTH_ENFORCED=true."
+  eq "ownership warning: none before ownership 1" "$(credo_ownership_warning "$h" "")" ""
+  eq "ownership warning: none for an image of ownership 1" "$(credo_ownership_warning "$h4" 1)" ""
+  eq "ownership warning: enforced" "$(credo_ownership_warning "$h4" "")" \
+     "$own It is true now, so such a rollback is refused: --force does not override that, only --force-reassign-owners beside it does"
+  eq "hint: enforced, an unlabelled image needs both flags" "$(credo_rollback_hint "$h4" aaaaaaaaaaaa 15 3 2 "")" \
+     "deploy/deploy.sh --tag aaaaaaaaaaaa --force --force-reassign-owners (it is below the compatibility floor V15, snapshot schema 3, journal schema 2, ownership 1)"
+  eq "hint: enforced, an image of ownership 1 needs neither" "$(credo_rollback_hint "$h4" dddddddddddd 15 3 2 1)" "deploy/deploy.sh --tag dddddddddddd"
+  printf 'AUTH_ENFORCED=false\n' > "$CREDO_ENV"
+  eq "ownership warning: not enforced" "$(credo_ownership_warning "$h4" 0)" \
+     "$own It is not true now, so unless it was true earlier every order and connection is participant 1's"
+  eq "hint: not enforced, an unlabelled image needs --force alone" "$(credo_rollback_hint "$h4" aaaaaaaaaaaa 15 3 2 "")" \
+     "deploy/deploy.sh --tag aaaaaaaaaaaa --force (it is below the compatibility floor V15, snapshot schema 3, journal schema 2, ownership 1)"
   on=""
   for v in true TRUE '"true"' "'true'" 'true # S9' yes false '"false"' 'false # not yet' ''; do
       printf 'AUTH_ENFORCED=%s\n' "$v" > "$CREDO_ENV"; credo_auth_enforced && on="$on 1" || on="$on 0"
@@ -253,7 +272,10 @@ ${p}Session for business date 20261126 is open (recovered); trading resumes"
   cat > "$srv/bin/docker" <<'STUB'
 #!/usr/bin/env bash
 [ "$1 $2" = "image inspect" ] || { echo "STUB docker $1"; exit 97; }
-case "$*" in *credo.sha*) echo aaaaaaaaaaaa0000 ;; *credo.flyway*) echo 15 ;; *credo.snapshot*) echo 3 ;; esac
+case "$*" in
+    *credo.sha*) echo aaaaaaaaaaaa0000 ;; *credo.flyway*) echo 15 ;; *credo.snapshot*) echo 3 ;;
+    *credo.journal*) echo "${STUB_JOURNAL:-}" ;; *credo.ownership*) echo "${STUB_OWNERSHIP:-}" ;;
+esac
 STUB
   printf '#!/usr/bin/env bash\ncase "$2" in %%a) echo 600 ;; *) id -un ;; esac\n' > "$srv/bin/stat"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$srv/bin/flock"
@@ -270,6 +292,8 @@ STUB
       grep -q 'Going ahead because of --force-reassign-owners' <<< "$out" && said="$said reassigning"
       grep -q 'gives every order and trade it replays, whoever owns it, to participant 1' <<< "$out" && said="$said says-what"
       grep -q 'WARN a rollback below journal schema 2' <<< "$out" && said="$said warned"
+      grep -q 'does not keep participants apart: it sends every execution to every connection' <<< "$out" && said="$said says-apart"
+      grep -q 'WARN a rollback below ownership 1' <<< "$out" && said="$said warned-apart"
       grep -q 'PLANTEDSECRET' <<< "$out" && said="$said LEAKED"
       if [ "${said#refused}" != "$said" ]; then   # a refusal comes before any change
           { grep -q 'STUB docker' <<< "$out" || ! cmp -s "$h" "$srv/credo/deploy-history"; } && said="$said BUT-CHANGED"
@@ -283,6 +307,24 @@ STUB
   eq "rollback, enforced in quotes: --force alone is refused" "$(attempt '"true"' --force)" "refused says-what warned"
   eq "rollback, enforced: --force-reassign-owners without --force is refused" "$(attempt true --force-reassign-owners | grep -c '^refused')" 1
   eq "rollback, enforced: both flags go ahead and say what happens" "$(attempt true --force --force-reassign-owners)" " forced reassigning says-what warned"
+  # P24-4: the target reads owners (journal 2) but does not keep participants apart, as eab35e080c83.
+  h3="$h"; h="$h4"; export STUB_JOURNAL=2
+  eq "rollback below ownership, not enforced: refused without --force" "$(attempt false)" "refused warned-apart"
+  eq "rollback below ownership, not enforced: --force goes ahead with the warning" "$(attempt false --force)" " forced warned-apart"
+  eq "rollback below ownership, enforced: refused" "$(attempt true)" "refused says-apart warned-apart"
+  eq "rollback below ownership, enforced: --force alone is refused" "$(attempt true --force)" "refused says-apart warned-apart"
+  eq "rollback below ownership, enforced: --force-reassign-owners alone is refused" "$(attempt true --force-reassign-owners | grep -c '^refused')" 1
+  eq "rollback below ownership, enforced: both flags go ahead and say what happens" "$(attempt true --force --force-reassign-owners)" \
+     " forced reassigning says-apart warned-apart"
+  eq "a target of ownership 1 is not refused, enforced" "$(STUB_OWNERSHIP=1 attempt true)" ""
+  added=$(HISTORY="$srv/added"; eval "$(sed -n '/^history_add() {/,/^}/p' deploy/credo-server.sh)"
+      history_add "$old" attempt 16 3 2 1; history_add "$old" ok 16 3 2 ""; cut -d' ' -f2- "$HISTORY" | tr '\n' '|')
+  eq "history: the ownership is recorded, and none counts as 0" "$added" \
+     "$old attempt flyway=16 snapshot=3 journal=2 ownership=1|$old ok flyway=16 snapshot=3 journal=2 ownership=0|"
+  eq "history: each state of a deploy passes the ownership on" "$(grep -c 'history_add "$tag" .* "$ownership"$' deploy/credo-server.sh)" 3
+  export STUB_JOURNAL=
+  eq "rollback below both, enforced: says both" "$(attempt true --force)" "refused says-what warned says-apart warned-apart"
+  unset STUB_JOURNAL; h="$h3"
   dry=$(bash deploy/deploy.sh --tag "$old" --force --force-reassign-owners --dry-run 2>&1)
   rm -rf "$(sed -n 's/^deploy.sh: dry run: work folder kept at //p' <<< "$dry")"
   eq "deploy.sh passes both flags on" "$(grep -c -e '--rollback.*--force --force-reassign-owners' <<< "$dry")" 1
@@ -291,6 +333,8 @@ STUB
   eq "credo_env_get still refuses a secret" "$(credo_env_get DB_PASSWORD 2> /dev/null; echo "rc=$?")" "rc=2"
   eq "the journal schema version deploy.sh reads" "$(grep -o -E 'version="[0-9]+"' app/backend/src/main/resources/sbe/exchange-schema.xml | head -n 1)" 'version="2"'
   eq "deploy.sh labels and records it" "$(grep -c -e 'credo.journal=\$journal' -e 'journal=%s' deploy/deploy.sh)" 2
+  eq "deploy.sh stamps the ownership level the floor asks for" "$(sed -n 's/^OWNERSHIP=//p' deploy/deploy.sh)" "$CREDO_OWNERSHIP_SCOPED"
+  eq "deploy.sh labels and records the ownership" "$(grep -c -e 'credo.ownership=\$OWNERSHIP' -e 'ownership=%s' deploy/deploy.sh)" 2
 
   hj='{"status":"UP","journal":{"inbound":{"recordingId":0,"startPosition":0,"recordedPosition":99,"bytesOnDisk":1},"outbound":{"recordingId":1,"startPosition":1048576,"recordedPosition":5242880,"bytesOnDisk":4194304},"retention":{}},"businessDate":20261125}'
   eq "outbound field: startPosition, not the inbound one" "$(credo_outbound_field "$hj" startPosition)" 1048576

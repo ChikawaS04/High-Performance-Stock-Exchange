@@ -26,6 +26,11 @@ public interface AuthHandler extends AutoCloseable {
         return null;
     }
 
+    /** Who an {@code /api} request acts for (P24-4); null when this handler does not decide it: then the house. */
+    default ApiCallers callers() {
+        return null;
+    }
+
     /** {@code hook} runs, on an executor thread, after a request that may have ended a session has committed. */
     default void onSessionsChanged(Runnable hook) {
     }

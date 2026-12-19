@@ -241,7 +241,7 @@ public final class SnapshotCodec {
         }
 
         List<RestoredSnapshot.RestoredOrder> orders = new ArrayList<>((int) orderCount);
-        Set<Long> ids = new HashSet<>();
+        Set<OrderKey> ids = new HashSet<>();   // P24-4: an id is unique within its participant
         Set<Long> refs = new HashSet<>();
         RestingOrderDecoder order = new RestingOrderDecoder();
         int offset = ordersStart;
@@ -283,8 +283,9 @@ public final class SnapshotCodec {
             } catch (IllegalArgumentException e) {
                 throw new InvalidSnapshotException("order " + order.orderId() + ": " + e.getMessage(), e);
             }
-            if (!ids.add(restored.getOrderID())) {
-                throw new InvalidSnapshotException("duplicate order id " + restored.getOrderID());
+            if (!ids.add(new OrderKey(restored.getParticipantID(), restored.getOrderID()))) {
+                throw new InvalidSnapshotException("duplicate order id " + restored.getOrderID() + " of participant "
+                        + restored.getParticipantID());
             }
             if (publicRef != Order.NO_REF && !refs.add(publicRef)) {
                 throw new InvalidSnapshotException("duplicate public reference " + publicRef);
@@ -300,6 +301,9 @@ public final class SnapshotCodec {
                 snapshot.outboundLastSeq(), snapshot.nextTradeId(), snapshot.lastCommandTimestamp(),
                 List.copyOf(orders), version, sessionOpen, businessDate, lastClosed, symbol,
                 outboundRecordingId, outboundPosition, closeDate);
+    }
+
+    private record OrderKey(long participantId, long orderId) {
     }
 
     /** The smallest root block a snapshot of {@code version} may carry. */

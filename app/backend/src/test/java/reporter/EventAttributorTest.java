@@ -263,6 +263,125 @@ class EventAttributorTest {
         assertEquals(DAY, batch.orders.get(0).businessDate());
     }
 
+    // --- one client order id in two participants (P24-4) ---
+
+    private static final long OTHER = 2L;
+
+    private long newOrderOf(long participant, long trader, long id, long qty) {
+        OrderEvent c = base(OrderEventType.NEW_ORDER);
+        c.participantId = participant;
+        c.traderId = trader;
+        c.orderId = id;
+        c.side = Side.BUY;
+        c.ordType = OrdType.LIMIT;
+        c.tif = TimeInForce.GTC;
+        c.price = PRICE;
+        c.quantity = qty;
+        return command(c);
+    }
+
+    private long cancelOf(long participant, long id) {
+        OrderEvent c = base(OrderEventType.CANCEL_ORDER);
+        c.participantId = participant;
+        c.orderId = 9_000L + id;
+        c.originalOrderId = id;
+        return command(c);
+    }
+
+    private void fillOf(long commandSeq, long aggressorOwner, long aggressor, long passiveOwner, long passive, long qty,
+                        long remaining) {
+        event(remaining == 0 ? ExecutionEventType.ORDER_FILLED : ExecutionEventType.ORDER_PARTIALLY_FILLED, commandSeq, e -> {
+            e.orderId = aggressor;
+            e.tradeId = e.seq;
+            e.price = PRICE;
+            e.filledQuantity = qty;
+            e.remainingQuantity = remaining;
+            e.aggressorOrderId = aggressor;
+            e.passiveOrderId = passive;
+            e.aggressorSide = Side.BUY;
+            e.aggressorParticipantId = aggressorOwner;
+            e.passiveParticipantId = passiveOwner;
+        });
+    }
+
+    @Test
+    void theSameIdRestingInTwoParticipantsIsTwoOrders() {
+        open();
+        long mine = newOrderOf(1L, 11L, 7L, 10L);
+        accepted(mine, 7L, 10L);
+        long theirs = newOrderOf(OTHER, OrderEvent.NO_TRADER, 7L, 20L);
+        accepted(theirs, 7L, 20L);
+        assertEquals(2, attributor.restingCount());
+        assertEquals(11L, batch.orders.get(0).traderId());
+        assertNull(batch.orders.get(1).traderId());
+
+        long aggressor = newOrderOf(1L, 11L, 8L, 5L);
+        fillOf(aggressor, 1L, 8L, OTHER, 7L, 5L, 0L);
+        assertEquals(theirs, lastExecution().passiveOrderInboundSeq());
+        assertStatus(theirs, "PARTIALLY_FILLED", 5L);
+        assertStatus(mine, "OPEN", 0L);
+
+        cancelled(cancelOf(OTHER, 7L), 7L);
+        assertStatus(theirs, "CANCELLED", 5L);
+        assertStatus(mine, "OPEN", 0L);
+        assertEquals(1, attributor.restingCount());
+    }
+
+    /** A new order trades with the other participant's order of its own id: two orders, not one on both sides. */
+    @Test
+    void aFillBetweenEqualIdsNamesEachSidesOwnOrder() {
+        open();
+        long passive = newOrderOf(OTHER, 22L, 7L, 10L);
+        accepted(passive, 7L, 10L);
+        long aggressor = newOrderOf(1L, 11L, 7L, 4L);
+        fillOf(aggressor, 1L, 7L, OTHER, 7L, 4L, 0L);
+        assertEquals(aggressor, lastExecution().orderInboundSeq());
+        assertEquals(passive, lastExecution().passiveOrderInboundSeq());
+        assertStatus(aggressor, "FILLED", 4L);
+        assertStatus(passive, "PARTIALLY_FILLED", 4L);
+    }
+
+    /** The peg that a lit NEW sets off has the NEW's id in another participant. */
+    @Test
+    void aPegCrossIsNotTakenForTheNewWithTheSameId() {
+        open();
+        long pegBid = newOrderOf(1L, 11L, 1L, 5L);
+        accepted(pegBid, 1L, 5L);
+        long pegAsk = newOrderOf(OTHER, 22L, 3L, 5L);
+        accepted(pegAsk, 3L, 5L);
+        long lit = newOrderOf(1L, 11L, 3L, 1L);
+        accepted(lit, 3L, 1L);
+        fillOf(lit, OTHER, 3L, 1L, 1L, 5L, 0L);
+        assertEquals(pegAsk, lastExecution().orderInboundSeq());
+        assertStatus(pegAsk, "FILLED", 5L);
+        assertStatus(lit, "OPEN", 0L);
+    }
+
+    /** Refusing to cancel another participant's order says nothing about that order in the audit trail. */
+    @Test
+    void aForeignCancelIsRejectedAndLinkedToNoOrder() {
+        open();
+        long mine = newOrderOf(1L, 11L, 7L, 10L);
+        accepted(mine, 7L, 10L);
+        rejected(cancelOf(OTHER, 7L), 7L);
+        assertNull(lastExecution().orderInboundSeq());
+        assertNull(batch.audit.get(batch.audit.size() - 2).orderInboundSeq());
+        assertStatus(mine, "OPEN", 0L);
+        long own = cancelOf(1L, 7L);
+        assertInconsistent(() -> rejected(own, 7L), "of participant 1 is resting");
+    }
+
+    @Test
+    void aResumeKeepsBothOwnersOfOneId() {
+        attributor = new EventAttributor(new EventAttributor.Resume(10L, 20L, DAY, "ASML", List.of(
+                new EventAttributor.OpenOrder(3L, 1L, 7L, 10L, 0L), new EventAttributor.OpenOrder(4L, OTHER, 7L, 10L, 2L)), null));
+        nextInbound = 11L;
+        nextOutbound = 21L;
+        cancelled(cancelOf(OTHER, 7L), 7L);
+        assertStatus(4L, "CANCELLED", 2L);
+        assertEquals(1, attributor.restingCount());
+    }
+
     // --- attribution ---
 
     @Test
@@ -506,7 +625,7 @@ class EventAttributorTest {
     @Test
     void aResumeKnowsTheRestingOrdersAndTheSession() {
         attributor = new EventAttributor(new EventAttributor.Resume(10L, 20L, DAY, "ASML",
-                List.of(new EventAttributor.OpenOrder(4L, 7L, 10L, 3L)), null));
+                List.of(new EventAttributor.OpenOrder(4L, 1L, 7L, 10L, 3L)), null));
         nextInbound = 11L;
         nextOutbound = 21L;
 
@@ -521,8 +640,8 @@ class EventAttributorTest {
     @Test
     void aResumeMidCommandContinuesTheNew() {
         attributor = new EventAttributor(new EventAttributor.Resume(10L, 20L, DAY, "ASML",
-                List.of(new EventAttributor.OpenOrder(4L, 7L, 10L, 0L), new EventAttributor.OpenOrder(10L, 8L, 12L, 2L)),
-                new EventAttributor.OpenOrder(10L, 8L, 12L, 2L)));
+                List.of(new EventAttributor.OpenOrder(4L, 1L, 7L, 10L, 0L), new EventAttributor.OpenOrder(10L, 1L, 8L, 12L, 2L)),
+                new EventAttributor.OpenOrder(10L, 1L, 8L, 12L, 2L)));
         nextInbound = 11L;
         nextOutbound = 21L;
 

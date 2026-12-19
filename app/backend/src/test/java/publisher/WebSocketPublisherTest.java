@@ -62,6 +62,9 @@ class WebSocketPublisherTest {
         e.remainingQuantity = remaining;
         e.aggressorOrderId = aggressor;
         e.passiveOrderId = passive;
+        e.ownerParticipantId = 1L;
+        e.aggressorParticipantId = tradeId == -1L ? -1L : 1L;
+        e.passiveParticipantId = e.aggressorParticipantId;
         e.timestamp = ts;
         return e;
     }
@@ -387,6 +390,7 @@ class WebSocketPublisherTest {
 
         pub.executionHandler().onEvent(e, 0L, true);
 
+        assertEquals("TRADE", parse(readFrameText(ch)).get("type").asText(), "the public print comes first");
         String text = readFrameText(ch);
         assertNotNull(text, "expected an EXEC frame");
         JsonNode n = parse(text);
@@ -435,6 +439,7 @@ class WebSocketPublisherTest {
 
         pub.executionHandler().onEvent(e, 0L, true);
 
+        assertEquals(readFrameText(a), readFrameText(b), "the TRADE, the same for everyone");
         String textA = readFrameText(a);
         String textB = readFrameText(b);
         assertNotNull(textA, "every group member should receive the frame (A)");
@@ -483,6 +488,7 @@ class WebSocketPublisherTest {
         e.price = 99999L;
         e.orderId = 12345L;
 
+        assertEquals(1_502_500L, parse(readFrameText(ch)).get("price").asLong(), "the TRADE");
         String text = readFrameText(ch);
         assertNotNull(text);
         JsonNode n = parse(text);

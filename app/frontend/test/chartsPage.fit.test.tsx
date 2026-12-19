@@ -3,8 +3,9 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { ChartsPage } from "../src/pages/ChartsPage";
-import { initialState, reducer } from "../src/state/reducer";
+import { initialState } from "../src/state/reducer";
 import type { Action, AppState } from "../src/state/reducer";
+import { venueReducer as reducer } from "./venueFrames";
 
 // The Charts page draws at its real size (Charts follow-up, decision 3).
 

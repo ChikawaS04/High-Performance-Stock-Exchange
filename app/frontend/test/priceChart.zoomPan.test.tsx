@@ -2,11 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 import { PriceChart, priceChartLayout } from "../src/components/PriceChart";
-import { initialState, reducer } from "../src/state/reducer";
+import { initialState } from "../src/state/reducer";
 import type { Action, AppState } from "../src/state/reducer";
 import { SETTING_KEYS } from "../src/settings/persist";
 import { ZOOM_STEP } from "../src/chartViewport";
 import { formatPrice } from "../src/format";
+import { venueReducer as reducer } from "./venueFrames";
 
 // Mouse wheel zoom, drag to pan and the Latest button (Charts follow-up, decisions
 // 7 and 8). The svg's box is stubbed to the nominal 720 x 300 drawing, so a client

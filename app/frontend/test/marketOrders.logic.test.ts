@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { MARKET_ORDERS_CAP, applyMarketExec, initialState, reducer } from "../src/state/reducer";
+import { MARKET_ORDERS_CAP, applyMarketExec, initialState } from "../src/state/reducer";
 import type { Action, AppState, MarketOrder } from "../src/state/reducer";
 import { newOrderFrame } from "../src/protocol/encode";
 import type { ExecFrame, ExecType, Side } from "../src/protocol/messages";
+import { venueReducer as reducer } from "./venueFrames";
 
 const MAKER_BID = 100_000_000_000_001;
 const TREND_BUY = 200_000_000_000_001;

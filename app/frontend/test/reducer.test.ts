@@ -12,10 +12,10 @@ import type {
 import {
     initialState,
     isCancellable,
-    reducer,
     TAPE_CAP,
 } from "../src/state/reducer";
 import type { Action, AppState } from "../src/state/reducer";
+import { venueReducer as reducer } from "./venueFrames";
 
 // --- fixtures ---------------------------------------------------------------
 

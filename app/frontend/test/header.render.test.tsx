@@ -22,7 +22,7 @@ const BOOK: BookState = {
 };
 
 const TAPE: TapeEntry[] = [
-    { tradeId: 1, pricePx: 1502500, quantity: 4, aggressorOrderId: 2, passiveOrderId: 1, timestamp: 222, mine: true },
+    { tradeId: 1, pricePx: 1502500, quantity: 4, timestamp: 222, mine: true },
 ];
 
 const ORDERS: MyOrder[] = [

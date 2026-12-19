@@ -7,10 +7,13 @@ import event.OrderEvent;
 import event.OrderEventFactory;
 import gateway.OrderGateway;
 import integration.FixMessages;
+import model.Order;
 import model.Side;
 import org.junit.jupiter.api.Test;
 
 import java.lang.management.ManagementFactory;
+import java.util.HashMap;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -32,10 +35,10 @@ class OwnerAllocationTest {
     private static final long PX = 1_500_000L;
 
     private static final class Venue {
-        final MatchingEngine engine = new MatchingEngine();
+        final MatchingEngine engine;
         final RingBuffer<ExecutionEvent> outbound =
                 RingBuffer.createSingleProducer(new ExecutionEventFactory(), 1024);
-        final MatchingEngineHandler handler = new MatchingEngineHandler(engine, outbound);
+        final MatchingEngineHandler handler;
         final OrderEvent rest = L3Rings.limit(0, Side.SELL, PX, 50, 1);
         final OrderEvent more = L3Rings.limit(0, Side.SELL, PX, 50, 1);
         final OrderEvent take = L3Rings.limit(0, Side.BUY, PX, 70, 1);
@@ -44,6 +47,12 @@ class OwnerAllocationTest {
         long seq;
 
         Venue(long maker, long makerTrader, long taker, long takerTrader) {
+            this(new OpenOrderIndex(), maker, makerTrader, taker, takerTrader);
+        }
+
+        Venue(OpenOrderIndex index, long maker, long makerTrader, long taker, long takerTrader) {
+            engine = new MatchingEngine(index);
+            handler = new MatchingEngineHandler(engine, outbound);
             engine.setExecutionListener(handler);
             Sessions.open(handler);
             for (OrderEvent e : new OrderEvent[] {rest, more, cancel}) own(e, maker, makerTrader);
@@ -72,6 +81,31 @@ class OwnerAllocationTest {
         }
     }
 
+    /** The index the engine had before P24-4: a HashMap by boxed client order id, whoever owns the order. */
+    private static final class MapIndex extends OpenOrderIndex {
+        private final Map<Long, Order> orders = new HashMap<>();
+
+        @Override
+        Order get(long participantId, long orderId) {
+            return orders.get(orderId);
+        }
+
+        @Override
+        boolean add(Order order) {
+            return orders.putIfAbsent(order.getOrderID(), order) == null;
+        }
+
+        @Override
+        Order remove(long participantId, long orderId) {
+            return orders.remove(orderId);
+        }
+
+        @Override
+        boolean isEmpty() {
+            return orders.isEmpty();
+        }
+    }
+
     private static final class Gate {
         final RingBuffer<OrderEvent> ring = RingBuffer.createSingleProducer(new OrderEventFactory(), 1024);
         final OrderGateway gateway = new OrderGateway(ring, () -> 1L);
@@ -91,6 +125,68 @@ class OwnerAllocationTest {
         System.out.println("OwnerAllocationTest: engine, " + commands + " commands, house " + bytes[0] + " B, firms "
                 + bytes[1] + " B, difference " + (bytes[1] - bytes[0]) + " B");
         assertTrue(bytes[1] - bytes[0] < SLACK_BYTES, "owners added " + (bytes[1] - bytes[0]) + " bytes over " + commands);
+    }
+
+    /**
+     * The engine per NEW and per CANCEL with the index it had and the one it has (P24-4, SRS §5.1). The book holds
+     * 2,000 other orders, so the ids are past the small values the JVM keeps boxed and the level stays open.
+     */
+    @Test
+    void theIndexAddsNoAllocationAndTheMapDid() {
+        for (String command : new String[] {"NEW", "CANCEL", "CANCEL of an unknown id"}) {
+            Venue map = filled(new MapIndex());
+            Venue index = filled(new OpenOrderIndex());
+            long[] bytes = measureOf(command, map, index);
+            System.out.println("OwnerAllocationTest: engine per " + command + ", HashMap "
+                    + bytes[0] / (double) MEASURED_CYCLES + " B, OpenOrderIndex " + bytes[1] / (double) MEASURED_CYCLES
+                    + " B over " + MEASURED_CYCLES);
+            assertTrue(bytes[1] - bytes[0] < SLACK_BYTES, command + ": the index allocates more than the map did");
+        }
+        // The index alone, with nothing of the book: at its high, it allocates nothing at all.
+        OpenOrderIndex alone = new OpenOrderIndex();
+        Order order = new Order(123_456L, 1L, Side.SELL, 1, PX, 1_001L);
+        long[] bytes = measure(() -> { }, () -> {
+            alone.add(order);
+            alone.get(1_001L, 123_456L);
+            alone.remove(1_002L, 123_456L);
+            alone.remove(1_001L, 123_456L);
+        });
+        assertTrue(bytes[1] - bytes[0] < SLACK_BYTES, "the index allocated " + bytes[1] + " bytes");
+    }
+
+    private static Venue filled(OpenOrderIndex index) {
+        Venue v = new Venue(index, 1L, -1L, 1L, -1L);
+        v.seq = 10_000;
+        for (int i = 0; i < 2_000; i++) v.command(v.rest);
+        return v;
+    }
+
+    /** {@link #measure}, but only the named command of each NEW and CANCEL pair is counted. */
+    private static long[] measureOf(String command, Venue first, Venue second) {
+        com.sun.management.ThreadMXBean counter = counter();
+        long[] bytes = new long[2];
+        for (int i = 0; i < WARMUP_CYCLES + MEASURED_CYCLES; i++) {
+            for (int turn = 0; turn < 2; turn++) {
+                int side = (i + turn) & 1;
+                Venue v = side == 0 ? first : second;
+                long start = counter.getCurrentThreadAllocatedBytes();
+                v.command(v.rest);
+                long afterNew = counter.getCurrentThreadAllocatedBytes();
+                v.cancel.originalOrderId = v.seq;
+                v.unknown.originalOrderId = v.seq;
+                v.command(v.cancel);
+                long afterCancel = counter.getCurrentThreadAllocatedBytes();
+                v.command(v.unknown);
+                long end = counter.getCurrentThreadAllocatedBytes();
+                if (i < WARMUP_CYCLES) continue;
+                bytes[side] += switch (command) {
+                    case "NEW" -> afterNew - start;
+                    case "CANCEL" -> afterCancel - afterNew;
+                    default -> end - afterCancel;
+                };
+            }
+        }
+        return bytes;
     }
 
     @Test

@@ -63,7 +63,7 @@ class OwnerJournalTest {
         }
     }
 
-    /** Every outbound event type, two firms and the house, and commands that name nobody. Commands 2 to 15. */
+    /** Every outbound event type, two firms and the house, and commands that name nobody. Commands 2 to 18. */
     private static void script(OrderGateway g) {
         g.onFrame(FixMessages.limit(10, '2', "150.00", 10), FIRM_A, 7);          // rests
         g.onFrame(FixMessages.limit(11, '1', "150.00", 4), FIRM_B, 8);           // fills 4 of 10
@@ -72,8 +72,11 @@ class OwnerJournalTest {
         g.onFrame(FixMessages.cancel(14, 13), FIRM_A, 7);                        // its own
         g.onFrame(FixMessages.cancel(15, 999), FIRM_B, 8);                       // unknown: the canceller's reject
         g.onFrame(FixMessages.limit(16, '1', "149.00", 5), FIRM_A, 7);           // rests
-        g.onFrame(FixMessages.limit(16, '1', "149.00", 5), FIRM_B, 8);           // a duplicate id
-        g.onFrame(FixMessages.cancel(17, 16), FIRM_B, 8);                        // another firm's, until P24-4
+        g.onFrame(FixMessages.limit(16, '1', "149.00", 5), FIRM_B, 8);           // the same id, its own order
+        g.onFrame(FixMessages.cancel(17, 16), FIRM_B, 8);                        // its own 16: firm A's stays
+        g.onFrame(FixMessages.cancel(22, 13), FIRM_B, 8);                        // firm A's id, gone either way
+        g.onFrame(FixMessages.limit(23, '1', "149.00", 5), FIRM_A, 7);           // rests
+        g.onFrame(FixMessages.cancel(24, 23), FIRM_B, 8);                        // firm A's, resting: refused
         g.onFrame(FixMessages.limit(18, '1', "148.00", 5), NONE, NONE);          // names nobody
         g.onFrame(FixMessages.cancel(19, 18), NONE, NONE);                       // names nobody
         g.onFrame(FixMessages.limit(20, '1', "148.00", 5), HOUSE, NONE);         // the house has no trader
@@ -81,7 +84,7 @@ class OwnerJournalTest {
         g.publishSessionClose(JournaledVenue.BUSINESS_DATE);
     }
 
-    private static final int COMMANDS = 15;
+    private static final int COMMANDS = 18;
     private static final List<String> EXPECTED = List.of(
             "SESSION_OPENED -1 owner=-1",
             "ORDER_ACCEPTED 10 owner=1001",
@@ -92,8 +95,11 @@ class OwnerJournalTest {
             "ORDER_CANCELLED 13 owner=1001",
             "ORDER_REJECTED 999 owner=1002",
             "ORDER_ACCEPTED 16 owner=1001",
-            "ORDER_REJECTED 16 owner=1002",
-            "ORDER_CANCELLED 16 owner=1001",
+            "ORDER_ACCEPTED 16 owner=1002",
+            "ORDER_CANCELLED 16 owner=1002",
+            "ORDER_REJECTED 13 owner=1002",
+            "ORDER_ACCEPTED 23 owner=1001",
+            "ORDER_REJECTED 23 owner=1002",
             "ORDER_REJECTED 18 owner=-1 NO_PARTICIPANT",
             "ORDER_REJECTED 18 owner=-1 NO_PARTICIPANT",
             "ORDER_ACCEPTED 20 owner=1",
@@ -153,6 +159,9 @@ class OwnerJournalTest {
             again.start();
             assertEquals(COMMANDS, again.pipeline().replayedCommands());
             assertFalse(again.engine().hasOpenOrder(18));
+            assertTrue(again.engine().hasOpenOrder(FIRM_A, 16));
+            assertFalse(again.engine().hasOpenOrder(FIRM_B, 16));
+            assertTrue(again.engine().hasOpenOrder(FIRM_A, 23));
             assertTrue(again.engine().hasOpenOrder(20));
         }
     }
@@ -177,6 +186,32 @@ class OwnerJournalTest {
                             "ORDER_ACCEPTED 11 owner=1001", "ORDER_FILLED 12 owner=1002 1002/1001",
                             "ORDER_CANCELLED 11 owner=1001"),
                     text(owned(ReporterHarness.recordedEvents(again.journal(), 5))));
+        }
+    }
+
+    /** One id resting in two firms and the house at once comes back from a snapshot as three orders (P24-4, D9). */
+    @Test
+    void oneClOrdIdRestingInThreeParticipantsSurvivesASnapshot() {
+        try (JournaledVenue venue = JournaledVenue.create(root)) {
+            OrderGateway gateway = venue.gateway();
+            venue.startAndOpen(gateway);
+            gateway.onFrame(FixMessages.limit(10, '2', "150.00", 10), FIRM_A, 7);
+            gateway.onFrame(FixMessages.limit(10, '2', "151.00", 11), FIRM_B, 8);
+            gateway.onFrame(FixMessages.limit(10, '2', "152.00", 12));
+            await(() -> venue.pipeline().appliedSeq() == 4, "applied");
+        }
+        try (JournaledVenue again = JournaledVenue.create(root)) {
+            OrderGateway gateway = again.gateway();
+            again.startAndOpen(gateway);
+            assertEquals(0, again.pipeline().replayedCommands(), "recovered from the shutdown snapshot alone");
+            gateway.onFrame(FixMessages.cancel(11, 10), FIRM_B, 8);
+            gateway.onFrame(FixMessages.cancel(12, 10), FIRM_B, 8);      // its own is gone; the others are not its to see
+            await(() -> again.pipeline().appliedSeq() == 6, "applied");
+            assertEquals(List.of("ORDER_CANCELLED 10 owner=1002", "ORDER_REJECTED 10 owner=1002"),
+                    text(owned(ReporterHarness.recordedEvents(again.journal(), 6))).subList(4, 6));
+            assertTrue(again.engine().hasOpenOrder(FIRM_A, 10));
+            assertFalse(again.engine().hasOpenOrder(FIRM_B, 10));
+            assertTrue(again.engine().hasOpenOrder(HOUSE, 10));
         }
     }
 

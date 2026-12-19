@@ -16,8 +16,9 @@ import {
 import type { BarSeries } from "../src/bars";
 import { parseServerFrame } from "../src/protocol/messages";
 import type { ExecFrame, Side } from "../src/protocol/messages";
-import { initialState, reducer } from "../src/state/reducer";
+import { initialState } from "../src/state/reducer";
 import type { AppState } from "../src/state/reducer";
+import { venueReducer as reducer } from "./venueFrames";
 
 const NS_1M = barSizeNs("1m");
 const T0 = 1_750_000_020 * NS_1M; // a clock-aligned minute, well inside the safe range
@@ -154,7 +155,7 @@ describe("order flow through the reducer from raw frames (P19-1)", () => {
 
     it("a wire aggressorSide reaches every bar and the session delta", () => {
         let s = apply(initialState, wire({ aggressorSide: "BUY", filledQuantity: 30 }));
-        s = apply(s, wire({ aggressorSide: "SELL", filledQuantity: 12, tradeId: 2, timestamp: T0 + 2 * S }));
+        s = apply(s, wire({ aggressorSide: "SELL", filledQuantity: 12, tradeId: 2, seq: 2, timestamp: T0 + 2 * S }));
         expect(s.sessionDelta).toBe(18);
         for (const id of BAR_SIZE_IDS) {
             expect(s.bars[id].open).toMatchObject({ volume: 42, buyVolume: 30, sellVolume: 12, cvd: 18 });

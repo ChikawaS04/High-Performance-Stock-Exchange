@@ -8,14 +8,23 @@
  *     consumers with separate sequence counters and interleave unpredictably,
  *     so book state can never be inferred from EXEC arrival order.
  *
- *  2. A passive resting order that is hit receives no EXEC of its OWN, but the
- *     aggressor's fill EXEC names it via passiveOrderId. The engine fires one
- *     onFill per trade, reporting the aggressor's orderId and remainingQuantity;
- *     the passive order's remaining is never reported and is decremented
- *     client-side (P7-8, see passiveFill) by each matching fill's per-event
- *     filledQuantity. EXEC stays authoritative for the aggressor; the passive
- *     decrement is a documented client-side derivation, not a server value. A
- *     per-passive EXEC would be a server change and is out of scope.
+ *  2. The remaining quantity of a passive resting order that is hit is never
+ *     reported: the engine fires one onFill per trade, with the aggressor's
+ *     remainingQuantity. An EXEC names the passive order via passiveOrderId, and its
+ *     remaining is decremented client-side (P7-8, see passiveFill) by each fill's
+ *     per-event filledQuantity. EXEC stays authoritative for the aggressor; the
+ *     passive decrement is a documented client-side derivation, not a server value.
+ *
+ * P24-4 splits what a fill does in two, because an EXEC now reaches only the participant
+ * it concerns. The public TRADE print feeds everything that describes the market: the
+ * tape, the session accumulators, the bars, delta, the volume profile and the heatmap's
+ * trades. The EXEC feeds everything that is ours: the order rows, own fills, notices,
+ * reprices, the market blotter (our participant's other orders), the inspector, and the
+ * `mine` mark on the print of the same tradeId. The venue sends a trade's TRADE before its
+ * EXEC, so an EXEC always finds its print and the session VWAP already includes it. The
+ * two carry the same venue seq: a frame is a duplicate, and is dropped, only when its
+ * type and its seq were both seen. Where the notes below say "fill" about the tape or a
+ * session accumulator, the fill's TRADE is meant.
  *
  * Ordering WITHIN the EXEC stream is reliable (one ring, one sequence), so a
  * PARTIALLY_FILLED followed by its trailing ACCEPTED can be trusted.
@@ -52,9 +61,9 @@
  * pre-state (ownership, side, price) even when React batches several frames into
  * one render. Each notice gets a client-assigned increasing id (noticeSeq) and is
  * kept in a short capped list, orderNotices, which OrderToasts reads. A frame whose
- * venue seq was already seen raises no second notice; the recent seqs are a
- * bounded list rather than a high-water mark, so a venue restart that resets its
- * counter does not silence notices.
+ * venue seq was already seen is dropped whole (P24-4; before, it only raised no second
+ * notice); the recent seqs are a bounded list rather than a high-water mark, so a venue
+ * restart that resets its counter does not silence what follows.
  *
  * P17-3 adds the candle data and the session VWAP, in the same isFill guard:
  * sessionNotional (sum of price * qty, a bigint because a long session passes
@@ -63,9 +72,7 @@
  * other accumulators do: the tape is capped. A frame that is not a fill keeps the
  * bars reference. Nothing serializes AppState (P17-0 F4), so a bigint here is safe.
  *
- * P19-1 adds order flow in the same guard. The fill's aggressor side (the frame's
- * aggressorSide, else aggressorSideFor for our own trades, exactly as the tape reads
- * it) splits each bar's volume into buy and sell, and sessionDelta is the running sum
+ * P19-1 adds order flow in the same place. The trade's aggressor side splits each bar's volume into buy and sell, and sessionDelta is the running sum
  * of signed aggressor quantity (buy positive), which each bar records as cvd. A fill
  * whose side is still unknown changes neither. Like the bars, it starts when the tab
  * loads: "session" is the browser session (P19-0 F2).
@@ -97,7 +104,7 @@
  * repriced order's replacement inherits its original's arrival, so execution
  * quality is measured from the trader's first decision, not the reprice.
  *
- * P20-4 adds heatTrades, the heatmap's trade bubbles: every fill as the same TapeEntry
+ * P20-4 adds heatTrades, the heatmap's trade bubbles: every fill as the same print
  * the tape holds (so the same aggressor side), oldest first, capped at
  * HEATMAP_TRADE_CAP, appended in the same isFill guard. The depth history itself is
  * not reducer state: it lives in the socket edge's recorder (P20-1).
@@ -122,6 +129,7 @@ import type {
     ServerFrame,
     Side,
     TimeInForce,
+    TradeFrame,
 } from "../protocol/messages";
 
 /** Newest-first fill history cap. */
@@ -143,7 +151,7 @@ export const INSPECTOR_CAP = 500;
 /** Most recent order notices kept in state (oldest first); the toast stack shows fewer. */
 export const NOTICE_CAP = 32;
 
-/** How many recent EXEC seqs are remembered to show each report's notice once. */
+/** How many recent seqs are remembered, for TRADE and for EXEC each, to apply every frame once. */
 export const SEQ_MEMORY = 256;
 
 /**
@@ -199,22 +207,20 @@ export interface BookState {
     readonly timestamp: number;
 }
 
-export interface TapeEntry {
+/** One public trade, from its TRADE frame: who traded, and under which order, is not on it (P24-4). */
+export interface TradePrint {
     readonly tradeId: number;
     readonly pricePx: number;
     readonly quantity: number;
-    readonly aggressorOrderId: number;
-    readonly passiveOrderId: number;
     readonly timestamp: number;
-    /** True when either side of the trade is one of this client's orders. */
-    readonly mine: boolean;
-    /**
-     * Aggressor side. Read from the fill frame's aggressorSide, which the server
-     * sends on every fill, so every print carries BUY or SELL. A frame without it
-     * (an older server, a test fixture) falls back to the P7-6 derivation from our
-     * own orders, and an anonymous print without it stays undefined.
-     */
+    /** Aggressor side, which the venue sends on every trade; undefined only on a hand-built frame. */
     readonly aggressorSide?: Side;
+}
+
+/** A print on the tape. */
+export interface TapeEntry extends TradePrint {
+    /** True when either side of the trade is one of this client's orders: set by the trade's EXEC. */
+    readonly mine: boolean;
 }
 
 /**
@@ -307,9 +313,10 @@ export interface OwnFill {
 }
 
 /**
- * Another participant's order (a bot's, or another terminal's), built only from
- * the EXEC stream, which every connection receives. Nothing here was sent by this
- * terminal, so every field is what the wire stated:
+ * An order of our participant that this terminal did not send (another terminal's;
+ * while sign-in is off every order is the one participant's, the bots' included), built
+ * only from the EXEC stream. Nothing here was sent by this terminal, so every field is
+ * what the wire stated:
  *
  *  - side: the ACCEPTED frame's side, or a fill's aggressorSide.
  *  - pricePx: the limit price from ORDER_ACCEPTED; -1 (rendered as a dash) for an
@@ -441,8 +448,10 @@ export interface AppState {
     readonly orderNotices: readonly OrderNotice[];
     /** Id of the last notice raised; 0 before the first. */
     readonly noticeSeq: number;
-    /** Recently seen EXEC venue seqs (at most SEQ_MEMORY), for notice dedupe. */
+    /** Venue seqs of the EXECs seen recently (at most SEQ_MEMORY), to apply each once. */
     readonly recentExecSeqs: readonly number[];
+    /** The same for TRADE: a trade's TRADE and EXEC share a seq, so each type has its own list (P24-4). */
+    readonly recentTradeSeqs: readonly number[];
     /**
      * Drag-to-reprice sequences in flight (P18-5), one per original order, cancelSent
      * or ready only: an entry that ends is removed with its toast (reprice.ts).
@@ -453,7 +462,7 @@ export interface AppState {
     /** The last best quote per clock-aligned bucket, at the four bar sizes (P18-6). */
     readonly quoteBars: QuoteSet;
     /** Every fill for the heatmap's bubbles (P20-4), oldest first, capped at HEATMAP_TRADE_CAP. */
-    readonly heatTrades: readonly TapeEntry[];
+    readonly heatTrades: readonly TradePrint[];
 }
 
 export const EMPTY_BOOK: BookState = {
@@ -486,6 +495,7 @@ export const initialState: AppState = {
     orderNotices: [],
     noticeSeq: 0,
     recentExecSeqs: [],
+    recentTradeSeqs: [],
     reprices: [],
     quotes: [],
     quoteBars: emptyQuoteSet(),
@@ -526,34 +536,6 @@ export type Action =
     | { readonly type: "FRAME"; readonly frame: ServerFrame }
     | { readonly type: "SENT"; readonly frame: ClientFrame; readonly sentAtNanos?: number; readonly meta?: SendMeta }
     | LocalAction;
-
-/**
- * Aggressor side for a fill derived from this client's own orders (P7-6), now only the
- * fallback for a fill frame without aggressorSide.
- *
- * Fill frames have carried the aggressor's side on the wire (aggressorSide) since
- * 9aa7375, and the reducer reads that first. This derivation covers a frame without
- * it: the side is knowable only when one of this client's own orders is in the trade.
- * If we are the aggressor it is our order's side; if we are the passive side it is the
- * opposite, since a trade always crosses a buy against a sell. A foreign-vs-foreign
- * trade returns undefined. Pure and exported for direct unit testing.
- */
-export function aggressorSideFor(
-    myOrders: readonly MyOrder[],
-    aggressorOrderId: number,
-    passiveOrderId: number,
-): Side | undefined {
-    const sideOf = (id: number): Side | undefined =>
-        id > 0 ? myOrders.find((o) => o.clOrdId === id)?.side : undefined;
-
-    const aggressor = sideOf(aggressorOrderId);
-    if (aggressor !== undefined) return aggressor;
-
-    const passive = sideOf(passiveOrderId);
-    if (passive !== undefined) return passive === "BUY" ? "SELL" : "BUY";
-
-    return undefined;
-}
 
 /**
  * The one ownership test (P18 D1): an id is this terminal's when it names a row in
@@ -737,15 +719,15 @@ function nextOrder(order: MyOrder, frame: ExecFrame): MyOrder {
 /**
  * Passive-side fill against one of our resting orders (P7-8).
  *
- * A passive resting order receives no EXEC of its own (carried constraint 2): the
- * engine reports only the aggressor. So when a fill names one of our orders as the
+ * What is left of a passive resting order is never reported (carried constraint 2):
+ * the engine reports only the aggressor's. So when a fill names one of our orders as the
  * passive side, we decrement its remaining quantity locally by that fill's
  * per-event filledQuantity (Q7-2). This is a documented client-side derivation,
  * not a server-reported value. Remaining is clamped at zero; a decrement to zero
  * is a full consumption (FILLED, terminal), otherwise the row is PARTIALLY_FILLED.
  * A terminal row is never resurrected, mirroring nextOrder's aggressor guard.
  *
- * Pure and exported for direct unit testing (mirrors aggressorSideFor).
+ * Pure and exported for direct unit testing.
  */
 export function passiveFill(order: MyOrder, filledQty: number): MyOrder {
     if (isTerminal(order.status)) return order;
@@ -754,102 +736,110 @@ export function passiveFill(order: MyOrder, filledQty: number): MyOrder {
     return { ...order, remainingQty, status };
 }
 
-function applyExec(state: AppState, frame: ExecFrame): AppState {
-    const knows = (id: number): boolean => isOwnOrder(state.myOrders, id);
+/** Whether a frame of this seq is in its type's recent list. A frame without one is never a duplicate. */
+function seenSeq(recent: readonly number[], seq: number | undefined): boolean {
+    return seq !== undefined && recent.includes(seq);
+}
 
-    let tape = state.tape;
-    let sessionVolume = state.sessionVolume;
-    let sessionOpenPx = state.sessionOpenPx;
-    let sessionHighPx = state.sessionHighPx;
-    let sessionLowPx = state.sessionLowPx;
-    let sessionTradeCount = state.sessionTradeCount;
-    let sessionNotional = state.sessionNotional;
-    let bars = state.bars;
-    let sessionDelta = state.sessionDelta;
-    let volumeAtPrice = state.volumeAtPrice;
-    let heatTrades = state.heatTrades;
-    // Session VWAP after this fill (P18-1 stamps it on own fills); unset off fills.
-    let fillVwap = SESSION_OPEN_UNSET;
+function rememberSeq(recent: readonly number[], seq: number | undefined): readonly number[] {
+    return seq === undefined ? recent : [...recent, seq].slice(-SEQ_MEMORY);
+}
 
-    if (isFill(frame)) {
-        const side =
-            frame.aggressorSide ?? aggressorSideFor(state.myOrders, frame.aggressorOrderId, frame.passiveOrderId);
-        const entry: TapeEntry = {
-            tradeId: frame.tradeId,
-            pricePx: frame.price,
-            quantity: frame.filledQuantity,
-            aggressorOrderId: frame.aggressorOrderId,
-            passiveOrderId: frame.passiveOrderId,
-            timestamp: frame.timestamp,
-            mine: knows(frame.aggressorOrderId) || knows(frame.passiveOrderId),
-            aggressorSide: side,
-        };
-        tape = [entry, ...state.tape].slice(0, TAPE_CAP);
-        heatTrades =
+/** One public print: the tape, the session accumulators, the bars and the heatmap's trades (P24-4). */
+function applyTrade(state: AppState, frame: TradeFrame): AppState {
+    if (seenSeq(state.recentTradeSeqs, frame.seq)) return state;
+
+    const { price, quantity, aggressorSide } = frame;
+    const print: TradePrint = {
+        tradeId: frame.tradeId,
+        pricePx: price,
+        quantity,
+        timestamp: frame.timestamp,
+        aggressorSide,
+    };
+
+    // One TRADE per trade, and quantity is the per-event slice (P7-0/Q7-2), so this
+    // running sum is the true session quantity with no double count. Accumulated here
+    // precisely because the tape is capped.
+    const sessionVolume = state.sessionVolume + quantity;
+
+    // Session high and low (P13-1). The first trade SEEDS both rather than being compared
+    // against them: an unset accumulator holds SESSION_OPEN_UNSET, and -1 would win every
+    // Math.min against a real positive price, pinning the low at the sentinel forever.
+    // Prices are positive units, so "<= 0" reads as "still unset".
+    const unset = state.sessionHighPx <= 0 || state.sessionLowPx <= 0;
+
+    // Session notional and VWAP (P17-3), then the four bar series. Each bar records the
+    // session VWAP after this trade, so a closed bar holds the VWAP after its last one.
+    // Prices and quantities are integers on the wire, so BigInt() is exact.
+    const sessionNotional = state.sessionNotional + BigInt(price) * BigInt(quantity);
+
+    // Volume at price (P19-2): every trade, sided or not, at its exact price.
+    const volumeAtPrice = new Map(state.volumeAtPrice);
+    volumeAtPrice.set(price, (volumeAtPrice.get(price) ?? 0) + quantity);
+
+    // Order flow (P19-1): the signed aggressor quantity, none when the side is unknown.
+    const sessionDelta =
+        state.sessionDelta + (aggressorSide === "BUY" ? quantity : aggressorSide === "SELL" ? -quantity : 0);
+
+    return {
+        ...state,
+        // Not ours until an EXEC says so.
+        tape: [{ ...print, mine: false }, ...state.tape].slice(0, TAPE_CAP),
+        heatTrades:
             state.heatTrades.length >= HEATMAP_TRADE_CAP
-                ? [...state.heatTrades.slice(state.heatTrades.length - HEATMAP_TRADE_CAP + 1), entry]
-                : [...state.heatTrades, entry];
-
-        // One onFill per trade, aggressor-only, filledQuantity is the per-event slice
-        // (P7-0/Q7-2), so this running sum is the true session quantity with no double
-        // count. Accumulated here precisely because the tape is capped.
-        sessionVolume = state.sessionVolume + frame.filledQuantity;
-
-        // The first trade sets the session-open reference, once and never again.
-        // frame.price is the resting/passive execution price (carried constraint 6).
-        // Prices are positive units, so "<= 0" reads as "still unset".
-        if (sessionOpenPx <= 0) {
-            sessionOpenPx = frame.price;
-        }
-
-        // Session high and low (P13-1), from the same frame.price. The first fill
-        // SEEDS both rather than being compared against them: an unset accumulator
-        // holds SESSION_OPEN_UNSET, and -1 would win every Math.min against a real
-        // positive price, pinning the low at the sentinel forever. Guarded on
-        // the same "<= 0 means unset" test the open uses, so the two stay in step.
-        if (sessionHighPx <= 0 || sessionLowPx <= 0) {
-            sessionHighPx = frame.price;
-            sessionLowPx = frame.price;
-        } else {
-            sessionHighPx = Math.max(sessionHighPx, frame.price);
-            sessionLowPx = Math.min(sessionLowPx, frame.price);
-        }
-
-        // One onFill per trade, aggressor-only (P7-0/Q7-2), so one increment per fill
-        // EXEC counts trades and not sides. Unconditional: a PARTIALLY_FILLED print
-        // is a trade exactly as a FILLED one is, and both reach this guard.
-        sessionTradeCount = sessionTradeCount + 1;
-
-        // Session notional and VWAP (P17-3), then the four bar series. Each bar records
-        // the session VWAP after this fill, so a closed bar holds the VWAP after its
-        // last fill. Prices and quantities are integers on the wire, so BigInt() is exact.
-        sessionNotional = state.sessionNotional + BigInt(frame.price) * BigInt(frame.filledQuantity);
-        fillVwap = vwapUnits(sessionNotional, sessionVolume);
-        // Volume at price (P19-2): every fill, sided or not, at its exact price.
-        const vap = new Map(state.volumeAtPrice);
-        vap.set(frame.price, (vap.get(frame.price) ?? 0) + frame.filledQuantity);
-        volumeAtPrice = vap;
-
-        // Order flow (P19-1): the signed aggressor quantity, none when the side is unknown.
-        if (side === "BUY") sessionDelta = state.sessionDelta + frame.filledQuantity;
-        else if (side === "SELL") sessionDelta = state.sessionDelta - frame.filledQuantity;
-        bars = foldBars(
+                ? [...state.heatTrades.slice(state.heatTrades.length - HEATMAP_TRADE_CAP + 1), print]
+                : [...state.heatTrades, print],
+        sessionVolume,
+        // The first trade sets the session-open reference, once and never again. The price
+        // is the resting order's (carried constraint 6).
+        sessionOpenPx: state.sessionOpenPx <= 0 ? price : state.sessionOpenPx,
+        sessionHighPx: unset ? price : Math.max(state.sessionHighPx, price),
+        sessionLowPx: unset ? price : Math.min(state.sessionLowPx, price),
+        sessionTradeCount: state.sessionTradeCount + 1,
+        sessionNotional,
+        volumeAtPrice,
+        sessionDelta,
+        bars: foldBars(
             state.bars,
             frame.timestamp,
-            frame.price,
-            frame.filledQuantity,
-            fillVwap,
-            side ?? null,
+            price,
+            quantity,
+            vwapUnits(sessionNotional, sessionVolume),
+            aggressorSide ?? null,
             sessionDelta,
-        );
-    }
+        ),
+        lastFrameNanos: frame.timestamp,
+        recentTradeSeqs: rememberSeq(state.recentTradeSeqs, frame.seq),
+    };
+}
+
+/** The tape with the print of `tradeId` marked as ours; the same array when it is not there or already is. */
+function markMine(tape: readonly TapeEntry[], tradeId: number): readonly TapeEntry[] {
+    const i = tape.findIndex((e) => e.tradeId === tradeId); // the newest, unless a resend brought it late
+    if (i === -1 || tape[i].mine) return tape;
+    return tape.map((e, j) => (j === i ? { ...e, mine: true } : e));
+}
+
+/** One report about our participant's orders: the rows, own fills, notices, reprices and the inspector. */
+function applyExec(state: AppState, frame: ExecFrame): AppState {
+    if (seenSeq(state.recentExecSeqs, frame.seq)) return state;
+
+    const knows = (id: number): boolean => isOwnOrder(state.myOrders, id);
+
+    const tape =
+        isFill(frame) && (knows(frame.aggressorOrderId) || knows(frame.passiveOrderId))
+            ? markMine(state.tape, frame.tradeId)
+            : state.tape;
+    // Session VWAP after this fill, stamped on own fills (P18-1): its TRADE came first.
+    const fillVwap = isFill(frame) ? vwapUnits(state.sessionNotional, state.sessionVolume) : SESSION_OPEN_UNSET;
 
     // Aggressor path: EXEC orderId names the aggressor on fills, and the
     // cancelled/rejected/expired order otherwise. Authoritative for that row.
     const aggIndex = state.myOrders.findIndex((o) => o.clOrdId === frame.orderId);
 
-    // Passive path (P7-8): a fill's passiveOrderId names our resting order, which
-    // receives no EXEC of its own (carried constraint 2), so we decrement it
+    // Passive path (P7-8): a fill's passiveOrderId names our resting order, whose
+    // remaining is never reported (carried constraint 2), so we decrement it
     // locally. Guarded on isFill and passiveOrderId > 0 (client clOrdIds are always
     // positive, so the -1 NA sentinel can never match), and on passiveOrderId !==
     // orderId so a single frame can never drive both transitions on one row (an
@@ -921,28 +911,16 @@ function applyExec(state: AppState, frame: ExecFrame): AppState {
     // fills only. Newest first, capped.
     const inspectorLog = [frame, ...state.inspectorLog].slice(0, INSPECTOR_CAP);
 
-    // Order notifications (UI polish D4), at most once per venue seq.
-    let orderNotices = state.orderNotices;
-    let noticeSeq = state.noticeSeq;
-    let recentExecSeqs = state.recentExecSeqs;
-    const seenBefore = frame.seq !== undefined && state.recentExecSeqs.includes(frame.seq);
-    if (!seenBefore) {
-        // A cancel that is a step of a reprice in flight raises no "Order cancelled"
-        // toast; once the reprice has ended (a timeout), a late cancel raises it as usual.
-        const inFlight = (id: number): boolean => state.reprices.some((r) => r.origClOrdId === id);
-        const drafts = [
-            ...noticesForExec(state.myOrders, myOrders, frame).filter((d) => !(d.kind === "cancelled" && inFlight(d.clOrdId))),
-            ...repriceStep.drafts,
-        ];
-        if (drafts.length > 0) {
-            const raised = raiseNotices(state.orderNotices, noticeSeq, drafts);
-            orderNotices = raised.orderNotices;
-            noticeSeq = raised.noticeSeq;
-        }
-        if (frame.seq !== undefined) {
-            recentExecSeqs = [...state.recentExecSeqs, frame.seq].slice(-SEQ_MEMORY);
-        }
-    }
+    // Order notifications (UI polish D4). A cancel that is a step of a reprice in flight
+    // raises no "Order cancelled" toast; once the reprice has ended (a timeout), a late
+    // cancel raises it as usual.
+    const inFlight = (id: number): boolean => state.reprices.some((r) => r.origClOrdId === id);
+    const drafts = [
+        ...noticesForExec(state.myOrders, myOrders, frame).filter((d) => !(d.kind === "cancelled" && inFlight(d.clOrdId))),
+        ...repriceStep.drafts,
+    ];
+    const { orderNotices, noticeSeq } =
+        drafts.length > 0 ? raiseNotices(state.orderNotices, state.noticeSeq, drafts) : state;
 
     // Every EXEC is a frame received from the server, so it advances the liveness
     // marker even when it changes nothing else (a rejection for an unknown id, a
@@ -955,21 +933,11 @@ function applyExec(state: AppState, frame: ExecFrame): AppState {
         myOrders,
         myFills,
         marketOrders,
-        sessionVolume,
-        sessionOpenPx,
-        sessionHighPx,
-        sessionLowPx,
-        sessionTradeCount,
-        sessionNotional,
-        bars,
-        sessionDelta,
-        volumeAtPrice,
-        heatTrades,
         lastFrameNanos: frame.timestamp,
         inspectorLog,
         orderNotices,
         noticeSeq,
-        recentExecSeqs,
+        recentExecSeqs: rememberSeq(state.recentExecSeqs, frame.seq),
         reprices: repriceStep.reprices,
     };
 }
@@ -1134,6 +1102,7 @@ export function reducer(state: AppState, action: Action): AppState {
                     inspectorLog: [frame, ...state.inspectorLog].slice(0, INSPECTOR_CAP),
                 };
             }
+            if (frame.type === "TRADE") return applyTrade(state, frame);
             return applyExec(state, frame);
         }
         case "SENT":

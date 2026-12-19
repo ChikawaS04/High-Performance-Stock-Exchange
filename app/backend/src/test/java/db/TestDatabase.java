@@ -115,7 +115,20 @@ public final class TestDatabase {
 
     /** Runs one statement on the test database. */
     public static void execute(String sql) {
-        try (Connection connection = database().connect(); Statement statement = connection.createStatement()) {
+        execute(database(), sql);
+    }
+
+    /**
+     * As {@link #execute}, with a minute to answer: for a test that loads a large table, whose insert passes the
+     * {@link #FAST} read bound when the server is busy with a full suite (P24-4).
+     */
+    public static void load(String sql) {
+        execute(new Database(System.getenv(TEST_DB_URL), System.getenv(TEST_DB_USER), System.getenv(TEST_DB_PASSWORD),
+                new Database.Timing(FAST.attempts(), FAST.retryDelayMs(), FAST.connectTimeoutSeconds(), 60)), sql);
+    }
+
+    private static void execute(Database database, String sql) {
+        try (Connection connection = database.connect(); Statement statement = connection.createStatement()) {
             statement.execute(sql);
         } catch (SQLException e) {
             throw new IllegalStateException(sql + ": " + e.getMessage(), e);

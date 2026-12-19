@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { newOrderFrame } from "../src/protocol/encode";
 import type { ExecFrame, Side } from "../src/protocol/messages";
-import { initialState, reducer } from "../src/state/reducer";
+import { initialState } from "../src/state/reducer";
 import type { Action, AppState } from "../src/state/reducer";
+import { venueReducer as reducer } from "./venueFrames";
 
 function run(state: AppState, ...actions: Action[]): AppState {
     return actions.reduce(reducer, state);
@@ -96,15 +96,6 @@ describe("session delta (P19-2, D5)", () => {
         const s = run(initialState, fill("BUY", 1_500_000, 10), fill(undefined, 1_500_000, 7));
         expect(s.sessionDelta).toBe(10);
         expect(s.volumeAtPrice.get(1_500_000)).toBe(17);
-    });
-
-    it("falls back to our own order's side when the frame has none", () => {
-        const sent: Action = {
-            type: "SENT",
-            frame: newOrderFrame(900, { side: "SELL", ordType: "LIMIT", tif: "GTC", pricePx: 1_500_000, qty: 15, displayQty: 0 }),
-        };
-        const s = run(initialState, sent, fill(undefined, 1_500_000, 10));
-        expect(s.sessionDelta).toBe(-10);
     });
 
     it("each bar's cvd equals the session delta after its last fill", () => {

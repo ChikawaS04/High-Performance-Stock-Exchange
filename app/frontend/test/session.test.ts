@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { initialState, reducer, sessionVwap, SESSION_OPEN_UNSET, TAPE_CAP } from "../src/state/reducer";
+import { initialState, sessionVwap, SESSION_OPEN_UNSET, TAPE_CAP } from "../src/state/reducer";
 import { BAR_SIZE_IDS, barSizeNs, bucketOf } from "../src/bars";
 import { parseServerFrame } from "../src/protocol/messages";
 import type { Action, AppState } from "../src/state/reducer";
 import { cancelOrderFrame, newOrderFrame } from "../src/protocol/encode";
 import type { ExecFrame, Side } from "../src/protocol/messages";
+import { venueReducer as reducer } from "./venueFrames";
 
 function run(state: AppState, ...actions: Action[]): AppState {
     return actions.reduce(reducer, state);

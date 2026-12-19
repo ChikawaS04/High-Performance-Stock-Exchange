@@ -3,10 +3,11 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 import { PriceChart, priceChartLayout } from "../src/components/PriceChart";
 import { PriceChartOverlay } from "../src/components/PriceChartOverlay";
-import { initialState, reducer } from "../src/state/reducer";
+import { initialState } from "../src/state/reducer";
 import type { Action, AppState } from "../src/state/reducer";
 import { SETTING_KEYS } from "../src/settings/persist";
 import type { IndicatorDescriptor } from "../src/indicators/registry";
+import { venueReducer as reducer } from "./venueFrames";
 
 // P17-11: the floating window runs the same chart on its own settings and pane cap.
 

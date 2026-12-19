@@ -37,14 +37,16 @@ class ResendTest {
     @TempDir
     Path root;
 
-    /** Live EXEC JSON as the publisher would have sent it, captured on the outbound ring. */
+    /** Live JSON as the publisher would have sent it to the house, captured on the outbound ring: one entry per event. */
     private static final class LiveFrames implements EventHandler<ExecutionEvent> {
         final ExecutionFrames frames = new ExecutionFrames();
         final List<String> json = Collections.synchronizedList(new ArrayList<>());
 
         @Override
         public void onEvent(ExecutionEvent event, long sequence, boolean endOfBatch) {
-            json.add(frames.toJson(event));
+            String everybody = frames.publicJson(event);
+            String own = frames.execJson(event, 1L);
+            json.add(everybody == null ? own : own == null ? everybody : everybody + "\n" + own);
         }
 
         List<String> snapshot() {
@@ -64,7 +66,7 @@ class ResendTest {
     }
 
     private static Clients clients(JournaledVenue venue) {
-        ResendService service = new ResendService(venue.pipeline().outboundHistory(), new ExecutionFrames()::toJson);
+        ResendService service = new ResendService(venue.pipeline().outboundHistory(), new ExecutionFrames());
         ChannelGroup group = new DefaultChannelGroup("test", GlobalEventExecutor.INSTANCE);
         EmbeddedChannel a = channel(group, service);
         EmbeddedChannel b = channel(group, service);
@@ -99,6 +101,13 @@ class ResendTest {
         return out;
     }
 
+    /** The frames of these events in order: a fill is a TRADE and an EXEC. */
+    private static List<String> frames(List<String> events) {
+        List<String> out = new ArrayList<>();
+        for (String e : events) out.addAll(List.of(e.split("\n")));
+        return out;
+    }
+
     private static String complete(long fromSeq, long toSeq, long count) {
         return "{\"type\":\"RESEND_COMPLETE\",\"fromSeq\":" + fromSeq + ",\"toSeq\":" + toSeq + ",\"count\":" + count + "}";
     }
@@ -123,12 +132,12 @@ class ResendTest {
         assertTrue(original.get(0).startsWith("{\"type\":\"SESSION\",\"seq\":1,\"state\":\"OPEN\""), original.get(0));
 
         try (Clients c = clients(venue)) {
-            List<String> expected = new ArrayList<>(original.subList(2, n));
+            List<String> expected = frames(original.subList(2, n));
             expected.add(complete(3, n, n - 2));
             assertEquals(expected, resend(c, c.a(), 3), "seq 3 to n, byte-identical, then the completion");
             assertTrue(drain(c.b()).isEmpty(), "the other channel received none of it");
 
-            List<String> all = new ArrayList<>(original);
+            List<String> all = frames(original);
             all.add(complete(0, n, n));
             assertEquals(all, resend(c, c.a(), 0), "fromSeq below 1 replays from the first event");
 
@@ -155,7 +164,7 @@ class ResendTest {
         await(() -> afterRestart.snapshot().size() == 1, "one live event after the restart");
 
         try (Clients c = clients(again)) {
-            List<String> expected = new ArrayList<>(original);
+            List<String> expected = frames(original);
             expected.add(afterRestart.snapshot().get(0));
             expected.add(complete(1, original.size() + 1, original.size() + 1));
             assertEquals(expected, resend(c, c.a(), 1), "both runs' events, one continuous seq");

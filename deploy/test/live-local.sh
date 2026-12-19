@@ -6,7 +6,7 @@
 #   bash deploy/test/live-local.sh server <args...>                   credo-server.sh <args> in the helper
 #   bash deploy/test/live-local.sh bench <args...>                    credo-bench.sh <args> in the helper
 #   bash deploy/test/live-local.sh sh '<command>'                     a shell command in the helper, as david
-#   bash deploy/test/live-local.sh fake <tag12> [flyway] [journal]              an image labelled as another tag, and its stage
+#   bash deploy/test/live-local.sh fake <tag12> [flyway] [journal] [ownership]  an image labelled as another tag, and its stage
 #   bash deploy/test/live-local.sh caddy-mode private|public          the local Caddy in that access mode (P16-13)
 #   bash deploy/test/live-local.sh caddy-install-test <mode> [fail-reload]   install-caddy.sh --mode in caddy:2
 #   bash deploy/test/live-local.sh teardown                           stack, volumes, images and scratch removed
@@ -166,15 +166,16 @@ EOS
     docker rm -f "$name" > /dev/null
 }
 
-cmd_fake() {   # tag [flyway] [journal]: an image whose labels say it is <tag>, and a stage for it
-    local tag="$1" flyway="${2:-}" journal="${3:-}" base
+cmd_fake() {   # tag [flyway] [journal] [ownership]: an image whose labels say it is <tag>, and a stage for it
+    local tag="$1" flyway="${2:-}" journal="${3:-}" ownership="${4:-}" base
     base=$(docker image ls credo-exchange --format "{{.Tag}}" | head -n 1)
     local labels=(--label "credo.sha=${tag}0000000000000000000000000000")
     [ -n "$flyway" ] && labels+=(--label "credo.flyway=$flyway")
     [ -n "$journal" ] && labels+=(--label "credo.journal=$journal")
+    [ -n "$ownership" ] && labels+=(--label "credo.ownership=$ownership")
     printf 'FROM credo-exchange:%s\n' "$base" | docker build -q "${labels[@]}" -t "credo-exchange:$tag" - > /dev/null
     in_helper "rm -rf $ROOT/stages/$tag && cp -R $ROOT/stages/pristine $ROOT/stages/$tag && sed -i 's/^tag=.*/tag=$tag/' $ROOT/stages/$tag/manifest"
-    echo "fake tag $tag ready (labels: credo.sha ${tag}..., flyway ${flyway:-inherited}, journal ${journal:-inherited})"
+    echo "fake tag $tag ready (labels: credo.sha ${tag}..., flyway ${flyway:-inherited}, journal ${journal:-inherited}, ownership ${ownership:-inherited})"
 }
 
 cmd_teardown() {

@@ -21,6 +21,10 @@ final class ApiException extends RuntimeException {
         return new ApiException(ApiResponse.BAD_REQUEST);
     }
 
+    static ApiException unauthenticated() {
+        return new ApiException(ApiResponse.UNAUTHENTICATED);
+    }
+
     static ApiException notFound() {
         return new ApiException(ApiResponse.NOT_FOUND);
     }

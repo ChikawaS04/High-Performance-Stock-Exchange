@@ -30,7 +30,7 @@ import { lineQuoteSteps } from "../chartOverlays";
 import type { StepRuns } from "../chartOverlays";
 import type { QuotePoint } from "../quotes";
 import type { Side } from "../protocol/messages";
-import type { TapeEntry } from "../state/reducer";
+import type { TradePrint } from "../state/reducer";
 import { bubbleRadius, xOfNs, yOfPx } from "./layout";
 import type { HeatView, RowGrid } from "./layout";
 
@@ -97,7 +97,7 @@ export function bubbleColor(side: Side | null, colours: HeatColours = DEFAULT_HE
 }
 
 /** Bubbles for the trades inside the window and the grid's price range, oldest first. */
-export function bubbleMarks(trades: readonly TapeEntry[], view: HeatView, grid: RowGrid): readonly BubbleMark[] {
+export function bubbleMarks(trades: readonly TradePrint[], view: HeatView, grid: RowGrid): readonly BubbleMark[] {
     const out: BubbleMark[] = [];
     for (const tr of trades) {
         if (tr.timestamp < view.lo || tr.timestamp > view.hi) continue;
