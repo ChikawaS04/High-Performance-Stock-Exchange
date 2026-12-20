@@ -53,6 +53,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  *   <li>{@code e2e.idle}: the engine agent's idle strategy, default {@code busy-spin} (D9).</li>
  *   <li>{@code e2e.archive}: {@code JOURNAL_ARCHIVE_THREADING}, {@code shared} (default) or
  *       {@code dedicated}; journaled only.</li>
+ *   <li>{@code e2e.stage}: {@code true} puts the pre-trade risk stage in front of the inbound ring, as Main does
+ *       (P24-5); journaled only, default {@code false}. The orders are the house's, so nothing is checked.</li>
  *   <li>{@code e2e.rate}: open loop orders per second, default 20,000.</li>
  *   <li>{@code e2e.warmup}, {@code e2e.measure}: default 200,000 rounds and 1,000,000 orders closed;
  *       120,000 and 600,000 orders open.</li>
@@ -60,7 +62,9 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  *       (default 2,000,000) are sent unpaced; then a load thread replays both recordings from the
  *       start on the Reporter's replay streams, over and over, discarding what it reads, until the
  *       measurement ends. It reads as fast as the Archive serves, so it is an upper bound on the
- *       replay pressure of a catching-up Reporter, whose reads the database slows down.</li>
+ *       replay pressure of a catching-up Reporter, whose reads the database slows down. Without the replay
+ *       load the backlog is 0 unless it is set: it then only warms the JVM up, which a slow
+ *       {@code e2e.rate} (an idle venue) cannot do.</li>
  *   <li>{@code e2e.purgeEveryMs}: journaled open loop only (P16-12, the Archive delete blip). A purge thread
  *       with its own Archive client calls {@code purgeSegments} on both recordings every N ms, up to the
  *       segment base below the recorded position (the active segment is never touched), then polls until
@@ -122,15 +126,17 @@ final class JournaledEndToEndLatencyBenchmark {
         if (!journaled && !"unjournaled".equals(pipelineName)) throw new IllegalArgumentException("e2e.pipeline " + pipelineName);
         if (replayLoad && !journaled) throw new IllegalArgumentException("e2e.replayLoad needs the journaled pipeline");
         if (purgeEveryMs > 0 && !(journaled && open)) throw new IllegalArgumentException("e2e.purgeEveryMs needs the journaled open loop");
+        final boolean stage = Boolean.getBoolean("e2e.stage");
+        if (stage && !journaled) throw new IllegalArgumentException("e2e.stage needs the journaled pipeline");
         final int rate = Integer.getInteger("e2e.rate", 20_000);
         final int warmup = Integer.getInteger("e2e.warmup", open ? 120_000 : 200_000);
         final int measure = Integer.getInteger("e2e.measure", open ? 600_000 : 1_000_000);
-        final int backlog = replayLoad ? Integer.getInteger("e2e.backlog", 2_000_000) : 0;
+        final int backlog = replayLoad ? Integer.getInteger("e2e.backlog", 2_000_000) : Integer.getInteger("e2e.backlog", 0);
         final String symbol = FixConstants.SYMBOL_DISPLAY;
 
         final String timer = timerReport();
 
-        Venue venue = journaled ? Venue.journaled(idle, archive) : Venue.unjournaled();
+        Venue venue = journaled ? Venue.journaled(idle, archive, stage) : Venue.unjournaled();
         String extra = "";
         long[] samples;
         long unexpected;
@@ -150,7 +156,7 @@ final class JournaledEndToEndLatencyBenchmark {
 
         String config = "pipeline=" + pipelineName + " mode=" + mode
                 + (open ? " rate=" + rate + "/s" : "")
-                + (journaled ? " idle=" + idle + " archive=" + archive + " replayLoad=" + replayLoad + (replayLoad ? " backlog=" + backlog : "")
+                + (journaled ? " stage=" + stage + " idle=" + idle + " archive=" + archive + " replayLoad=" + replayLoad + (replayLoad ? " backlog=" + backlog : "")
                         + " " + BenchSupport.settingsLabel() + (purgeEveryMs > 0 ? " purgeEveryMs=" + purgeEveryMs : "") : "");
         report(config, timer, extra, samples, warmup, unexpected);
     }
@@ -571,14 +577,15 @@ final class JournaledEndToEndLatencyBenchmark {
         OutboundPipeline outbound;
         SnapshotPipeline snapshots;
 
-        static Venue journaled(String idle, String archive) {
+        static Venue journaled(String idle, String archive, boolean stage) {
             Venue v = new Venue();
             v.root = BenchSupport.newRoot("e2e");
             v.venue = JournaledVenue.create(BenchSupport.productionConfig(v.root, idle, archive),
                     JournaledPipeline.Seams.NONE);
             v.venue.outbound().handleEventsWith(v.closedRecorder, v.openRecorder);
             v.venue.snapshots().handleEventsWith(new BenchSupport.NoOpSnapshots());
-            v.gateway = v.venue.gateway();   // System::nanoTime receipt stamp, as the unjournaled harness
+            // System::nanoTime receipt stamp, as the unjournaled harness
+            v.gateway = stage ? JournaledVenue.gateway(v.venue.riskStage(() -> -1L), System::nanoTime) : v.venue.gateway();
             v.venue.startAndOpen(v.gateway);
             return v;
         }

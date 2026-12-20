@@ -54,7 +54,7 @@ public final class IgnitionService implements IgnitionSource, AutoCloseable {
     private static final long CLOSE_TIMEOUT_MS = 2_000L;
 
     /** The cached value: the bar's New York date and the body served for it. Immutable. */
-    private record Cached(int date, byte[] body) { }
+    private record Cached(int date, long openPx, byte[] body) { }
 
     private final String symbol;
     private final String keyId;
@@ -114,6 +114,12 @@ public final class IgnitionService implements IgnitionSource, AutoCloseable {
     /** Starts the fetch thread, which makes its first call at once. */
     public void start() {
         thread.start();
+    }
+
+    /** The cached open in units of $0.0001, or -1 while nothing is cached. Any thread; one volatile read (P24-5). */
+    public long openPx() {
+        Cached c = cached;
+        return c == null ? -1L : c.openPx();
     }
 
     @Override
@@ -215,7 +221,7 @@ public final class IgnitionService implements IgnitionSource, AutoCloseable {
         byte[] body = ("{\"symbol\":\"" + symbol + "\",\"openPx\":" + bar.openPx() + ",\"date\":" + bar.date() + "}")
                 .getBytes(StandardCharsets.UTF_8);
         Cached previous = cached;
-        cached = new Cached(bar.date(), body);
+        cached = new Cached(bar.date(), bar.openPx(), body);
         String recovered = failures.onSuccess();
         if (recovered != null) {
             log.info(recovered);

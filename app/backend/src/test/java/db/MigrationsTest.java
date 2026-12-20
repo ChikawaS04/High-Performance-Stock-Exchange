@@ -43,14 +43,15 @@ class MigrationsTest {
     @Test
     void everyMigrationAppliesToAnEmptyDatabase() {
         MigrationInfo[] applied = new Migrator(TestDatabase.database(), true).flyway().info().applied();
-        assertEquals(16, applied.length);
+        assertEquals(17, applied.length);
         for (MigrationInfo migration : applied) {
             assertEquals(MigrationState.SUCCESS, migration.getState(), migration.getScript());
         }
         for (String table : List.of("instrument", "trading_calendar", "participant", "account", "account_balance",
                 "account_position", "house_position", "orders", "executions", "order_audit", "clearing_run",
                 "clearing_obligation", "candle", "reporter_checkpoint", "daily_summary", "trader", "trader_credential",
-                "venue_admin", "auth_session", "setup_link", "api_key", "admin_audit", "ledger_entry")) {
+                "venue_admin", "auth_session", "setup_link", "api_key", "admin_audit", "ledger_entry", "risk_default",
+                "participant_risk_limit")) {
             assertEquals("1", TestDatabase.queryOne("SELECT count(*) FROM information_schema.tables"
                     + " WHERE table_schema = 'public' AND table_name = '" + table + "'"), table);
         }
@@ -140,7 +141,7 @@ class MigrationsTest {
     @Test
     void aSecondMigrateChangesNothing() {
         new Migrator(TestDatabase.database(), true).run();
-        assertEquals("16", TestDatabase.queryOne("SELECT count(*) FROM flyway_schema_history WHERE success"));
+        assertEquals("17", TestDatabase.queryOne("SELECT count(*) FROM flyway_schema_history WHERE success"));
         assertEquals("1", TestDatabase.queryOne("SELECT count(*) FROM instrument"));
         assertEquals(List.of("1 INTERNAL", "2 EXTERNAL"), TestDatabase.rows(
                 "SELECT participant_id || ' ' || participant_type FROM participant ORDER BY participant_id"),
@@ -197,9 +198,10 @@ class MigrationsTest {
     void everyParticipantIdIsABigint() {
         assertEquals("0", TestDatabase.queryOne("SELECT count(*) FROM information_schema.columns"
                 + " WHERE table_schema = 'public' AND column_name LIKE '%participant_id' AND data_type <> 'bigint'"));
-        assertEquals("8", TestDatabase.queryOne("SELECT count(DISTINCT table_name) FROM information_schema.columns"
+        assertEquals("9", TestDatabase.queryOne("SELECT count(DISTINCT table_name) FROM information_schema.columns"
                 + " WHERE table_schema = 'public' AND column_name LIKE '%participant_id'"),
-                "participant, account, orders, executions, clearing_obligation, trader, auth_session, api_key");
+                "participant, account, orders, executions, clearing_obligation, trader, auth_session, api_key,"
+                        + " participant_risk_limit");
     }
 
     @Test

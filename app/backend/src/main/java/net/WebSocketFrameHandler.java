@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import gateway.OrderGateway;
+import gateway.RefusalReply;
 import http.UpgradeHandler.Identity;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
@@ -19,9 +20,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.function.LongSupplier;
 
 import publisher.ExecutionFrames;
+import risk.RiskReason;
 import util.BookFrameCache;
 
 /**
@@ -91,6 +94,12 @@ public class WebSocketFrameHandler extends SimpleChannelInboundHandler<WebSocket
 
     private final Identity unbound;
 
+    /** The server's budget of refusal log lines (P24-5). */
+    private final RefusalLog refusalLog;
+
+    /** This channel's answer to a NEW the risk stage refuses (P24-5); made once, at the first order. */
+    private RefusalReply riskRefusal;
+
     /** Per-channel echo counter; single-thread-confined to this channel's event loop. */
     private long fixSeqNum;
 
@@ -126,7 +135,7 @@ public class WebSocketFrameHandler extends SimpleChannelInboundHandler<WebSocket
                           BookFrameCache bookCache,
                           ResendService resend,
                           L3Requests l3) {
-        this(channelGroup, gateway, objectMapper, clock, bookCache, resend, l3, Identity.HOUSE);
+        this(channelGroup, gateway, objectMapper, clock, bookCache, resend, l3, Identity.HOUSE, new RefusalLog());
     }
 
     /** P24-3: {@code unbound} is who a channel acts for when its upgrade bound it to nobody in particular. */
@@ -137,8 +146,10 @@ public class WebSocketFrameHandler extends SimpleChannelInboundHandler<WebSocket
                           BookFrameCache bookCache,
                           ResendService resend,
                           L3Requests l3,
-                          Identity unbound) {
+                          Identity unbound,
+                          RefusalLog refusalLog) {
         this.unbound = unbound;
+        this.refusalLog = refusalLog;
         this.channelGroup = channelGroup;
         this.gateway = gateway;
         this.objectMapper = objectMapper;
@@ -226,7 +237,9 @@ public class WebSocketFrameHandler extends SimpleChannelInboundHandler<WebSocket
             if (identity == null) identity = unbound;
             if (!identity.mayTrade() && ("NEW".equals(type) || "CANCEL".equals(type))) {
                 // Answered like the hard stop's refusal: to its sender, with no seq, never sequenced or journaled.
-                sendRefusal(channel, node.get("clOrdId").asLong());
+                gateway.countNotPermitted();
+                refuse(channel, node.get("clOrdId").asLong(), identity.participantId(),
+                        RiskReason.TRADING_NOT_PERMITTED);
                 return;
             }
 
@@ -296,22 +309,45 @@ public class WebSocketFrameHandler extends SimpleChannelInboundHandler<WebSocket
                 return;
             }
 
-            OrderGateway.FrameOutcome outcome = gateway.onFrame(fix, identity.participantId(), identity.traderId());
+            OrderGateway.FrameOutcome outcome = gateway.onFrame(fix, identity.participantId(), identity.traderId(),
+                    riskRefusal(channel));
             echoRawFix(channel, fix);
             if (outcome == OrderGateway.FrameOutcome.REFUSED) {
                 // P16-8: the hard stop refused this NEW before sequencing. Only its sender is told, with an
                 // EXEC ORDER_REJECTED that carries no seq: it is not a venue event and is never recorded.
-                sendRefusal(channel, node.get("clOrdId").asLong());
+                sendRefusal(channel, node.get("clOrdId").asLong(), null);
             }
         } catch (Exception e) {
             log.warn("Dropping malformed WS order frame: {}", e.toString());
         }
     }
 
-    /** The refusal of a NEW under the hard stop, to the originating channel only (P16-8). */
-    private void sendRefusal(Channel channel, long clOrdId) {
+    /**
+     * This channel's reply to the risk stage (P24-5). The stage only queues the work on this event loop, behind the
+     * frame being handled, so the FIX echo of the order always goes first; the frame is built, logged and written here.
+     */
+    private RefusalReply riskRefusal(Channel channel) {
+        if (riskRefusal == null) {
+            riskRefusal = (clOrdId, participantId, reason) -> {
+                try {
+                    channel.eventLoop().execute(() -> refuse(channel, clOrdId, participantId, reason));
+                } catch (RejectedExecutionException e) {
+                    // The server is stopping: there is nobody left to tell.
+                }
+            };
+        }
+        return riskRefusal;
+    }
+
+    private void refuse(Channel channel, long clOrdId, long participantId, RiskReason reason) {
+        refusalLog.refused(clOrdId, participantId, reason);
+        sendRefusal(channel, clOrdId, reason.name());
+    }
+
+    /** A refusal before sequencing, to the originating channel only: the hard stop's (P16-8) has no reason. */
+    private void sendRefusal(Channel channel, long clOrdId, String reason) {
         try {
-            channel.writeAndFlush(new TextWebSocketFrame(frames.refusalJson(clOrdId, clock.getAsLong())));
+            channel.writeAndFlush(new TextWebSocketFrame(frames.refusalJson(clOrdId, clock.getAsLong(), reason)));
         } catch (RuntimeException e) {
             log.warn("Could not send the refusal of NEW {}: {}", clOrdId, e.toString());
         }

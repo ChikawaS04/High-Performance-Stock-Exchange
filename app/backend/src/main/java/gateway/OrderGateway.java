@@ -52,9 +52,10 @@ public final class OrderGateway {
      * reusable scratch, decide, and only claim+copy on success. The parser clears
      * type-specific fields per branch (Step 5) and this copies every field, the
      * Phase 15 session fields included, so a reused slot never bleeds stale data.
+     * Every ring on the way to the sequencer is written by this one copy (P24-5).
      * OrderGatewayCopyGuardTest fails if a field is added to OrderEvent and not here.
      */
-    private static final EventTranslatorOneArg<OrderEvent, OrderEvent> COPY_INTO_SLOT =
+    public static final EventTranslatorOneArg<OrderEvent, OrderEvent> COPY_INTO_SLOT =
             (slot, sequence, src) -> {
                 slot.eventType       = src.eventType;
                 slot.orderId         = src.orderId;
@@ -78,7 +79,7 @@ public final class OrderGateway {
     /** The internal participant: the owner's terminal, and every client while sign-in is not enforced. */
     public static final long HOUSE_PARTICIPANT_ID = 1L;
 
-    private final RingBuffer<OrderEvent> ringBuffer;
+    private final CommandSink sink;
     private final FixParser  parser  = new FixParser();   // holds reusable scan state
     private final OrderEvent scratch = new OrderEvent();  // reusable parse target
     private final LongSupplier clock;
@@ -119,10 +120,15 @@ public final class OrderGateway {
     /**
      * With the disk guard's hard stop (P16-8): while {@code admission} refuses, a parsed NEW is not
      * published and {@link #onFrame} answers {@link FrameOutcome#REFUSED}. Cancels and session commands are
-     * never refused. Main's form.
+     * never refused.
      */
     public OrderGateway(RingBuffer<OrderEvent> ringBuffer, LongSupplier clock, NewOrderAdmission admission) {
-        this.ringBuffer = ringBuffer;
+        this(CommandSink.ring(ringBuffer), clock, admission);
+    }
+
+    /** With something between this gateway and the inbound ring: the risk stage (P24-5). Main's form. */
+    public OrderGateway(CommandSink sink, LongSupplier clock, NewOrderAdmission admission) {
+        this.sink = sink;
         this.clock = clock;
         this.admission = admission;
     }
@@ -135,6 +141,11 @@ public final class OrderGateway {
         DROPPED,
         /** A valid NEW refused by the hard stop (P16-8): never sequenced, never journaled. */
         REFUSED
+    }
+
+    /** Counts a command its channel may not send (P24-5); the caller has already answered it. Gateway's thread. */
+    public void countNotPermitted() {
+        sink.countNotPermitted();
     }
 
     /** NEW orders refused by the hard stop so far. Any thread. */
@@ -164,6 +175,14 @@ public final class OrderGateway {
      *         (P16-8), so the caller can tell its client. A constant: nothing is allocated.
      */
     public FrameOutcome onFrame(byte[] frame, long participantId, long traderId) {
+        return onFrame(frame, participantId, traderId, null);
+    }
+
+    /**
+     * As {@link #onFrame(byte[], long, long)}. {@link FrameOutcome#PUBLISHED} means handed on: with a risk stage in
+     * front of the ring the order may still be refused there, and {@code reply} is then told (P24-5).
+     */
+    public FrameOutcome onFrame(byte[] frame, long participantId, long traderId, RefusalReply reply) {
         checkProducerThread();
         if (frame == null) {
             log.warn("Dropped null frame");
@@ -200,7 +219,7 @@ public final class OrderGateway {
 
         // Claim a slot, copy the validated fields in, publish. One call, no
         // per-message allocation.
-        ringBuffer.publishEvent(COPY_INTO_SLOT, scratch);
+        sink.publish(scratch, reply);
         return FrameOutcome.PUBLISHED;
     }
 
@@ -259,7 +278,7 @@ public final class OrderGateway {
     private void publishSession() {
         scratch.timestamp = clock.getAsLong();
         log.info("Publishing {} businessDate={}", scratch.eventType, scratch.businessDate);
-        ringBuffer.publishEvent(COPY_INTO_SLOT, scratch);
+        sink.publish(scratch, null);
     }
 
     /**

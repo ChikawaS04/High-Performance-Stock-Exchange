@@ -17,6 +17,8 @@ import publisher.ExecutionFrames;
 import publisher.TradeLogger;
 import publisher.WebSocketPublisher;
 import reporter.Reporter;
+import risk.RiskLoader;
+import risk.RiskStage;
 import session.ConfigReferenceSource;
 import session.ReferenceSource;
 import session.SessionController;
@@ -61,9 +63,10 @@ import java.util.concurrent.atomic.AtomicReference;
  * configuration "Exchange Main".
  *
  * <p><b>Single-writer discipline (§5.2).</b> Each ring and stream has one producer: the gateway
- * on inbound (called only from the single Netty worker), the sequencer on the recorded inbound
- * stream, and {@code MatchingEngineHandler} on both outbound rings (on the engine agent's
- * thread), which also produces the L3 ring (P23-2) consumed by the L3 book builder on its own thread.
+ * on the risk stage's command ring (called only from the single Netty worker), the risk stage on
+ * inbound (P24-5), the sequencer on the recorded inbound stream, and {@code MatchingEngineHandler}
+ * on both outbound rings (on the engine agent's thread), which also produces the L3 ring (P23-2)
+ * consumed by the L3 book builder on its own thread.
  * This class never touches the book: every order enters through the gateway.
  *
  * <p><b>Startup order</b> ({@link JournaledPipeline} documents its part): journal, outbound
@@ -182,7 +185,16 @@ public final class Main {
         pipeline.attachDisk(disk::status);
         log.info("Disk guard: {} bytes free on the filesystem of {} (warn below {}, NEW refused below {})",
                 disk.status().freeBytes(), config.dataDir(), config.diskWarnFreeBytes(), config.diskStopFreeBytes());
-        OrderGateway gateway = new OrderGateway(pipeline.inboundRing(), clock, disk);
+        // With the Alpaca keys set, /market/ignition serves the market open (P16-3). Started now, so the
+        // first terminal usually finds it cached; the server owns it and closes it when it stops.
+        IgnitionService ignition = IgnitionService.forVenue(config);
+        if (ignition != null) {
+            ignition.start();
+        }
+        // The risk stage (P24-5, D12): every command passes it, and it alone feeds the inbound ring. It checks
+        // external participants only, so with sign-in not enforced it passes everything on.
+        RiskStage risk = pipeline.attachRiskStage(ignition == null ? () -> -1L : ignition::openPx);
+        OrderGateway gateway = new OrderGateway(risk, clock, disk);
         disk.countRefusalsFrom(gateway::refusedNewOrders);
         disk.start();
         // RESEND: replays the outbound recording with the live EXEC serializer; the server owns it.
@@ -205,12 +217,6 @@ public final class Main {
         ApiService api = config.dbUrl() == null ? null : ApiService.forVenue(config);
         // With a database, /auth signs people in (P24-2); the server owns it and closes it when it stops.
         AuthRoutes auth = config.dbUrl() == null ? null : AuthRoutes.forVenue(config);
-        // With the Alpaca keys set, /market/ignition serves the market open (P16-3). Started now, so the
-        // first terminal usually finds it cached; the server owns it and closes it when it stops.
-        IgnitionService ignition = IgnitionService.forVenue(config);
-        if (ignition != null) {
-            ignition.start();
-        }
         // The L3 channel (P23-2): the pipeline owns the builder; the server queues subscribe requests to it.
         WebSocketServer server = new WebSocketServer(config.port(), gateway, clock, resend, pipeline, api, ignition,
                 access, pipeline.l3Publisher(), auth);
@@ -227,11 +233,15 @@ public final class Main {
         final Reporter reporter;
         final Clearing clearing;
         final DatabaseRetention dbRetention;
+        final RiskLoader riskLoader;
         try {
             SessionController sessions = VenueStartup.start(config, pipeline, server, gateway, Clock.systemUTC(), source);
             // From here the business day closes and opens by the calendar, on the scheduler's thread.
             scheduler = new SessionScheduler(sessions::roll, SessionScheduler.TICK_INTERVAL_MS);
             scheduler.start();
+            // The external accounts, limits and wallets, while sign-in is enforced (P24-5).
+            riskLoader = RiskLoader.forVenue(config, risk, clock);
+            if (riskLoader != null) riskLoader.start();
             // With a database, the journal flows into it on its own thread, off the critical path (P15-10).
             if (config.dbUrl() != null) {
                 reporter = Reporter.forVenue(config, pipeline);
@@ -271,16 +281,16 @@ public final class Main {
         log.info("Market by order:  {}", "{\"type\":\"L3_SUBSCRIBE\"}");
         log.info("Ctrl+C to stop.");
 
-        awaitShutdown(scheduler, dbRetention, clearing, reporter, server, pipeline, disk);
+        awaitShutdown(scheduler, riskLoader, dbRetention, clearing, reporter, server, pipeline, disk);
     }
 
     /**
      * Parks the main thread until the JVM is asked to exit, then stops input and drains the
      * pipeline (bounded) before closing the journal.
      */
-    private static void awaitShutdown(SessionScheduler scheduler, DatabaseRetention dbRetention, Clearing clearing,
-                                      Reporter reporter, WebSocketServer server,
-                                      JournaledPipeline pipeline, DiskGuard disk) throws InterruptedException {
+    private static void awaitShutdown(SessionScheduler scheduler, RiskLoader riskLoader,
+                                      DatabaseRetention dbRetention, Clearing clearing, Reporter reporter,
+                                      WebSocketServer server, JournaledPipeline pipeline, DiskGuard disk) throws InterruptedException {
         CountDownLatch shutdown = new CountDownLatch(1);
 
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
@@ -289,6 +299,9 @@ public final class Main {
             try {
                 scheduler.stop(SCHEDULER_STOP_TIMEOUT_MS);  // no more session commands
                 server.stop();                // no new frames can enter the gateway; resend and /api stopped
+                if (riskLoader != null) {
+                    riskLoader.close();       // bounded; it only reads
+                }
                 if (dbRetention != null) {
                     dbRetention.stop();       // bounded; a batch in progress rolls back, the next start resumes the date
                 }

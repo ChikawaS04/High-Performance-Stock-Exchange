@@ -162,6 +162,14 @@ public final class ExecutionFrames {
      * optional and apply such a frame as it is.
      */
     public String refusalJson(long orderId, long timestamp) {
+        return refusalJson(orderId, timestamp, null);
+    }
+
+    /**
+     * As {@link #refusalJson(long, long)}, with the reason a pre-trade check refused the order (P24-5) as the last
+     * field, {@code "reason"}. Null writes no such field, which is the hard stop's frame.
+     */
+    public String refusalJson(long orderId, long timestamp, String reason) {
         ObjectNode n = mapper.createObjectNode();
         n.put("type", "EXEC");
         n.put("execType", ExecutionEventType.ORDER_REJECTED.name());
@@ -176,6 +184,7 @@ public final class ExecutionFrames {
         n.put("aggressorParticipantId", -1L);
         n.put("passiveParticipantId", -1L);
         n.put("timestamp", timestamp);
+        if (reason != null) n.put("reason", reason);
         return write(n);
     }
 

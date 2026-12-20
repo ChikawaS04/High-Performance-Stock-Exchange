@@ -1,0 +1,174 @@
+package risk;
+
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * The loader's reads (P24-5). The caller's connection has autocommit off, REPEATABLE READ isolation and is read
+ * only, so everything read between two commits is one state of the database.
+ */
+final class RiskStore {
+
+    /** @param active the participant's status is ACTIVE */
+    record Account(long participantId, long accountId, boolean active, RiskLimits limits) { }
+
+    record Entry(long entryId, long participantId, int businessDate, boolean clearing, long cashDelta,
+                 long quantityDelta) { }
+
+    /** A wallet as of the newest opening row at or before today, that row's date, and every entry dated from it on. */
+    record Wallet(long cash, long position, int from, List<Entry> entries) { }
+
+    /** What clearing wrote after {@code businessDate} for one account. */
+    record Opening(long participantId, int businessDate, long cash, long position) { }
+
+    private static final String ACCOUNTS = "SELECT p.participant_id, a.account_id, p.status = 'ACTIVE',"
+            + " coalesce(l.max_order_quantity, d.max_order_quantity), coalesce(l.max_order_notional, d.max_order_notional),"
+            + " coalesce(l.price_collar_bps, d.price_collar_bps), coalesce(l.max_open_orders, d.max_open_orders),"
+            + " coalesce(l.max_position, d.max_position, " + RiskLimits.NO_POSITION_LIMIT + ")"
+            + " FROM participant p JOIN account a ON a.participant_id = p.participant_id"
+            + " JOIN risk_default d ON d.id = 1"
+            + " LEFT JOIN participant_risk_limit l ON l.participant_id = p.participant_id"
+            + " WHERE p.participant_type = 'EXTERNAL' ORDER BY p.participant_id";
+    private static final String DISABLED = "SELECT t.trader_id FROM trader t JOIN participant p"
+            + " ON p.participant_id = t.participant_id WHERE p.participant_type = 'EXTERNAL' AND t.status <> 'ACTIVE'"
+            + " ORDER BY t.trader_id";
+    private static final String LAST_CLOSE = "SELECT close FROM candle WHERE symbol = ? ORDER BY bucket_start_ts DESC"
+            + " LIMIT 1";
+    private static final String LAST_COMPLETE = "SELECT coalesce(max(business_date), 0) FROM clearing_run"
+            + " WHERE status = 'COMPLETE'";
+    private static final String CASH = "SELECT business_date, cash FROM account_balance WHERE account_id = ?"
+            + " AND business_date <= ? ORDER BY business_date DESC LIMIT 1";
+    private static final String POSITION = "SELECT business_date, quantity FROM account_position WHERE account_id = ?"
+            + " AND symbol = ? AND business_date <= ? ORDER BY business_date DESC LIMIT 1";
+    private static final String ENTRIES = "SELECT e.entry_id, a.participant_id, e.business_date, e.kind = 'CLEARING',"
+            + " e.cash_delta, CASE WHEN e.symbol = ? THEN e.quantity_delta ELSE 0 END FROM ledger_entry e"
+            + " JOIN account a ON a.account_id = e.account_id";
+    private static final String ENTRIES_OF = ENTRIES + " WHERE e.account_id = ? AND e.business_date >= ?"
+            + " ORDER BY e.entry_id";
+    private static final String ENTRIES_SINCE = ENTRIES + " WHERE e.business_date >= ? ORDER BY e.entry_id";
+    private static final String OPENINGS = "SELECT a.participant_id, r.business_date, b.cash, coalesce(p.quantity, 0)"
+            + " FROM clearing_run r JOIN account_balance b ON b.business_date = r.next_business_date"
+            + " JOIN account a ON a.account_id = b.account_id"
+            + " LEFT JOIN account_position p ON p.account_id = b.account_id AND p.business_date = b.business_date"
+            + " AND p.symbol = ? WHERE r.status = 'COMPLETE' AND r.business_date > ?"
+            + " ORDER BY r.business_date, a.participant_id";
+
+    private final Connection connection;
+    private final String symbol;
+
+    RiskStore(Connection connection, String symbol) {
+        this.connection = connection;
+        this.symbol = symbol;
+    }
+
+    List<Account> accounts() throws SQLException {
+        List<Account> out = new ArrayList<>();
+        try (PreparedStatement s = connection.prepareStatement(ACCOUNTS); ResultSet r = s.executeQuery()) {
+            while (r.next()) {
+                out.add(new Account(r.getLong(1), r.getLong(2), r.getBoolean(3), new RiskLimits(r.getLong(4),
+                        r.getLong(5), r.getInt(6), r.getInt(7), r.getLong(8))));
+            }
+        }
+        return out;
+    }
+
+    long[] disabledTraders() throws SQLException {
+        List<Long> out = new ArrayList<>();
+        try (PreparedStatement s = connection.prepareStatement(DISABLED); ResultSet r = s.executeQuery()) {
+            while (r.next()) out.add(r.getLong(1));
+        }
+        return out.stream().mapToLong(Long::longValue).toArray();
+    }
+
+    /** The newest candle's close in units, or -1 without one. */
+    long lastClose() throws SQLException {
+        try (PreparedStatement s = connection.prepareStatement(LAST_CLOSE)) {
+            s.setString(1, symbol);
+            try (ResultSet r = s.executeQuery()) {
+                return r.next() ? r.getLong(1) : -1L;
+            }
+        }
+    }
+
+    /** The newest cleared date, or 0. */
+    int lastComplete() throws SQLException {
+        try (PreparedStatement s = connection.prepareStatement(LAST_COMPLETE); ResultSet r = s.executeQuery()) {
+            r.next();
+            return r.getInt(1);
+        }
+    }
+
+    /**
+     * An account's wallet on {@code today}: its opening row, which holds the values at the start of that row's date,
+     * and the ledger entries dated on or after it. Entries dated after {@code today} are included and left to the
+     * caller. The cash row decides the date: clearing writes both for the same one.
+     */
+    Wallet wallet(long accountId, int today) throws SQLException {
+        long cash = 0L;
+        long position = 0L;
+        int from = 0;
+        try (PreparedStatement s = connection.prepareStatement(CASH)) {
+            s.setLong(1, accountId);
+            s.setInt(2, today);
+            try (ResultSet r = s.executeQuery()) {
+                if (r.next()) {
+                    from = r.getInt(1);
+                    cash = r.getLong(2);
+                }
+            }
+        }
+        try (PreparedStatement s = connection.prepareStatement(POSITION)) {
+            s.setLong(1, accountId);
+            s.setString(2, symbol);
+            s.setInt(3, today);
+            try (ResultSet r = s.executeQuery()) {
+                if (r.next()) {
+                    from = Math.max(from, r.getInt(1));
+                    position = r.getLong(2);
+                }
+            }
+        }
+        try (PreparedStatement s = connection.prepareStatement(ENTRIES_OF)) {
+            s.setString(1, symbol);
+            s.setLong(2, accountId);
+            s.setInt(3, from);
+            return new Wallet(cash, position, from, entries(s));
+        }
+    }
+
+    /** Every account's entries dated {@code from} or later. */
+    List<Entry> entriesSince(int from) throws SQLException {
+        try (PreparedStatement s = connection.prepareStatement(ENTRIES_SINCE)) {
+            s.setString(1, symbol);
+            s.setInt(2, from);
+            return entries(s);
+        }
+    }
+
+    private static List<Entry> entries(PreparedStatement s) throws SQLException {
+        List<Entry> out = new ArrayList<>();
+        try (ResultSet r = s.executeQuery()) {
+            while (r.next()) {
+                out.add(new Entry(r.getLong(1), r.getLong(2), r.getInt(3), r.getBoolean(4), r.getLong(5), r.getLong(6)));
+            }
+        }
+        return out;
+    }
+
+    /** What clearing wrote after each date cleared since {@code after}. */
+    List<Opening> openingsAfter(int after) throws SQLException {
+        List<Opening> out = new ArrayList<>();
+        try (PreparedStatement s = connection.prepareStatement(OPENINGS)) {
+            s.setString(1, symbol);
+            s.setInt(2, after);
+            try (ResultSet r = s.executeQuery()) {
+                while (r.next()) out.add(new Opening(r.getLong(1), r.getInt(2), r.getLong(3), r.getLong(4)));
+            }
+        }
+        return out;
+    }
+}

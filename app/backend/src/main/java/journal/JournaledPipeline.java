@@ -34,6 +34,7 @@ import recovery.SnapshotScheduler;
 import recovery.SnapshotSink;
 import recovery.SnapshotStore;
 import recovery.SnapshotWriter;
+import risk.RiskStage;
 import util.FailStop;
 import util.ClearingStatus;
 import util.DatabaseRetentionStatus;
@@ -41,12 +42,14 @@ import util.DiskStatus;
 import util.JournalStatus;
 import util.L3Status;
 import util.ReporterStatus;
+import util.RiskStatus;
 import util.VenueStatus;
 
 import java.io.IOException;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongConsumer;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 
@@ -57,7 +60,7 @@ import java.util.function.UnaryOperator;
  * class, so the tests run Main's startup and shutdown order.
  *
  * <pre>
- *   gateway --> [inbound ring] --> Sequencer --> recorded IPC stream 1001 --> EngineAgent
+ *   gateway --> [risk stage] --> [inbound ring] --> Sequencer --> recorded IPC stream 1001 --> EngineAgent
  *       --> MatchingEngineHandler --> [outbound ring] --> OutboundRecorder --> recorded stream 1002
  *                                                     --> subscribers (publisher, TradeLogger)
  *                                 --> [snapshot ring] --> subscribers
@@ -190,6 +193,8 @@ public final class JournaledPipeline implements AutoCloseable, VenueStatus {
     /** Set on the engine thread if replay failed; the agent then never runs. */
     private volatile Throwable recoveryFailure;
     private volatile long replayedCommands;
+    /** The risk stage in front of the inbound ring (P24-5); null when nothing is. */
+    private RiskStage riskStage;
     private Thread engineThread;
     private boolean started;
     private boolean closed;
@@ -507,7 +512,26 @@ public final class JournaledPipeline implements AutoCloseable, VenueStatus {
         return (t instanceof AgentTerminationException && t.getCause() != null) ? t.getCause() : t;
     }
 
-    /** The ring the gateway publishes into. */
+    /**
+     * Puts the risk stage in front of the inbound ring (P24-5, D12): the gateway publishes to it, and it is then the
+     * ring's only producer. Once, before {@link #start()}. Without it the gateway publishes to the ring itself.
+     *
+     * @param marketOpen the cached market open in units, not positive when there is none
+     */
+    public RiskStage attachRiskStage(LongSupplier marketOpen) {
+        if (started || riskStage != null) throw new IllegalStateException("the risk stage is attached once, before start");
+        riskStage = new RiskStage(inbound.getRingBuffer(), outbound.getRingBuffer(), sequencer.lastSeq(), marketOpen,
+                failStop);
+        return riskStage;
+    }
+
+    /** The risk stage (P24-5), or null when none is attached. */
+    @Override
+    public RiskStatus risk() {
+        return riskStage;
+    }
+
+    /** The ring the gateway publishes into, or the risk stage when one is attached. */
     public RingBuffer<OrderEvent> inboundRing() {
         return inbound.getRingBuffer();
     }
@@ -696,6 +720,7 @@ public final class JournaledPipeline implements AutoCloseable, VenueStatus {
     public void start() {
         if (started) throw new IllegalStateException("already started");
         started = true;
+        if (riskStage != null) riskStage.start();   // it gates the outbound ring, like the consumers below
         outbound.start();
         snapshots.start();
         l3.start();   // P23-2: before the engine thread, so the L3 image at endReplay always has its consumer
@@ -776,6 +801,7 @@ public final class JournaledPipeline implements AutoCloseable, VenueStatus {
         boolean retentionStopped = retention.stop();
         try {
             engineStopped = closeAgent();
+            stopRiskStage();
             outbound.halt();
             snapshots.halt();
             l3.halt();
@@ -783,6 +809,12 @@ public final class JournaledPipeline implements AutoCloseable, VenueStatus {
             snapshotWriter.close();
             closeJournalUnless(!engineStopped || !retentionStopped);
         }
+    }
+
+    private boolean stopRiskStage() {
+        if (riskStage == null || riskStage.stop(DRAIN_TIMEOUT_MS)) return true;
+        log.warn("The risk stage did not stop within {} ms", DRAIN_TIMEOUT_MS);
+        return false;
     }
 
     /**
@@ -832,6 +864,10 @@ public final class JournaledPipeline implements AutoCloseable, VenueStatus {
                             recorder.recordedSeq());
                     clean = false;
                 } else {
+                    if (riskStage != null) {
+                        clean &= await(riskStage::isDrained, "the risk stage to pass on every command",
+                                () -> riskStage.queueDepth() + " waiting");
+                    }
                     clean &= await(inbound::isDrained, "the sequencer to journal every published command",
                             () -> "journaled seq " + sequencer.journaledSeq());
                 }
@@ -871,6 +907,7 @@ public final class JournaledPipeline implements AutoCloseable, VenueStatus {
                     clean &= written;
                 }
 
+                clean &= stopRiskStage();   // after the outbound ring has drained: it consumes that ring
                 outbound.halt();
                 snapshots.halt();
                 l3.halt();

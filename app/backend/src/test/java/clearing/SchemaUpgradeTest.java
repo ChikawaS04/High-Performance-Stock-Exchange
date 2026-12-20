@@ -81,7 +81,7 @@ class SchemaUpgradeTest {
 
         new Migrator(TestDatabase.database(), true).run();
 
-        assertEquals("16", TestDatabase.queryOne("SELECT max(version::int) FROM flyway_schema_history WHERE success"));
+        assertEquals("17", TestDatabase.queryOne("SELECT max(version::int) FROM flyway_schema_history WHERE success"));
         List<List<String>> after = everyTable();
         for (int i = 0; i < TABLES.size(); i++) {
             List<String> expected = new ArrayList<>(before.get(i));

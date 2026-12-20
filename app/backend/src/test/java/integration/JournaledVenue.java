@@ -7,10 +7,12 @@ import event.CapturingExecutionHandler;
 import event.ExecutionEventType;
 import event.OutboundPipeline;
 import event.SnapshotPipeline;
+import gateway.NewOrderAdmission;
 import gateway.OrderGateway;
 import journal.Journal;
 import journal.JournaledPipeline;
 import recovery.SnapshotSink;
+import risk.RiskStage;
 import session.SessionController;
 import util.FailStop;
 
@@ -144,6 +146,16 @@ public final class JournaledVenue implements AutoCloseable {
     /** A gateway on the inbound ring with the given receipt clock. */
     public OrderGateway gateway(LongSupplier clock) {
         return new OrderGateway(pipeline.inboundRing(), clock);
+    }
+
+    /** The risk stage in front of the inbound ring, as Main wires it (P24-5); once, before {@link #start()}. */
+    public RiskStage riskStage(LongSupplier marketOpen) {
+        return pipeline.attachRiskStage(marketOpen);
+    }
+
+    /** A gateway publishing through {@code stage}. */
+    public static OrderGateway gateway(RiskStage stage, LongSupplier clock) {
+        return new OrderGateway(stage, clock, NewOrderAdmission.ALWAYS);
     }
 
     public void start() {

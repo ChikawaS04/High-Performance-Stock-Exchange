@@ -77,6 +77,11 @@ public interface VenueStatus {
         return null;
     }
 
+    /** The risk stage (P24-5), or null when this venue runs none. Informational in {@code /health}. */
+    default RiskStatus risk() {
+        return null;
+    }
+
     /**
      * Packs a session state into one long: {@code 0} when no session was ever opened or closed,
      * {@code +businessDate} while open on that day, {@code -lastClosedBusinessDate} while closed.

@@ -36,6 +36,7 @@ import util.DiskStatus;
 import util.JournalStatus;
 import util.L3Status;
 import util.ReporterStatus;
+import util.RiskStatus;
 import util.VenueStatus;
 
 import java.nio.charset.StandardCharsets;
@@ -689,6 +690,37 @@ public final class HttpRouter extends SimpleChannelInboundHandler<FullHttpReques
             node.put("state", l3.state());
             node.put("seq", l3.seq());
             node.put("subscribers", l3.subscribers());
+        }
+
+        // The risk stage (P24-5): informational only, never part of the status code.
+        RiskStatus risk = status.risk();
+        if (risk != null) {
+            ObjectNode node = body.putObject("risk");
+            node.put("state", risk.state());
+            if (risk.reason() == null) {
+                node.putNull("reason");
+            } else {
+                node.put("reason", risk.reason());
+            }
+            putNullable(node, "loadedTs", risk.loadedTs());
+            node.put("checked", risk.checked());
+            ObjectNode refusals = node.putObject("refused");
+            List<String> reasons = risk.reasons();
+            for (int i = 0; i < reasons.size(); i++) refusals.put(reasons.get(i), risk.refused(i));
+            ObjectNode queue = node.putObject("queue");
+            queue.put("depth", risk.queueDepth());
+            queue.put("depthMax", risk.queueDepthMax());
+            queue.put("outboundDepthMax", risk.outboundDepthMax());
+            node.put("brokenAccounts", risk.brokenAccounts());
+            // A count and a date: this body is public, so whose account and what amounts are in the log only.
+            RiskStatus.ClearingMismatches differ = risk.clearingMismatches();
+            ObjectNode mismatches = node.putObject("clearingMismatches");
+            mismatches.put("count", differ.count());
+            if (differ.count() == 0) {
+                mismatches.putNull("newestDate");
+            } else {
+                mismatches.put("newestDate", differ.newestDate());
+            }
         }
 
         // Authentication (P24-2): counts only, never an email, token or address.

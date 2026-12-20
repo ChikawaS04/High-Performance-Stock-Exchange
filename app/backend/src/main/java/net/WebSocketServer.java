@@ -98,6 +98,8 @@ public final class WebSocketServer {
 
     /** L3_SUBSCRIBE / L3_UNSUBSCRIBE (P23-2): the worker-side gate in front of the L3 publisher. */
     private final L3Requests l3Requests;
+    /** One budget of refusal log lines for every channel (P24-5). */
+    private final RefusalLog refusalLog = new RefusalLog();
 
     public WebSocketServer(int port, OrderGateway gateway, LongSupplier clock) {
         this(port, gateway, clock, null);
@@ -271,7 +273,7 @@ public final class WebSocketServer {
                         p.addLast(new WebSocketServerProtocolHandler(WEBSOCKET_PATH));
                         p.addLast(new WebSocketHeartbeatHandler(HEARTBEAT_INTERVAL_SECONDS));
                         p.addLast(new WebSocketFrameHandler(channelGroup, gateway, objectMapper, clock, bookFrameCache,
-                                resend, l3Requests, unbound));
+                                resend, l3Requests, unbound, refusalLog));
                     }
                 });
 
