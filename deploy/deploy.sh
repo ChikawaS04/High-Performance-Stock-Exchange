@@ -19,7 +19,9 @@
 #
 # Options: --force (with --tag: below the compatibility floor), --force-reassign-owners (with --tag and --force: also
 # below journal schema 2 or ownership 1 while AUTH_ENFORCED is true: the first gives every replayed order to
-# participant 1, the second stops keeping participants apart), --health-timeout <s> (default 600),
+# participant 1, the second stops keeping participants apart), --force-ignore-ledger (with --tag and --force: also
+# below clearing 1 while the ledger holds deposits, withdrawals or other admin entries, which that image's clearing
+# leaves out of the openings), --health-timeout <s> (default 600),
 # --catchup-timeout <s> (with --restart-exchange, --crash-exchange and --bounce-postgres, default 600),
 # --down-seconds <s> (with --bounce-postgres: how long postgres stays down, default 30), --yes (confirms
 # --crash-exchange and --bounce-postgres), --site <url> and --venue <url> (with --flood: local runs only; --venue
@@ -44,8 +46,11 @@ TAG_RE='^[0-9a-f]{12}$'
 # The ownership level of the venue in this commit (credo-lib.sh, CREDO_OWNERSHIP_SCOPED), stamped on its image as
 # credo.ownership. It stands here because no file of the venue carries it as a version.
 OWNERSHIP=1
+# The clearing level of the venue in this commit (credo-lib.sh, CREDO_CLEARING_LEDGER), stamped on its image as
+# credo.clearing (P24-6): its clearing writes CLEARING entries and rolls forward by the ledger.
+CLEARING=1
 
-mode=deploy tag="" force=0 reassign=0 dry=0 password=0 bound=600 catchup=600 yes=0 down=30 site="" venue="" caddy_mode=""
+mode=deploy tag="" force=0 reassign=0 ignore_ledger=0 dry=0 password=0 bound=600 catchup=600 yes=0 down=30 site="" venue="" caddy_mode=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --tag) mode=rollback; tag="${2:-}"; shift 2 ;;
@@ -65,6 +70,7 @@ while [ "$#" -gt 0 ]; do
         --password) password=1; shift ;;
         --force) force=1; shift ;;
         --force-reassign-owners) reassign=1; shift ;;
+        --force-ignore-ledger) ignore_ledger=1; shift ;;
         --health-timeout) bound="${2:-}"; shift 2 ;;
         --target) TARGET="${2:-}"; shift 2 ;;
         --dry-run) dry=1; shift ;;
@@ -229,6 +235,7 @@ rollback)
     flags=()
     [ "$force" -eq 1 ] && flags+=(--force)
     [ "$reassign" -eq 1 ] && flags+=(--force-reassign-owners)
+    [ "$ignore_ledger" -eq 1 ] && flags+=(--force-ignore-ledger)
     run_on_server "$TARGET" bash "$REMOTE_STAGE/credo-server.sh" deploy --tag "$tag" --stage "$REMOTE_STAGE" --rollback \
         --health-timeout "$bound" "${flags[@]}"
     exit 0 ;;
@@ -261,9 +268,9 @@ snapshot=$(grep -o -E 'version="[0-9]+"' "$SRC/app/backend/src/main/resources/sb
 journal=$(grep -o -E 'version="[0-9]+"' "$SRC/app/backend/src/main/resources/sbe/exchange-schema.xml" | head -n 1 | tr -dc '0-9' || true)
 [ -n "$flyway" ] && [ -n "$snapshot" ] && [ -n "$journal" ] \
     || die "cannot read the migration, snapshot schema or journal schema version"
-say "image credo-exchange:$tag (migrations to V$flyway, snapshot schema $snapshot, journal schema $journal, ownership $OWNERSHIP)"
+say "image credo-exchange:$tag (migrations to V$flyway, snapshot schema $snapshot, journal schema $journal, ownership $OWNERSHIP, clearing $CLEARING)"
 docker build -q --label "credo.sha=$full" --label "credo.flyway=$flyway" --label "credo.snapshot=$snapshot" \
-    --label "credo.journal=$journal" --label "credo.ownership=$OWNERSHIP" \
+    --label "credo.journal=$journal" --label "credo.ownership=$OWNERSHIP" --label "credo.clearing=$CLEARING" \
     -t "credo-exchange:$tag" "$SRC/app/backend" > /dev/null
 
 # --- the stage: bundle and release ------------------------------------------------------------------------
@@ -271,8 +278,8 @@ mkdir -p "$STAGE/bundle"
 cp "$SRC/deploy/compose.yaml" "$SRC/deploy/credo.env.example" "$STAGE/bundle/"
 cp -R "$SRC/deploy/postgres-init" "$SRC/deploy/backup" "$STAGE/bundle/"
 tar -czf "$STAGE/release.tgz" -C "$SRC/app/frontend/dist" .
-printf 'tag=%s\nsha=%s\nflyway=%s\nsnapshot=%s\njournal=%s\nownership=%s\n' "$tag" "$full" "$flyway" "$snapshot" \
-    "$journal" "$OWNERSHIP" > "$STAGE/manifest"
+printf 'tag=%s\nsha=%s\nflyway=%s\nsnapshot=%s\njournal=%s\nownership=%s\nclearing=%s\n' "$tag" "$full" "$flyway" \
+    "$snapshot" "$journal" "$OWNERSHIP" "$CLEARING" > "$STAGE/manifest"
 no_cr "$STAGE"
 
 # --- ship the image unless the server has it --------------------------------------------------------------

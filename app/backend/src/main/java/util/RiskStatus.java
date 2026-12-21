@@ -13,14 +13,18 @@ public interface RiskStatus {
      * <ul>
      *   <li>UNAVAILABLE: every external NEW is refused, for {@link #reason()};</li>
      *   <li>OFF: sign-in is not enforced, so no account is loaded and nobody but the house can trade;</li>
-     *   <li>LOADING: no account has been read yet, so external NEWs are refused;</li>
+     *   <li>LOADING: no account has been read yet, so external NEWs are refused; after a restart the accounts are
+     *       being rebuilt from the journal (reason REBUILDING, P24-6);</li>
      *   <li>READY;</li>
      *   <li>STALE: the database does not answer; orders are checked against the last values read.</li>
      * </ul>
      */
     String state();
 
-    /** Why the state is UNAVAILABLE, or null. */
+    /**
+     * Why the state is UNAVAILABLE (P24-6: JOURNAL_GAP, CLEARING_AHEAD or JOURNAL_MISMATCH) or LOADING (REBUILDING),
+     * or null.
+     */
     String reason();
 
     /** When the accounts were last read, epoch nanos; -1 before the first time. */

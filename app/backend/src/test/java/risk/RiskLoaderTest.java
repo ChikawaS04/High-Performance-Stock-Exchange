@@ -378,4 +378,148 @@ class RiskLoaderTest {
         assertWallet(24L, 20L);
         assertEquals(0, stage.brokenAccounts());
     }
+
+    // ------------------------------------------------------------------ the rebuild (P24-6)
+
+    /** An outbound recording for the loader: a scan that can be held, fail with a gap, or give fills. */
+    private static final class History implements ExposureHistory {
+        volatile long through = 0L;
+        volatile long published = 0L;
+        volatile long recordingId = 3L;
+        volatile long recordingTs = 30L;
+        volatile int gaps;
+        final java.util.concurrent.CountDownLatch held = new java.util.concurrent.CountDownLatch(1);
+        volatile boolean hold;
+        final AtomicLong scans = new AtomicLong();
+        final List<ExecutionEvent> events = new ArrayList<>();
+
+        @Override public long throughSeq() { return through; }
+        @Override public long publishedSeq() { return published; }
+        @Override public long outboundRecordingId() { return recordingId; }
+        @Override public long outboundRecordingTs() { return recordingTs; }
+
+        @Override
+        public void scan(long afterSeq, java.util.function.Consumer<ExecutionEvent> visitor) {
+            scans.incrementAndGet();
+            if (hold) {
+                try {
+                    assertTrue(held.await(20, java.util.concurrent.TimeUnit.SECONDS));
+                } catch (InterruptedException e) {
+                    throw new AssertionError(e);
+                }
+            }
+            if (gaps > 0) {
+                gaps--;
+                throw new Gap("outbound seq " + (afterSeq + 1) + " is not in the recording");
+            }
+            for (ExecutionEvent e : events) if (e.seq > afterSeq && e.seq <= through) visitor.accept(e);
+        }
+    }
+
+    private RiskLoader rebuilding;
+
+    @AfterEach
+    void stopRebuilding() {
+        if (rebuilding != null) rebuilding.close();
+    }
+
+    private void startRebuilding(History history) {
+        rebuilding = new RiskLoader(() -> TestDatabase.database().connect(), "ASML", stage, history, clock::incrementAndGet,
+                600_000L);
+        stage.start();
+        rebuilding.start();
+        session(ExecutionEventType.SESSION_OPENED, DAY);
+    }
+
+    private static ExecutionEvent recordedFill(long seq, Side firmSide, long price, long quantity) {
+        ExecutionEvent e = new ExecutionEvent();
+        e.seq = seq;
+        e.eventType = ExecutionEventType.ORDER_FILLED;
+        e.aggressorSide = firmSide == Side.BUY ? Side.SELL : Side.BUY;
+        e.aggressorParticipantId = HOUSE;
+        e.passiveParticipantId = FIRM;
+        e.passiveOrderId = 900L;
+        e.price = price;
+        e.filledQuantity = quantity;
+        return e;
+    }
+
+    /** While the scan runs the state is LOADING (REBUILDING) and the account's NEWs are refused; then it trades. */
+    @Test
+    void untilTheRebuildEndsTheAccountIsRefusedAndTheStateSaysWhy() {
+        opening(DAY, 10L * PX, 5L);
+        History history = new History();
+        history.through = 2L;
+        history.published = 2L;
+        history.events.add(recordedFill(2L, Side.SELL, PX, 3L));   // sold 3 before the restart
+        history.hold = true;
+        startRebuilding(history);
+        await("the scan", () -> history.scans.get() == 1L);
+        assertEquals("LOADING", stage.state());
+        assertEquals(RiskLoader.REBUILDING, stage.reason());
+        assertEquals("RISK_UNAVAILABLE", answer(buy(PX, 1L)));
+        history.held.countDown();
+        await("the rebuild", () -> "READY".equals(stage.state()));
+        assertNull(stage.reason());
+        assertWallet(13L, 2L);
+        assertTrue(rebuilding.rebuildNanos() > 0L);
+    }
+
+    /** A recording that cannot give every fill since the base leaves the accounts refused, retried each poll. */
+    @Test
+    void aGapInTheRecordingIsRefusedAndRetried() {
+        opening(DAY, 10L * PX, 5L);
+        History history = new History();
+        history.through = 2L;
+        history.published = 2L;
+        history.events.add(recordedFill(2L, Side.BUY, PX, 1L));
+        history.gaps = 1;
+        startRebuilding(history);
+        await("the refusal", () -> "UNAVAILABLE".equals(stage.state()));
+        assertEquals(RiskLoader.JOURNAL_GAP, stage.reason());
+        assertEquals("RISK_UNAVAILABLE", answer(buy(PX, 1L)));
+        rebuilding.refresh();
+        await("the retry", () -> "READY".equals(stage.state()));
+        assertWallet(9L, 6L);
+    }
+
+    /** A database cleared past what this journal published belongs to another history: nothing is loaded. */
+    @Test
+    void aClearingAheadOfTheJournalIsRefusedUntilTheVenueCatchesUp() {
+        opening(DAY - 1, 10L * PX, 5L);
+        TestDatabase.transaction("INSERT INTO account_balance VALUES (" + account() + ", " + DAY + ", " + 10L * PX + ")",
+                "INSERT INTO account_position VALUES (" + account() + ", " + DAY + ", 'ASML', 5)",
+                "INSERT INTO clearing_run (business_date, status, close_outbound_seq, started_ts, completed_ts,"
+                        + " closed_ts, next_business_date, fill_count, volume) VALUES (" + (DAY - 1) + ", 'COMPLETE', 40,"
+                        + " 1, 1, 1, " + DAY + ", 0, 0)");
+        History history = new History();
+        history.through = 30L;
+        history.published = 30L;
+        startRebuilding(history);
+        await("the refusal", () -> "UNAVAILABLE".equals(stage.state()));
+        assertEquals(RiskLoader.CLEARING_AHEAD, stage.reason());
+        assertEquals("RISK_UNAVAILABLE", answer(buy(PX, 1L)));
+        assertEquals(0L, history.scans.get(), "nothing is read from a journal the database does not belong to");
+        history.published = 40L;   // a stand-in for a database that matches: the check is the published seq
+        history.through = 40L;
+        rebuilding.refresh();
+        await("the retry", () -> "READY".equals(stage.state()));
+        assertWallet(10L, 5L);
+    }
+
+    /** The Reporter's checkpoint naming another outbound recording means another journal: nothing is loaded. */
+    @Test
+    void aCheckpointOfAnotherRecordingIsRefused() {
+        opening(DAY, 10L * PX, 5L);
+        TestDatabase.execute("UPDATE reporter_checkpoint SET outbound_recording_id = 3, outbound_recording_ts = 31");
+        History history = new History();
+        startRebuilding(history);
+        await("the refusal", () -> "UNAVAILABLE".equals(stage.state()));
+        assertEquals(RiskLoader.JOURNAL_MISMATCH, stage.reason());
+        assertEquals("RISK_UNAVAILABLE", answer(buy(PX, 1L)));
+        TestDatabase.execute("UPDATE reporter_checkpoint SET outbound_recording_ts = 30");
+        rebuilding.refresh();
+        await("the retry", () -> "READY".equals(stage.state()));
+        assertWallet(10L, 5L);
+    }
 }

@@ -123,14 +123,16 @@ class RiskVenueTest {
         assertEquals(first.commands, second.commands, "replay applies the same commands and nothing else");
     }
 
-    /** Amendment e: after a restart the stage knows neither the day's fills nor the resting orders. */
+    /**
+     * P24-6: after a restart the stage holds the order recovery left resting, refuses the account's NEWs until its
+     * wallet is loaded, and then checks them against both. The house trades on throughout.
+     */
     @Test
-    void aRestartedVenueRefusesExternalOrdersAndTheHouseTradesOn() {
+    void aRestartedVenueHoldsTheRecoveredOrderAndChecksOnceTheAccountIsLoaded() {
         try (JournaledVenue venue = JournaledVenue.create(root)) {
             RiskStage stage = venue.riskStage(() -> PX);
             OrderGateway gateway = JournaledVenue.gateway(stage, () -> 1L);
             venue.startAndOpen(gateway);
-            assertTrue(stage.available());
             assertTrue(stage.offer(new RiskUpdate.Open(FIRM, true, wide(), 100L * PX, 0L)));
             external(gateway, fix(1L, Side.BUY, PX, 10L));
             settle(venue, stage, 2L);
@@ -140,18 +142,29 @@ class RiskVenueTest {
             RiskStage stage = venue.riskStage(() -> PX);
             OrderGateway gateway = JournaledVenue.gateway(stage, () -> 1L);
             venue.startAndOpen(gateway);
-            assertFalse(stage.available());
-            assertEquals("UNAVAILABLE", venue.pipeline().risk().state());
-            assertEquals("restart before exposure recovery", venue.pipeline().risk().reason());
-            assertTrue(stage.offer(new RiskUpdate.Open(FIRM, true, wide(), 100L * PX, 0L)), "even with an account");
-            external(gateway, fix(2L, Side.BUY, PX, 10L));
-            gateway.onFrame(fix(3L, Side.SELL, PX, 4L));                       // the house sells into the recovered bid
-            external(gateway, JsonToFix.orderCancelRequest(4L, 1L));           // and its owner can still take it out
-            settle(venue, stage, 4L);
+            assertEquals("OFF", venue.pipeline().risk().state());
+            assertNull(venue.pipeline().risk().reason());
+            external(gateway, fix(2L, Side.BUY, PX, 1L));                      // pending: not loaded yet
+            settle(venue, stage, 2L);
             assertEquals(List.of("2 RISK_UNAVAILABLE"), refusals);
+            assertTrue(stage.offer(new RiskUpdate.Open(FIRM, true, wide(), 100L * PX, 0L)));   // as the rebuild would
+            external(gateway, fix(3L, Side.BUY, PX, 10L));                     // 90 free beside the recovered 10
+            external(gateway, fix(4L, Side.BUY, PX, 81L));                     // 80 free now
+            gateway.onFrame(fix(5L, Side.SELL, PX, 4L));                       // the house sells into the recovered bid
+            external(gateway, JsonToFix.orderCancelRequest(6L, 1L));           // and its owner takes the rest out
+            settle(venue, stage, 5L);
+            external(gateway, fix(7L, Side.BUY, PX + 100L, 87L, TimeInForce.IOC));   // cash 96, held 10: 86 at PX
+            external(gateway, fix(8L, Side.BUY, PX, 86L, TimeInForce.IOC));
+            settle(venue, stage, 6L);
+            assertEquals(List.of("2 RISK_UNAVAILABLE", "4 BUYING_POWER", "7 BUYING_POWER"), refusals);
             assertFalse(venue.engine().hasOpenOrder(FIRM, 1L));
-            assertTrue(seen.frames.stream().anyMatch(f -> f.contains("ORDER_FILLED") && f.contains("\"orderId\":3,")));
+            assertTrue(venue.engine().hasOpenOrder(FIRM, 3L));
+            assertTrue(seen.frames.stream().anyMatch(f -> f.contains("ORDER_FILLED") && f.contains("\"orderId\":5,")));
         }
+    }
+
+    private static byte[] fix(long id, Side side, long price, long quantity, TimeInForce tif) {
+        return fix(id, side, OrdType.LIMIT, price, quantity, tif, 0L);
     }
 
     /** Participant 1 with the stage in front and without it: the same journal and the same frames, field for field. */

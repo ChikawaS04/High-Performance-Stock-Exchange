@@ -85,6 +85,18 @@ public final class Database {
         return false;
     }
 
+    /** Whether {@code failure} is a lock wait that ran past {@code lock_timeout} (SQLState 55P03). */
+    public static boolean isLockTimeout(Throwable failure) {
+        for (Throwable t = failure; t != null; t = t.getCause()) {
+            if (t instanceof SQLException sql) {
+                for (SQLException e = sql; e != null; e = e.getNextException()) {
+                    if ("55P03".equals(e.getSQLState())) return true;
+                }
+            }
+        }
+        return false;
+    }
+
     /**
      * Whether {@code failure} says the data itself is wrong, so retrying cannot help: SQLState class 23
      * (integrity constraint) or 22 (data exception). A batch failure reports its own state or that of

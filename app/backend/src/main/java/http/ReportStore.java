@@ -74,13 +74,21 @@ final class ReportStore {
 
     private static final String PARTICIPANT = "SELECT p.participant_id, p.name, p.participant_type, a.account_id"
             + " FROM participant p LEFT JOIN account a ON a.participant_id = p.participant_id WHERE p.participant_id = ?";
+    // Each leg names its own side's trader (P24-6): the aggressor's from its order, the passive one's from the
+    // resting order. Never the counterparty's: a leg is listed only for the participant asking.
     private static final String PARTICIPANT_FILLS = "SELECT e.outbound_seq, e.trade_id, e.event_ts, o.symbol,"
-            + " e.aggressor_side, e.price, e.filled_quantity, e.aggressor_participant_id, e.passive_participant_id"
+            + " e.aggressor_side, e.price, e.filled_quantity, e.aggressor_participant_id, e.passive_participant_id,"
+            + " o.trader_id, at.display_name, po.trader_id, pt.display_name"
             + " FROM executions e LEFT JOIN orders o ON o.inbound_seq = e.order_inbound_seq"
+            + " LEFT JOIN trader at ON at.trader_id = o.trader_id"
+            + " LEFT JOIN orders po ON po.inbound_seq = e.passive_order_inbound_seq"
+            + " LEFT JOIN trader pt ON pt.trader_id = po.trader_id"
             + " WHERE e.business_date = ? AND e.trade_id IS NOT NULL AND e.outbound_seq > ?"
             + " AND (e.aggressor_participant_id = ? OR e.passive_participant_id = ?) ORDER BY e.outbound_seq LIMIT ?";
     private static final String PARTICIPANT_OBLIGATIONS = "SELECT symbol, bought_quantity, sold_quantity, net_quantity,"
             + " cash_obligation FROM clearing_obligation WHERE business_date = ? AND participant_id = ? ORDER BY symbol";
+    private static final String LEDGER = "SELECT kind, business_date, cash_delta, symbol, quantity_delta"
+            + " FROM ledger_entry WHERE account_id = ? AND business_date = ? ORDER BY entry_id";
     private static final String OPENING_CASH = "SELECT cash FROM account_balance WHERE account_id = ?"
             + " AND business_date <= ? ORDER BY business_date DESC LIMIT 1";
     private static final String CASH_ON = "SELECT cash FROM account_balance WHERE account_id = ? AND business_date = ?";
@@ -375,6 +383,8 @@ final class ReportStore {
      * {@code limit} counts trades. External accounts show cash and positions; the house shows positions
      * only. Opening values are the latest row dated on or before the date and closing values the row
      * at the run's next business date, each zero when there is no row, as clearing reads them.
+     * Each leg names the trader of the participant's own order (P24-6), and an external account lists
+     * the day's ledger entries ({@code ledger}); the house has none.
      */
     static ObjectNode statement(Connection c, ObjectMapper mapper, long participantId, int date, long afterSeq,
                                 int limit) throws SQLException {
@@ -427,10 +437,10 @@ final class ReportStore {
                     String aggressorSide = r.getString(5);
                     String passiveSide = "BUY".equals(aggressorSide) ? "SELL" : "BUY";
                     if (r.getLong(8) == participantId) {
-                        leg(fills.addObject(), r, "AGGRESSOR", aggressorSide);
+                        leg(fills.addObject(), r, "AGGRESSOR", aggressorSide, 10);
                     }
                     if (r.getLong(9) == participantId) {
-                        leg(fills.addObject(), r, "PASSIVE", passiveSide);
+                        leg(fills.addObject(), r, "PASSIVE", passiveSide, 12);
                     }
                 }
             }
@@ -460,6 +470,11 @@ final class ReportStore {
         int next = cleared ? nextBusinessDate(c, date) : -1;
 
         boolean house = "INTERNAL".equals(type);
+        if (house || accountId < 0) {
+            body.putNull("ledger");
+        } else {
+            ledger(c, body.putArray("ledger"), accountId, date);
+        }
         if (house || accountId < 0) {
             body.putNull("cash");
         } else {
@@ -533,7 +548,8 @@ final class ReportStore {
         return body;
     }
 
-    private static void leg(ObjectNode n, ResultSet r, String role, String side) throws SQLException {
+    /** One leg; {@code traderColumn} and the next column are its own side's trader id and name, null when unknown. */
+    private static void leg(ObjectNode n, ResultSet r, String role, String side, int traderColumn) throws SQLException {
         n.put("outboundSeq", r.getLong(1));
         n.put("tradeId", r.getLong(2));
         n.put("timestamp", r.getLong(3));
@@ -542,6 +558,30 @@ final class ReportStore {
         n.put("side", side);
         n.put("price", r.getLong(6));
         n.put("quantity", r.getLong(7));
+        putLong(n, "traderId", r, traderColumn);
+        n.put("traderName", r.getString(traderColumn + 1));
+    }
+
+    /**
+     * The account's ledger entries dated {@code date}, in the order they were made (P24-6): deposits, withdrawals,
+     * and once the date is cleared its CLEARING entries, one per symbol traded. No note and no audit id. For a date
+     * cleared by P24-6 or later, the closing values are the opening values plus these entries.
+     */
+    private static void ledger(Connection c, ArrayNode out, long accountId, int date) throws SQLException {
+        try (PreparedStatement s = c.prepareStatement(LEDGER)) {
+            s.setLong(1, accountId);
+            s.setInt(2, date);
+            try (ResultSet r = s.executeQuery()) {
+                while (r.next()) {
+                    ObjectNode e = out.addObject();
+                    e.put("kind", r.getString(1));
+                    e.put("businessDate", r.getInt(2));
+                    e.put("cashDelta", r.getLong(3));
+                    e.put("symbol", r.getString(4));
+                    e.put("quantityDelta", r.getLong(5));
+                }
+            }
+        }
     }
 
     private static ObjectNode header(ObjectMapper mapper, int date, Context ctx) {

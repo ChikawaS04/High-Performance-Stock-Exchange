@@ -73,7 +73,12 @@ class SchemaUpgradeTest {
         seed.fill(DAY, PX, 5L, "BUY", HOUSE, HOUSE);
         seed.close(DAY);
         seed.caughtUp();
-        assertEquals(ClearingStore.Kind.COMPLETED, clear(DAY).kind());
+        // DAY as the V9 image cleared it. This build's clearing locks ledger_entry (V14) first, so it never runs below
+        // V14 (migrations run before it); the rows are written here as that image's clearing wrote them.
+        TestDatabase.transaction("UPDATE clearing_run SET status = 'COMPLETE', started_ts = 1010, completed_ts = 1020,"
+                        + " next_business_date = " + NEXT + ", fill_count = 1, volume = 5 WHERE business_date = " + DAY,
+                "INSERT INTO clearing_obligation VALUES (" + DAY + ", " + HOUSE + ", 'ASML', 5, 5, 0, 0)",
+                "INSERT INTO house_position VALUES (" + NEXT + ", 'ASML', 40)");
         seed.fill(NEXT, PX + 100L, 3L, "SELL", HOUSE, HOUSE);
         seed.accepted(NEXT);
         List<List<String>> before = everyTable();

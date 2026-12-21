@@ -31,6 +31,11 @@ import java.util.function.LongSupplier;
  * from the database's state; SQLState class 22 or 23, or a broken invariant, stops clearing with one
  * ERROR (state FAILED). No date is ever skipped, and the venue keeps trading either way.
  *
+ * <p><b>The ledger lock (P24-6).</b> A run waits at most {@link ClearingTiming#ledgerLockTimeoutMs()} for the ledger
+ * lock ({@link ClearingStore}). A writer that holds it longer makes the run fail with SQLState 55P03: this thread
+ * then backs off (state BACKING_OFF in {@code /health}, 250 ms doubling to 30 s in production) and runs the cycle
+ * again on a new connection, so a run never stays pending without a retry.
+ *
  * <p><b>Held.</b> Clearing cannot see a close the Reporter has not recorded. A Reporter that is not
  * RUNNING is reported in {@link #heldBy()}; a closed day with no run while the Reporter is not running
  * makes the state HELD, logged once per transition.
@@ -208,7 +213,7 @@ public final class Clearing implements ClearingStatus, AutoCloseable {
         List<Integer> pending = ClearingStore.pendingDates(connection);
         for (int date : pending) {
             if (stopping) return;
-            ClearingStore.Attempt attempt = ClearingStore.clear(connection, date, epochNanos);
+            ClearingStore.Attempt attempt = ClearingStore.clear(connection, date, epochNanos, timing.ledgerLockTimeoutMs());
             switch (attempt.kind()) {
                 case COMPLETED -> {
                     ClearingResult r = attempt.result();
@@ -267,8 +272,9 @@ public final class Clearing implements ClearingStatus, AutoCloseable {
         failuresInARow++;
         long now = System.nanoTime();
         if (failuresInARow == 1 || now - lastErrorNanos >= timing.errorLogIntervalMs() * 1_000_000L) {
-            log.error("Clearing failed and will retry ({} failure(s) in a row, {} not logged); matching is unaffected: {}",
-                    failuresInARow, suppressedErrors, cause.toString());
+            log.error("Clearing failed and will retry ({} failure(s) in a row, {} not logged); matching is unaffected: {}{}",
+                    failuresInARow, suppressedErrors, cause.toString(), Database.isLockTimeout(cause)
+                            ? " (a writer held the ledger for longer than the lock timeout)" : "");
             lastErrorNanos = now;
             suppressedErrors = 0;
         } else {

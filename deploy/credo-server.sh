@@ -2,7 +2,7 @@
 # credo-server.sh: the server half of the deploy flow (P16-11, D13). deploy.sh copies it to the server with
 # scp, beside credo-lib.sh, and runs it with one ssh command. It is never pasted into a terminal.
 #
-#   credo-server.sh deploy --tag <12 hex> --stage <dir> [--rollback] [--force] [--force-reassign-owners] [--health-timeout <s>]
+#   credo-server.sh deploy --tag <12 hex> --stage <dir> [--rollback] [--force] [--force-reassign-owners] [--force-ignore-ledger] [--health-timeout <s>]
 #   credo-server.sh restart-exchange [--health-timeout <s>] [--catchup-timeout <s>]
 #   credo-server.sh crash-exchange --yes [--health-timeout <s>] [--catchup-timeout <s>]
 #   credo-server.sh bounce-postgres --yes [--down-seconds <s>] [--catchup-timeout <s>]
@@ -85,18 +85,38 @@ image_label() {
     docker image inspect -f "{{ index .Config.Labels \"$2\" }}" "credo-exchange:$1" 2>/dev/null | sed 's/<no value>//' || true
 }
 
-# The rollback command for a tag, with --force when the tag is below the compatibility floor (credo-lib.sh).
-rollback_cmd() {
-    credo_rollback_hint "$HISTORY" "$1" "$(image_label "$1" credo.flyway)" "$(image_label "$1" credo.snapshot)" \
-        "$(image_label "$1" credo.journal)" "$(image_label "$1" credo.ownership)"
+# The count of ledger entries other than CLEARING ones (P24-6): what a clearing below credo.clearing 1 would leave
+# out of the openings. On stdout, or the reason it cannot be read on stdout with a status of 1.
+ledger_admin_count() {
+    local pg out
+    pg=$(credo_container postgres)
+    [ -n "$pg" ] || { echo "no postgres container"; return 1; }
+    if ! out=$(psql_pg exchange "SELECT count(*) FROM ledger_entry WHERE kind <> 'CLEARING'" 2>&1); then
+        echo "psql failed: $(tail -n 1 <<< "$out")"
+        return 1
+    fi
+    [[ "$out" =~ ^[0-9]+$ ]] || { echo "psql answered '$(tail -n 1 <<< "$out")', not a count"; return 1; }
+    echo "$out"
 }
 
-# The owner warnings for a rollback to a tag, each a line of its own; nothing when they do not apply.
+# The rollback command for a tag, with --force when the tag is below the compatibility floor (credo-lib.sh).
+rollback_cmd() {
+    local clearing count=0
+    clearing=$(image_label "$1" credo.clearing)
+    if credo_below_clearing "$HISTORY" "$clearing"; then count=$(ledger_admin_count) || count=unknown; fi
+    credo_rollback_hint "$HISTORY" "$1" "$(image_label "$1" credo.flyway)" "$(image_label "$1" credo.snapshot)" \
+        "$(image_label "$1" credo.journal)" "$(image_label "$1" credo.ownership)" "$clearing" "$count"
+}
+
+# The owner and ledger warnings for a rollback to a tag, each a line of its own; nothing when they do not apply.
+# $2 is the ledger count (or its failure) when the caller has read it.
 rollback_warning() {
     local w
     w=$(credo_owner_warning "$HISTORY" "$(image_label "$1" credo.journal)")
     [ -z "$w" ] || say "$w"
     w=$(credo_ownership_warning "$HISTORY" "$(image_label "$1" credo.ownership)")
+    [ -z "$w" ] || say "$w"
+    w=$(credo_clearing_warning "$HISTORY" "$(image_label "$1" credo.clearing)" "${2:-}")
     [ -z "$w" ] || say "$w"
 }
 
@@ -114,9 +134,9 @@ take_deploy_lock() {
     refuse_during_bench
 }
 
-history_add() {   # tag status flyway snapshot journal ownership
-    printf '%s %s %s flyway=%s snapshot=%s journal=%s ownership=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$2" \
-        "${3:-0}" "${4:-0}" "${5:-1}" "${6:-0}" >> "$HISTORY"
+history_add() {   # tag status flyway snapshot journal ownership clearing
+    printf '%s %s %s flyway=%s snapshot=%s journal=%s ownership=%s clearing=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" \
+        "$2" "${3:-0}" "${4:-0}" "${5:-1}" "${6:-0}" "${7:-0}" >> "$HISTORY"
 }
 
 set_image_tag() {
@@ -212,7 +232,7 @@ prune() {   # current previous
 # --- deploy -----------------------------------------------------------------------------------------------
 
 cmd_deploy() {
-    local tag="" stage="" rollback=0 force=0 reassign=0 bound=600
+    local tag="" stage="" rollback=0 force=0 reassign=0 ignore_ledger=0 bound=600
     while [ "$#" -gt 0 ]; do
         case "$1" in
             --tag) tag="$2"; shift 2 ;;
@@ -220,6 +240,7 @@ cmd_deploy() {
             --rollback) rollback=1; shift ;;
             --force) force=1; shift ;;
             --force-reassign-owners) reassign=1; shift ;;
+            --force-ignore-ledger) ignore_ledger=1; shift ;;
             --health-timeout) bound="$2"; shift 2 ;;
             *) die "unknown option $1" ;;
         esac
@@ -233,13 +254,14 @@ cmd_deploy() {
     check_env_file
     docker image inspect "credo-exchange:$tag" > /dev/null 2>&1 \
         || die "image credo-exchange:$tag is not on the server$( [ "$rollback" -eq 1 ] && echo " (pruned?); deploy that commit again without --tag")"
-    local sha flyway snapshot journal ownership
+    local sha flyway snapshot journal ownership clearing
     sha=$(image_label "$tag" credo.sha)
     [ "${sha:0:12}" = "$tag" ] || die "image credo-exchange:$tag carries credo.sha '${sha:-none}', not a sha starting $tag"
     flyway=$(image_label "$tag" credo.flyway); flyway=${flyway:-0}
     snapshot=$(image_label "$tag" credo.snapshot); snapshot=${snapshot:-0}
     journal=$(image_label "$tag" credo.journal); journal=${journal:-1}   # no label: from before P24-3
     ownership=$(image_label "$tag" credo.ownership); ownership=${ownership:-0}   # no label: from before P24-4
+    clearing=$(image_label "$tag" credo.clearing); clearing=${clearing:-0}   # no label: from before P24-6
     local bundle="$CREDO_DIR/bundles/$tag"
     if [ "$rollback" -eq 1 ]; then
         [ -d "$bundle" ] || die "no bundle for $tag on the server (pruned?); deploy that commit again without --tag"
@@ -249,18 +271,33 @@ cmd_deploy() {
         [ -n "$stage" ] && [ -d "$stage" ] || die "--stage <dir> is required for a deploy"
         check_env_keys "$stage/bundle/credo.env.example"
     fi
-    if credo_below_floor "$HISTORY" "$flyway" "$snapshot" "$journal" "$ownership"; then
-        local fl fl_tag sn sn_tag jn jn_tag ow ow_tag
+    if credo_below_floor "$HISTORY" "$flyway" "$snapshot" "$journal" "$ownership" "$clearing"; then
+        local fl fl_tag sn sn_tag jn jn_tag ow ow_tag cl cl_tag ledger="" ledger_ok=1
         read -r fl fl_tag < <(credo_floor_of "$HISTORY" flyway)
         read -r sn sn_tag < <(credo_floor_of "$HISTORY" snapshot)
         read -r jn jn_tag < <(credo_floor_of "$HISTORY" journal 1)
         read -r ow ow_tag < <(credo_floor_of "$HISTORY" ownership)
-        local why="credo-exchange:$tag has migrations to V$flyway, snapshot schema $snapshot, journal schema $journal"
-        why="$why and ownership $ownership,"
+        read -r cl cl_tag < <(credo_floor_of "$HISTORY" clearing)
+        local why="credo-exchange:$tag has migrations to V$flyway, snapshot schema $snapshot, journal schema $journal,"
+        why="$why ownership $ownership and clearing $clearing,"
         why="$why below the floor (V$fl set by $fl_tag, snapshot schema $sn set by $sn_tag, journal schema $jn set by"
-        why="$why $jn_tag, ownership $ow set by $ow_tag). A migration, a newer snapshot or a newer journal cannot"
-        why="$why be undone: the older image would run on a newer schema"
-        rollback_warning "$tag"
+        why="$why $jn_tag, ownership $ow set by $ow_tag, clearing $cl set by $cl_tag). A migration, a newer snapshot"
+        why="$why or a newer journal cannot be undone: the older image would run on a newer schema"
+        # P24-6: an older clearing leaves every admin ledger entry out of the openings, so the ledger is read first.
+        if credo_below_clearing "$HISTORY" "$clearing"; then
+            ledger=$(ledger_admin_count) || ledger_ok=0
+        fi
+        rollback_warning "$tag" "$([ "$ledger_ok" -eq 1 ] && echo "$ledger" || echo unknown)"
+        if [ "$ledger_ok" -eq 0 ]; then
+            die "credo-exchange:$tag clears without the ledger, and the ledger cannot be read to show it holds no entry it would leave out ($ledger). No flag overrides this: start postgres and run again"
+        fi
+        if [ -n "$ledger" ] && [ "$ledger" -gt 0 ]; then
+            local lose="credo-exchange:$tag clears without the ledger: the $ledger deposit, withdrawal and other admin"
+            lose="$lose entries would be left out of every opening it rolls forward, for good"
+            [ "$ignore_ledger" -eq 1 ] && [ "$force" -eq 1 ] \
+                || die "$lose. --force alone does not override this; only --force --force-ignore-ledger does"
+            say "WARN $lose. Going ahead because of --force-ignore-ledger"
+        fi
         # P24-3, P24-4: once trading is signed in, these are not floors --force may step under.
         local does=""
         if credo_auth_enforced; then
@@ -311,7 +348,7 @@ cmd_deploy() {
     credo_compose stop exchange
 
     # S5, S6: one deadline over compose up and the /health wait.
-    history_add "$tag" attempt "$flyway" "$snapshot" "$journal" "$ownership"
+    history_add "$tag" attempt "$flyway" "$snapshot" "$journal" "$ownership" "$clearing"
     local start remaining ok=0 rc=0 why=""
     start=$(date +%s)
     say "compose up (bound $bound s)"
@@ -332,7 +369,7 @@ cmd_deploy() {
         fi
     fi
     if [ "$ok" -ne 1 ]; then
-        history_add "$tag" failed "$flyway" "$snapshot" "$journal" "$ownership"
+        history_add "$tag" failed "$flyway" "$snapshot" "$journal" "$ownership" "$clearing"
         echo
         say "FAILED: credo-exchange:$tag: $why"
         credo_compose ps --format 'table {{.Service}}\t{{.State}}\t{{.Status}}' || true
@@ -357,7 +394,7 @@ cmd_deploy() {
     say "current -> $(readlink "$CREDO_WEB_DIR/current")"
 
     # S8: history, pruning, the previous tag.
-    history_add "$tag" ok "$flyway" "$snapshot" "$journal" "$ownership"
+    history_add "$tag" ok "$flyway" "$snapshot" "$journal" "$ownership" "$clearing"
     prune "$tag" "$previous"
     if [ -n "$stage" ] && [ -d "$stage" ]; then rm -rf "$stage"; fi
     echo
@@ -1185,5 +1222,5 @@ case "${1:-}" in
     check)  shift; cmd_check "$@" ;;
     drill)  shift; cmd_drill "$@" ;;
     flood-report) shift; cmd_flood_report "$@" ;;
-    *) echo "usage: credo-server.sh deploy --tag <sha12> --stage <dir> [--rollback] [--force] [--force-reassign-owners] [--health-timeout s] | restart-exchange [--health-timeout s] [--catchup-timeout s] | crash-exchange --yes [...] | bounce-postgres --yes [...] | check [--password] | drill | flood-report --since <seconds>s" >&2; exit 64 ;;
+    *) echo "usage: credo-server.sh deploy --tag <sha12> --stage <dir> [--rollback] [--force] [--force-reassign-owners] [--force-ignore-ledger] [--health-timeout s] | restart-exchange [--health-timeout s] [--catchup-timeout s] | crash-exchange --yes [...] | bounce-postgres --yes [...] | check [--password] | drill | flood-report --since <seconds>s" >&2; exit 64 ;;
 esac

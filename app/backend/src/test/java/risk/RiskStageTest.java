@@ -113,20 +113,22 @@ class RiskStageTest {
         assertNull(stage.reason());
     }
 
-    /** Amendment e. */
+    /** P24-6 lifts P24-5's amendment e: a journal with history refuses nothing once the account is loaded. */
     @Test
-    void aJournalWithHistoryRefusesEveryExternalOrderAndNoOther() {
+    void aJournalWithHistoryChecksExternalOrdersOnceTheirAccountIsLoaded() {
         start(5L);
-        assertTrue(stage.offer(new RiskUpdate.Open(FIRM, true, wide(), 1_000L * PX, 1_000L)));
         publish(limit(1L, Side.BUY, PX, 1L));
-        publish(order(HOUSE, 2L, Side.BUY, PX, 1L, model.TimeInForce.GTC));
-        publish(cancel(FIRM, 3L, 1L));
         settle();
-        assertEquals(List.of(2L, 3L), forwarded());
-        assertEquals(List.of("1 1001 RISK_UNAVAILABLE"), refusals);
-        assertEquals("UNAVAILABLE", stage.state());
-        assertEquals("restart before exposure recovery", stage.reason());
-        assertFalse(stage.available());
+        assertEquals(List.of("1 1001 RISK_UNAVAILABLE"), refusals, "not loaded yet");
+        assertTrue(stage.offer(new RiskUpdate.Open(FIRM, true, wide(), 1_000L * PX, 1_000L)));
+        publish(limit(2L, Side.BUY, PX, 1L));
+        publish(order(HOUSE, 3L, Side.BUY, PX, 1L, model.TimeInForce.GTC));
+        publish(cancel(FIRM, 4L, 2L));
+        settle();
+        assertEquals(List.of(2L, 3L, 4L), forwarded());
+        assertEquals(1, refusals.size());
+        assertEquals("OFF", stage.state());
+        assertNull(stage.reason());
     }
 
     /**

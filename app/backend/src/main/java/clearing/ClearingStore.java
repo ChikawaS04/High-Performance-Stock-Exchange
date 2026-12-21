@@ -6,6 +6,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -26,6 +27,20 @@ import java.util.function.LongSupplier;
  * <p>Rows dated D in {@code account_balance}, {@code account_position} and {@code house_position} hold
  * the opening values of D. The run for D reads, per account (and symbol), the row with the greatest
  * date at or before D, or zero, and writes the closing values as the rows of the next business date.
+ *
+ * <p><b>Ledger (P24-6, V14).</b> An account's closing values are its opening values plus every ledger entry dated D,
+ * of every kind. The run first writes one CLEARING entry per external account and symbol it traded on D (cash
+ * {@code -cash_obligation}, quantity {@code net_quantity}, a round trip of no net value included), so the fills reach
+ * the closing values through those entries alone: {@code clearing_obligation} is written for the reports and never
+ * added a second time. A deposit or withdrawal dated D is therefore in the next opening, as the risk stage has it.
+ * The house has no account and no entries: its position rolls forward from its obligations, as before.
+ *
+ * <p><b>The ledger is locked first.</b> Before its first read the run takes {@code ledger_entry} in SHARE ROW
+ * EXCLUSIVE mode, so its snapshot follows every insert committed before it and no insert commits while it runs.
+ * V14's date trigger cannot do this alone: it locks the date's run row, and an entry made before that row existed
+ * could commit after the run's snapshot and be neither refused nor counted. The lock is waited for at most
+ * {@code lockTimeoutMs}; past that the statement fails with SQLState 55P03, nothing is written and the caller
+ * retries ({@link Clearing} backs off).
  */
 public final class ClearingStore {
 
@@ -106,6 +121,14 @@ public final class ClearingStore {
             + " ORDER BY business_date";
     private static final String LAST_COMPLETE = "SELECT max(business_date) FROM clearing_run WHERE status = 'COMPLETE'";
     private static final String RUN_EXISTS = "SELECT 1 FROM clearing_run WHERE business_date = ?";
+    private static final String LOCK_LEDGER = "LOCK TABLE ledger_entry IN SHARE ROW EXCLUSIVE MODE";
+    private static final String INSERT_CLEARING_ENTRY = "INSERT INTO ledger_entry (account_id, business_date, kind,"
+            + " cash_delta, symbol, quantity_delta, clearing_date, created_ts) VALUES (?, ?, 'CLEARING', ?, ?, ?, ?, ?)";
+    private static final String ENTRIES_ON = "SELECT account_id, symbol, cash_delta, quantity_delta FROM ledger_entry"
+            + " WHERE business_date = ? ORDER BY entry_id";
+
+    /** How long a run waits for the ledger lock unless told otherwise ({@link ClearingTiming#PRODUCTION}). */
+    public static final long DEFAULT_LEDGER_LOCK_TIMEOUT_MS = 5_000L;
 
     private static final int FETCH_SIZE = 1_000;
 
@@ -158,7 +181,18 @@ public final class ClearingStore {
      */
     public static Attempt clear(Connection connection, int businessDate, LongSupplier epochNanos)
             throws SQLException {
+        return clear(connection, businessDate, epochNanos, DEFAULT_LEDGER_LOCK_TIMEOUT_MS);
+    }
+
+    /**
+     * As {@link #clear(Connection, int, LongSupplier)}, waiting at most {@code lockTimeoutMs} for the ledger lock.
+     *
+     * @throws SQLException with SQLState 55P03 when a writer holds the ledger for longer; nothing is written
+     */
+    public static Attempt clear(Connection connection, int businessDate, LongSupplier epochNanos, long lockTimeoutMs)
+            throws SQLException {
         try {
+            lockLedger(connection, lockTimeoutMs);
             Attempt attempt = clearInTransaction(connection, businessDate, epochNanos);
             if (attempt.kind() == Kind.COMPLETED) {
                 connection.commit();
@@ -173,6 +207,18 @@ public final class ClearingStore {
                 e.addSuppressed(suppressed);
             }
             throw e;
+        }
+    }
+
+    /**
+     * Takes the ledger lock as the transaction's first statement, before any read sets its snapshot, waiting at most
+     * {@code timeoutMs}. The timeout covers this lock only: the run row's lock below waits as long as it did.
+     */
+    private static void lockLedger(Connection connection, long timeoutMs) throws SQLException {
+        try (Statement s = connection.createStatement()) {
+            s.execute("SET LOCAL lock_timeout = " + Math.max(1L, timeoutMs));
+            s.execute(LOCK_LEDGER);
+            s.execute("SET LOCAL lock_timeout TO DEFAULT");
         }
     }
 
@@ -264,7 +310,7 @@ public final class ClearingStore {
         }
         List<Obligation> obligations = netting.obligations();
 
-        // 6. Roll forward (SRS 3.12 step 3).
+        // 6. Roll forward (SRS 3.12 step 3): the opening rows, the house's obligations, then the date's ledger.
         int next = BusinessCalendar.next(date, queryInts(connection, NON_TRADING, date));
         Map<Long, Long> cash = new TreeMap<>();            // account -> closing cash
         Map<Long, Map<String, Long>> positions = new TreeMap<>();  // account -> symbol -> closing quantity
@@ -274,6 +320,8 @@ public final class ClearingStore {
             positions.put(account, new TreeMap<>());
         }
         loadOpening(connection, date, participants, cash, positions, house);
+        List<long[]> entries = new ArrayList<>();      // {account, cash delta, quantity delta}, per symbol traded
+        List<String> entrySymbols = new ArrayList<>();
         for (Obligation o : obligations) {
             if (o.participantId() == participants.internal) {
                 house.merge(o.symbol(), o.netQuantity(), ClearingStore::add);
@@ -284,8 +332,8 @@ public final class ClearingStore {
                 throw new ClearingInvariantException("Participant " + o.participantId() + " traded on " + date
                         + " but has no account, so its obligation cannot roll forward");
             }
-            cash.merge(account, negate(o.cashObligation()), ClearingStore::add);
-            positions.get(account).merge(o.symbol(), o.netQuantity(), ClearingStore::add);
+            entries.add(new long[] {account, negate(o.cashObligation()), o.netQuantity()});
+            entrySymbols.add(o.symbol());
         }
 
         // 7. Results, then COMPLETE (SRS 3.12 step 4).
@@ -302,6 +350,23 @@ public final class ClearingStore {
             }
             s.executeBatch();
         }
+        long createdTs = epochNanos.getAsLong();
+        try (PreparedStatement s = connection.prepareStatement(INSERT_CLEARING_ENTRY)) {
+            for (int i = 0; i < entries.size(); i++) {
+                long[] entry = entries.get(i);
+                s.setLong(1, entry[0]);
+                s.setInt(2, date);
+                s.setLong(3, entry[1]);
+                s.setString(4, entrySymbols.get(i));
+                s.setLong(5, entry[2]);
+                s.setInt(6, date);
+                s.setLong(7, createdTs);
+                s.addBatch();
+            }
+            s.executeBatch();
+        }
+        // Every entry dated D, those just written among them; under the ledger lock no other can appear.
+        addEntries(connection, date, cash, positions);
         try (PreparedStatement s = connection.prepareStatement(INSERT_BALANCE)) {
             for (Map.Entry<Long, Long> e : cash.entrySet()) {
                 s.setLong(1, e.getKey());
@@ -405,6 +470,25 @@ public final class ClearingStore {
             try (ResultSet row = s.executeQuery()) {
                 while (row.next()) {
                     house.put(row.getString(1), row.getLong(2));
+                }
+            }
+        }
+    }
+
+    /** Adds every ledger entry dated {@code date} to the opening values: cash per account, quantity per symbol. */
+    private static void addEntries(Connection connection, int date, Map<Long, Long> cash,
+                                   Map<Long, Map<String, Long>> positions) throws SQLException {
+        try (PreparedStatement s = connection.prepareStatement(ENTRIES_ON)) {
+            s.setFetchSize(FETCH_SIZE);
+            s.setInt(1, date);
+            try (ResultSet row = s.executeQuery()) {
+                while (row.next()) {
+                    long account = requireExternal(cash, row.getLong(1));
+                    String symbol = row.getString(2);
+                    cash.merge(account, row.getLong(3), ClearingStore::add);
+                    if (symbol != null) {
+                        positions.get(account).merge(symbol, row.getLong(4), ClearingStore::add);
+                    }
                 }
             }
         }

@@ -34,6 +34,10 @@ import recovery.SnapshotScheduler;
 import recovery.SnapshotSink;
 import recovery.SnapshotStore;
 import recovery.SnapshotWriter;
+import gateway.OrderGateway;
+import model.Side;
+import risk.ExposureHistory;
+import risk.RecoveredOrder;
 import risk.RiskStage;
 import util.FailStop;
 import util.ClearingStatus;
@@ -46,6 +50,8 @@ import util.RiskStatus;
 import util.VenueStatus;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongConsumer;
@@ -181,6 +187,8 @@ public final class JournaledPipeline implements AutoCloseable, VenueStatus {
     private final long replayFromSeq;
     private final long replayFromPosition;
     private final long outboundFloor;
+    /** When the outbound recording began (epoch millis): with its id, what names it (P15-10). */
+    private final long outboundRecordingTs;
     private final long constructedNanos;
 
     private volatile ReporterStatus reporterStatus;
@@ -195,6 +203,13 @@ public final class JournaledPipeline implements AutoCloseable, VenueStatus {
     private volatile long replayedCommands;
     /** The risk stage in front of the inbound ring (P24-5); null when nothing is. */
     private RiskStage riskStage;
+    /**
+     * What recovery left resting for the risk stage, the session word and the last seq replay published (P24-6).
+     * Written on the engine thread before {@link #recovered}, read by {@link #start()} after it.
+     */
+    private List<RecoveredOrder> recoveredOrders = List.of();
+    private long recoveredSession;
+    private long recoveredCutSeq;
     private Thread engineThread;
     private boolean started;
     private boolean closed;
@@ -242,6 +257,8 @@ public final class JournaledPipeline implements AutoCloseable, VenueStatus {
             this.recorder = OutboundRecorder.open(launched, outboundRecorded, new BackoffIdleStrategy(),
                     seams.beforeRecord());
             this.outboundFloor = recorder.lastSeqAtOpen();
+            RecordingDescriptor outboundDescriptor = launched.findRecording(Journal.OUTBOUND_STREAM_ID);
+            this.outboundRecordingTs = outboundDescriptor == null ? -1L : outboundDescriptor.startTimestamp();
             if (outboundRecorded.startPosition() > 0 && outboundFloor == 0) {
                 throw new RecoveryException("The outbound recording in " + config.archiveDir() + " starts at position "
                         + outboundRecorded.startPosition() + " after journal retention but holds no readable event, so"
@@ -525,6 +542,15 @@ public final class JournaledPipeline implements AutoCloseable, VenueStatus {
         return riskStage;
     }
 
+    /**
+     * The outbound recording up to {@link #outboundFloor()}, for the risk loader's rebuild at start-up (P24-6). Each
+     * scan uses its own Archive client and the replay stream {@link Journal#RISK_SCAN_STREAM_ID}.
+     */
+    public ExposureHistory exposureHistory() {
+        return new OutboundScan(journal, outboundRecorded.recordingId(), outboundRecordingTs, outboundFloor,
+                this::publishedSeq, config.snapshotDir());
+    }
+
     /** The risk stage (P24-5), or null when none is attached. */
     @Override
     public RiskStatus risk() {
@@ -743,8 +769,45 @@ public final class JournaledPipeline implements AutoCloseable, VenueStatus {
         }
         await(() -> fatal || (outbound.isDrained() && snapshots.isDrained() && l3.isDrained()),
                 "the recovered events, book and L3 image to reach every subscriber", () -> "recorded seq " + recorder.recordedSeq());
+        if (riskStage != null) handOverResting();
         inbound.start();
         retention.start();
+    }
+
+    /**
+     * P24-6: the risk stage takes back what recovery left resting before the first command can reach it. A stage
+     * that has not applied it within {@value #RISK_RECOVER_TIMEOUT_MS} ms has stopped working, and nothing may pass
+     * it unchecked: a fail-stop.
+     */
+    private void handOverResting() {
+        long began = System.nanoTime();
+        if (!riskStage.recover(recoveredOrders, recoveredSession, outboundFloor, recoveredCutSeq,
+                RISK_RECOVER_TIMEOUT_MS)) {
+            failStop.fatal(RiskStage.THREAD_NAME, new IllegalStateException("The risk stage did not take the "
+                    + recoveredOrders.size() + " resting order(s) recovery left within " + RISK_RECOVER_TIMEOUT_MS
+                    + " ms"));
+            return;
+        }
+        log.info("The risk stage holds the {} resting order(s) of other participants recovery left ({} ms)",
+                recoveredOrders.size(), (System.nanoTime() - began) / 1_000_000L);
+        recoveredOrders = List.of();
+    }
+
+    /** How long {@link #start()} waits for the risk stage to take the recovered orders (P24-6). */
+    static final long RISK_RECOVER_TIMEOUT_MS = 10_000L;
+
+    /** The resting orders of every participant but the house, for the risk stage. Engine thread, after replay. */
+    private void collectResting() {
+        List<RecoveredOrder> orders = new ArrayList<>();
+        engine.visitResting((o, pegged) -> {
+            if (o.getParticipantID() != OrderGateway.HOUSE_PARTICIPANT_ID) {
+                orders.add(new RecoveredOrder(o.getParticipantID(), o.getOrderID(), o.getSide() == Side.BUY, pegged,
+                        o.getPrice(), o.getQuantity()));
+            }
+        });
+        recoveredOrders = orders;
+        recoveredSession = handler.sessionWord();
+        recoveredCutSeq = handler.getLastSeq();
     }
 
     /**
@@ -775,6 +838,7 @@ public final class JournaledPipeline implements AutoCloseable, VenueStatus {
                         + " aside to start a fresh trading history.");
             }
             handler.endReplay(applier.appliedSeq() > 0);
+            if (riskStage != null) collectResting();
             replayedCommands = replayed;
             log.info("Recovered in {} ms: {}, replayed {} commands (seq {} to {}); inbound recording {} joined at"
                             + " position {}; outbound recording ends at seq {}, published {} events above it; outbound"

@@ -33,8 +33,8 @@ Builds HEAD and deploys it. It refuses a tree with tracked changes (except `.ide
 `git -c core.autocrlf=false archive HEAD`, so nothing uncommitted reaches the image or the bundle, and every file
 keeps its committed LF. The tag is the first 12 hex digits of HEAD. Steps on the PC: `npm ci`, `npm run build`
 (the dist check must pass), `docker build` with the labels `credo.sha`, `credo.flyway` (newest migration),
-`credo.snapshot` (snapshot schema version), `credo.journal` (journal schema version) and `credo.ownership` (1 since
-P24-4, a constant in `deploy.sh`), then `docker save | gzip | ssh docker load` unless the server already
+`credo.snapshot` (snapshot schema version), `credo.journal` (journal schema version), `credo.ownership` (1 since
+P24-4) and `credo.clearing` (1 since P24-6), the last two constants in `deploy.sh`, then `docker save | gzip | ssh docker load` unless the server already
 has that image, one `scp` of the stage and one `ssh` that runs `credo-server.sh`.
 
 On the server, in order (nothing changes until the preflight passes):
@@ -79,11 +79,12 @@ Rollback (or forward) to a tag still on the server: no build and no shipping. It
 (its compose file and its example's key set), not the newest one.
 
 **Compatibility floor.** Each attempt that reaches `compose up` records the image's `credo.flyway`,
-`credo.snapshot`, `credo.journal` and `credo.ownership` in the history. A tag below the highest of any is refused unless `--force`,
+`credo.snapshot`, `credo.journal`, `credo.ownership` and `credo.clearing` in the history. A tag below the highest of any is refused unless `--force`,
 naming the floor and the tag that set it: Flyway ignores migrations newer than its own (`*:future`, pinned by
 `MigratorTest`), so an older image would start on a newer schema, and a newer snapshot or journal cannot be undone.
 An image without `credo.journal`, and a history line without the field, are from before P24-3 and count as journal
-schema 1; without `credo.ownership` they are from before P24-4 and count as 0.
+schema 1; without `credo.ownership` they are from before P24-4 and count as 0, and without `credo.clearing` they are
+from before P24-6 and count as 0.
 
 **Journal schema 2 and owners.** Journal schema 2 records which participant owns every order. An image of journal
 schema 1 reads such a journal and gives every order it replays to participant 1 (it refuses to start only when the
@@ -101,6 +102,21 @@ execution goes only to its owner. The snapshot schema is still 3, so the label i
 image of ownership 0 sends every execution to every connection, lets any participant cancel any order, and refuses a
 snapshot in which two participants use one ClOrdID. The same rule and the same two flags apply: refused while
 `AUTH_ENFORCED` is true, `--force` with a warning while it is not.
+
+**Clearing 1.** From P24-6 clearing writes one `CLEARING` ledger entry per external account and symbol and rolls
+every account forward by the date's ledger entries, deposits and withdrawals included. An image of clearing 0 rolls
+forward by the obligations alone: a deposit, withdrawal or other admin entry dated into a date it clears is left out
+of the next opening for good, with no error. Nothing is dropped from the table; the older image ignores the entries.
+Below clearing 1 the floor check therefore counts the ledger's entries other than `CLEARING` ones (one `psql` in the
+postgres container). None: `--force` with a warning, as for any floor. Some: refused, and `--force` alone does not
+override that; only this does, and it prints how many entries the older image will ignore:
+
+```bash
+deploy/deploy.sh --tag <12 hex> --force --force-ignore-ledger
+```
+
+If the count cannot be read (no postgres container, or `psql` fails) the rollback is refused with the reason, and no
+flag overrides it. This guard does not depend on `AUTH_ENFORCED`, because deposits come before enforcement.
 
 The rollback hint and the floor check read `AUTH_ENFORCED` from `credo.env`, print no other value, and say which case
 holds now. Blank, absent or `false` is off; any other value counts as on.

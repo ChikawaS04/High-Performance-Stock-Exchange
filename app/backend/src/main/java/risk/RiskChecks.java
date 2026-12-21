@@ -17,6 +17,12 @@ import model.TimeInForce;
  * it fills at the midpoint of the moment it fills. If the market has risen past that bound by then, it fills above
  * its reservation. The wallet is charged the real price, so buying power can become negative. New buys are then
  * refused with BUYING_POWER until sells or a deposit cover it. The order itself is not repriced or cancelled.
+ *
+ * <p><b>A peg after a restart (P24-6).</b> A recovered resting peg is reserved again at the collar's upper bound
+ * around the reference of the moment its account is rebuilt, not the one it was checked against, so its reservation
+ * can be higher or lower than before the restart. A recovered buy peg is never reserved at zero or in part: while no
+ * reference exists it is not priced at all, and every NEW of its participant is refused with NO_REFERENCE_PRICE until
+ * one exists and prices it.
  */
 final class RiskChecks {
 
@@ -28,14 +34,15 @@ final class RiskChecks {
     private RiskChecks() { }
 
     /**
-     * @param exposure       the participant's, or null when it is not loaded
+     * @param exposure       the participant's, or null when the stage holds none
      * @param traderDisabled the sender may not trade
      * @param reference      the collar's reference price in units, not positive when there is none
      * @return null when the order may pass
      */
     static RiskReason check(Exposure exposure, boolean traderDisabled, OrderEvent order, long reference) {
         // 1. Who.
-        if (exposure == null || exposure.broken) return RiskReason.RISK_UNAVAILABLE;
+        if (exposure == null || !exposure.loaded || exposure.broken) return RiskReason.RISK_UNAVAILABLE;
+        if (exposure.unpricedPegs > 0) return RiskReason.NO_REFERENCE_PRICE;
         if (!exposure.active) return RiskReason.PARTICIPANT_INACTIVE;
         if (traderDisabled) return RiskReason.TRADER_INACTIVE;
 

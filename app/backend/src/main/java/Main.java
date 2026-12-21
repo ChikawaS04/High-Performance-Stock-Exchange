@@ -239,8 +239,9 @@ public final class Main {
             // From here the business day closes and opens by the calendar, on the scheduler's thread.
             scheduler = new SessionScheduler(sessions::roll, SessionScheduler.TICK_INTERVAL_MS);
             scheduler.start();
-            // The external accounts, limits and wallets, while sign-in is enforced (P24-5).
-            riskLoader = RiskLoader.forVenue(config, risk, clock);
+            // The external accounts, limits and wallets, while sign-in is enforced (P24-5), rebuilt from the last
+            // cleared close, the ledger and the journal (P24-6).
+            riskLoader = RiskLoader.forVenue(config, risk, pipeline.exposureHistory(), clock);
             if (riskLoader != null) riskLoader.start();
             // With a database, the journal flows into it on its own thread, off the critical path (P15-10).
             if (config.dbUrl() != null) {

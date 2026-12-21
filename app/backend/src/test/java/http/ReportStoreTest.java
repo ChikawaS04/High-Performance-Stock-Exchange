@@ -133,7 +133,7 @@ class ReportStoreTest {
     private static String leg(long seq, long tradeId, String symbol, String role, String side, long price, long qty) {
         return "{\"outboundSeq\":" + seq + ",\"tradeId\":" + tradeId + ",\"timestamp\":" + (1_000 + seq) + ",\"symbol\":\""
                 + symbol + "\",\"role\":\"" + role + "\",\"side\":\"" + side + "\",\"price\":" + price + ",\"quantity\":"
-                + qty + "}";
+                + qty + ",\"traderId\":null,\"traderName\":null}";
     }
 
     private static String candleJson(long ts, long o, long h, long l, long c, long v, long n) {
@@ -328,7 +328,7 @@ class ReportStoreTest {
                 + leg(5, 3, "ASML", "PASSIVE", "BUY", 1_000_100, 2)
                 + "],\"nextAfterSeq\":null,"
                 + "\"obligations\":[{\"symbol\":\"ASML\",\"bought\":5,\"sold\":0,\"net\":5,\"cashObligation\":5000200}],"
-                + "\"cash\":{\"opening\":100000000,\"closing\":94999800},"
+                + "\"ledger\":[],\"cash\":{\"opening\":100000000,\"closing\":94999800},"
                 + "\"positions\":[{\"symbol\":\"ASML\",\"opening\":10,\"closing\":15}]}",
                 json(ApiService.STATEMENT, "participantId", String.valueOf(BROKER_A), "date", "20261105"));
     }
@@ -341,7 +341,7 @@ class ReportStoreTest {
                 + leg(6, 4, "NVDA", "PASSIVE", "SELL", 500_050, 1)
                 + "],\"nextAfterSeq\":null,"
                 + "\"obligations\":[{\"symbol\":\"NVDA\",\"bought\":1,\"sold\":1,\"net\":0,\"cashObligation\":0}],"
-                + "\"cash\":null,\"positions\":[{\"symbol\":\"NVDA\",\"opening\":7,\"closing\":7}]}",
+                + "\"ledger\":null,\"cash\":null,\"positions\":[{\"symbol\":\"NVDA\",\"opening\":7,\"closing\":7}]}",
                 json(ApiService.STATEMENT, "participantId", "1", "date", "20261105"));
     }
 
@@ -352,7 +352,7 @@ class ReportStoreTest {
                 + "\"businessDate\":20261103,\"dayStatus\":\"CLOSED\",\"asOfOutboundSeq\":11,\"fills\":["
                 + leg(1, 1, "ASML", "AGGRESSOR", "BUY", 1_000_000, 1)
                 + "],\"nextAfterSeq\":null,\"obligations\":null,"
-                + "\"cash\":{\"opening\":100000000,\"closing\":null},"
+                + "\"ledger\":[],\"cash\":{\"opening\":100000000,\"closing\":null},"
                 + "\"positions\":[{\"symbol\":\"ASML\",\"opening\":10,\"closing\":null}]}",
                 json(ApiService.STATEMENT, "participantId", String.valueOf(BROKER_A), "date", "20261103"));
     }
@@ -362,6 +362,37 @@ class ReportStoreTest {
         String body = json(ApiService.STATEMENT, "participantId", "1", "date", "20261106", "limit", "1");
         assertTrue(body.contains("\"fills\":[" + leg(10, 7, "NVDA", "AGGRESSOR", "BUY", 1_000_000, 3) + ","
                 + leg(10, 7, "NVDA", "PASSIVE", "SELL", 1_000_000, 3) + "],\"nextAfterSeq\":10,"), body);
+    }
+
+    /** P24-6: each leg names the trader of the participant's own order, never the other side's, and the day's ledger. */
+    @Test
+    void aStatementNamesEachLegsOwnTraderAndListsTheLedger() {
+        TestDatabase.execute("INSERT INTO trader (participant_id, display_name, role, status, created_ts) VALUES ("
+                + BROKER_A + ", 'Ana', 'TRADER', 'ACTIVE', 1), (" + BROKER_B + ", 'Ben', 'TRADER', 'ACTIVE', 1)");
+        long ana = Long.parseLong(TestDatabase.queryOne("SELECT trader_id FROM trader WHERE display_name = 'Ana'"));
+        long ben = Long.parseLong(TestDatabase.queryOne("SELECT trader_id FROM trader WHERE display_name = 'Ben'"));
+        TestDatabase.execute("UPDATE orders SET trader_id = " + ana + " WHERE participant_id = " + BROKER_A);
+        TestDatabase.execute("UPDATE orders SET trader_id = " + ben + " WHERE participant_id = " + BROKER_B);
+        TestDatabase.execute("INSERT INTO admin_audit (ts, actor_kind, action) VALUES (1, 'SYSTEM', 'TEST')");
+        TestDatabase.execute("INSERT INTO ledger_entry (account_id, business_date, kind, cash_delta, symbol, quantity_delta,"
+                + " admin_audit_id, created_ts) VALUES (" + ReportSeed.account(BROKER_A) + ", " + NEXT + ", 'CASH_DEPOSIT',"
+                + " 5000000, NULL, 0, 1, 1), (" + ReportSeed.account(BROKER_A) + ", " + NEXT + ", 'SECURITIES_WITHDRAWAL', 0,"
+                + " 'ASML', -1, 1, 2), (" + ReportSeed.account(BROKER_B) + ", " + NEXT + ", 'CASH_DEPOSIT', 7, NULL, 0, 1, 3)");
+
+        String a = json(ApiService.STATEMENT, "participantId", String.valueOf(BROKER_A), "date", String.valueOf(NEXT));
+        String anas = "\"traderId\":" + ana + ",\"traderName\":\"Ana\"}";
+        assertTrue(a.contains("\"role\":\"AGGRESSOR\",\"side\":\"BUY\",\"price\":1000000,\"quantity\":3," + anas), a);
+        assertTrue(a.contains("\"role\":\"AGGRESSOR\",\"side\":\"BUY\",\"price\":1000050,\"quantity\":1," + anas), a);
+        assertFalse(a.contains("Ben"), "the counterparty's trader is never named");
+        assertTrue(a.contains("\"ledger\":[{\"kind\":\"CASH_DEPOSIT\",\"businessDate\":" + NEXT + ",\"cashDelta\":5000000,"
+                + "\"symbol\":null,\"quantityDelta\":0},{\"kind\":\"SECURITIES_WITHDRAWAL\",\"businessDate\":" + NEXT
+                + ",\"cashDelta\":0,\"symbol\":\"ASML\",\"quantityDelta\":-1}],"), a);
+
+        String b = json(ApiService.STATEMENT, "participantId", String.valueOf(BROKER_B), "date", String.valueOf(NEXT));
+        assertTrue(b.contains("\"role\":\"PASSIVE\",\"side\":\"SELL\",\"price\":1000000,\"quantity\":3,"
+                + "\"traderId\":" + ben + ",\"traderName\":\"Ben\"}"), b);
+        assertFalse(b.contains("Ana"), "the counterparty's trader is never named");
+        assertTrue(b.contains("\"ledger\":[{\"kind\":\"CASH_DEPOSIT\",\"businessDate\":" + NEXT + ",\"cashDelta\":7,"), b);
     }
 
     @Test

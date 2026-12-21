@@ -127,7 +127,7 @@ credo_previous_ok() {
 }
 
 # The compatibility floor for one label: "<highest value> <tag that set it>" over every attempt in the history file
-# $1 that reached compose up, for $2 (flyway, snapshot, journal or ownership). A line without the field counts as $3 (default 0).
+# $1 that reached compose up, for $2 (flyway, snapshot, journal, ownership or clearing). A line without the field counts as $3 (default 0).
 credo_floor_of() {
     [ -f "$1" ] || { echo "${3:-0} -"; return 0; }
     awk -v k="$2=" -v d="${3:-0}" 'BEGIN { best = d; tag = "-" } { for (i = 4; i <= NF; i++) if (index($i, k) == 1) {
@@ -145,15 +145,30 @@ CREDO_JOURNAL_OWNERS=2
 # a history line without the field, count as 0.
 CREDO_OWNERSHIP_SCOPED=1
 
-# Whether an image with migrations $2, snapshot schema $3, journal schema $4 and ownership $5 is below the floor of
-# history $1.
+# The clearing level from which a clearing run writes CLEARING ledger entries and rolls every account forward by the
+# date's ledger entries, deposits and withdrawals included (P24-6, V14). An older image rolls forward by the
+# obligations alone: it ignores every other entry, so a deposit dated into a date it clears never reaches the next
+# opening, silently. An image without the credo.clearing label, and a history line without the field, count as 0.
+CREDO_CLEARING_LEDGER=1
+
+# Whether an image with migrations $2, snapshot schema $3, journal schema $4, ownership $5 and clearing $6 is below
+# the floor of history $1.
 credo_below_floor() {
-    local fl sn jn ow _t
+    local fl sn jn ow cl _t
     read -r fl _t < <(credo_floor_of "$1" flyway)
     read -r sn _t < <(credo_floor_of "$1" snapshot)
     read -r jn _t < <(credo_floor_of "$1" journal 1)
     read -r ow _t < <(credo_floor_of "$1" ownership)
-    [ "${2:-0}" -lt "$fl" ] || [ "${3:-0}" -lt "$sn" ] || [ "${4:-1}" -lt "$jn" ] || [ "${5:-0}" -lt "$ow" ]
+    read -r cl _t < <(credo_floor_of "$1" clearing)
+    [ "${2:-0}" -lt "$fl" ] || [ "${3:-0}" -lt "$sn" ] || [ "${4:-1}" -lt "$jn" ] || [ "${5:-0}" -lt "$ow" ] \
+        || [ "${6:-0}" -lt "$cl" ]
+}
+
+# Whether an image of clearing $2 would clear the dates of history $1 without the ledger.
+credo_below_clearing() {
+    local cl _t
+    read -r cl _t < <(credo_floor_of "$1" clearing)
+    [ "${2:-0}" -lt "$CREDO_CLEARING_LEDGER" ] && [ "$cl" -ge "$CREDO_CLEARING_LEDGER" ]
 }
 
 # Whether an image of journal schema $2 would take the orders of history $1 from their owners: the journal may
@@ -180,20 +195,26 @@ credo_auth_enforced() {
     case "$v" in ""|false) return 1 ;; *) return 0 ;; esac
 }
 
-# The rollback command for tag $2 with labels $3 (flyway), $4 (snapshot), $5 (journal), $6 (ownership) against
-# history $1: with --force when the tag is below the floor, and --force-reassign-owners too when sign-in is enforced
-# and the tag would reassign owners or not keep them apart.
+# The rollback command for tag $2 with labels $3 (flyway), $4 (snapshot), $5 (journal), $6 (ownership), $7 (clearing)
+# against history $1: with --force when the tag is below the floor, --force-reassign-owners too when sign-in is
+# enforced and the tag would reassign owners or not keep them apart, and --force-ignore-ledger too when the tag is
+# below clearing 1 and the ledger holds entries other than CLEARING ones: $8, their count, or anything but a number
+# when it could not be read (a rollback then is refused anyway).
 credo_rollback_hint() {
-    local fl sn jn ow _t flags="--force"
+    local fl sn jn ow cl _t flags="--force"
     if { credo_below_owners "$1" "$5" || credo_below_ownership "$1" "${6:-}"; } && credo_auth_enforced; then
-        flags="--force --force-reassign-owners"
+        flags="$flags --force-reassign-owners"
     fi
-    if credo_below_floor "$1" "$3" "$4" "$5" "${6:-}"; then
+    if credo_below_clearing "$1" "${7:-}" && ! [ "${8:-0}" = 0 ]; then
+        flags="$flags --force-ignore-ledger"
+    fi
+    if credo_below_floor "$1" "$3" "$4" "$5" "${6:-}" "${7:-}"; then
         read -r fl _t < <(credo_floor_of "$1" flyway)
         read -r sn _t < <(credo_floor_of "$1" snapshot)
         read -r jn _t < <(credo_floor_of "$1" journal 1)
         read -r ow _t < <(credo_floor_of "$1" ownership)
-        echo "deploy/deploy.sh --tag $2 $flags (it is below the compatibility floor V$fl, snapshot schema $sn, journal schema $jn, ownership $ow)"
+        read -r cl _t < <(credo_floor_of "$1" clearing)
+        echo "deploy/deploy.sh --tag $2 $flags (it is below the compatibility floor V$fl, snapshot schema $sn, journal schema $jn, ownership $ow, clearing $cl)"
     else
         echo "deploy/deploy.sh --tag $2"
     fi
@@ -222,6 +243,23 @@ credo_ownership_warning() {
         now="It is not true now, so unless it was true earlier every order and connection is participant 1's"
     fi
     echo "WARN a rollback below ownership $CREDO_OWNERSHIP_SCOPED stops keeping participants apart once AUTH_ENFORCED=true. $now"
+}
+
+# The same for a rollback to clearing $2 (P24-6), with $3 the count of ledger entries other than CLEARING ones, or
+# anything but a number when it could not be read: nothing unless credo_below_clearing.
+credo_clearing_warning() {
+    local now
+    credo_below_clearing "$1" "${2:-}" || return 0
+    if [[ "${3:-}" =~ ^[0-9]+$ ]]; then
+        if [ "$3" -eq 0 ]; then
+            now="The ledger holds no such entry now, so it rolls forward as this venue would"
+        else
+            now="The ledger holds $3 such entries now, so such a rollback is refused: --force does not override that, only --force-ignore-ledger beside it does"
+        fi
+    else
+        now="The ledger cannot be read now, so such a rollback is refused"
+    fi
+    echo "WARN a rollback below clearing $CREDO_CLEARING_LEDGER clears without the ledger: every deposit, withdrawal or other admin entry dated into a date it clears is left out of the next opening for good, silently. $now"
 }
 
 # The IMAGE_TAG message: old value $1 (may be empty), new value $2.

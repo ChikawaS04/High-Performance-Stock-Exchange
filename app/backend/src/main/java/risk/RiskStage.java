@@ -50,13 +50,15 @@ import java.util.stream.Stream;
  *
  * <p>No allocation, clock, log or I/O per command on this thread. A refusal is answered, and logged, by the
  * channel's own thread.
+ *
+ * <p><b>After a restart (P24-6).</b> The pipeline hands over what recovery left resting ({@link #recover}) before the
+ * first command, and the loader rebuilds each account from the last cleared close, the ledger and the outbound
+ * recording ({@link RiskLoader}). An account's NEWs are refused (RISK_UNAVAILABLE) until it is rebuilt; nothing else
+ * waits for it.
  */
 public final class RiskStage implements CommandSink, RiskStatus {
 
     public static final String THREAD_NAME = "risk-stage";
-
-    /** A venue that starts on a journal with history: today's fills and resting orders are unknown (until P24-6). */
-    public static final String RESTART = "restart before exposure recovery";
 
     static final int RING_SIZE = 1_024;
     private static final int UPDATE_QUEUE = 1_024;
@@ -87,7 +89,6 @@ public final class RiskStage implements CommandSink, RiskStatus {
     private final Waiting waiting;
     private final IdleStrategy backoff = new BackoffIdleStrategy(100L, 10L, 1_000L, 100_000L);
     private final Thread thread;
-    private final String reason;
 
     private final RiskBook book;
     private final OneToOneConcurrentArrayQueue<RiskUpdate> updates = new OneToOneConcurrentArrayQueue<>(UPDATE_QUEUE);
@@ -95,6 +96,10 @@ public final class RiskStage implements CommandSink, RiskStatus {
 
     /** The inbound seq of the last command forwarded. Stage thread only. */
     private long lastSeq;
+    /** The outbound seq of the last event read. Stage thread only. */
+    private long lastEventSeq;
+    /** Set once {@link RiskUpdate.Recovered} has been applied (P24-6). */
+    private volatile boolean recovered;
 
     private volatile boolean stopping;
     private volatile boolean parked;
@@ -114,7 +119,7 @@ public final class RiskStage implements CommandSink, RiskStatus {
     /**
      * Registers with the outbound ring at once, so create it before that ring's producer starts.
      *
-     * @param journaledSeq the last inbound seq in the journal; above 0 every external NEW is refused ({@link #RESTART})
+     * @param journaledSeq the last inbound seq in the journal: the next command forwarded is one above it
      * @param marketOpen   the cached market open in units, not positive when there is none
      */
     public RiskStage(RingBuffer<OrderEvent> inbound, RingBuffer<ExecutionEvent> outbound, long journaledSeq,
@@ -127,7 +132,6 @@ public final class RiskStage implements CommandSink, RiskStatus {
         this.inbound = inbound;
         this.outbound = outbound;
         this.lastSeq = journaledSeq;
-        this.reason = journaledSeq > 0L ? RESTART : null;
         this.failStop = failStop;
         this.waiting = waiting;
         this.book = new RiskBook(marketOpen, this::onNotice);
@@ -204,6 +208,7 @@ public final class RiskStage implements CommandSink, RiskStatus {
     }
 
     private boolean onEvent(ExecutionEvent event, long sequence, boolean endOfBatch) {
+        lastEventSeq = event.seq;
         book.onEvent(event);
         if (book.sessionDate() != sessionDate.get()) sessionDate.lazySet(book.sessionDate());
         return true;
@@ -217,8 +222,30 @@ public final class RiskStage implements CommandSink, RiskStatus {
         int queued = updates.size();
         if (queued == 0) return false;
         pollOutbound();
-        for (int i = 0; i < queued; i++) book.apply(updates.poll());
+        for (int i = 0; i < queued; i++) {
+            RiskUpdate update = updates.poll();
+            if (update instanceof RiskUpdate.Recovered r) {
+                applyRecovered(r);
+            } else {
+                book.apply(update);
+            }
+        }
         return true;
+    }
+
+    /**
+     * Recovery's resting orders, once every event replay published has been read: those events came before that
+     * state, so none of them may meet its reservations. No command can arrive first, since the pipeline starts the
+     * inbound side only after this.
+     */
+    private void applyRecovered(RiskUpdate.Recovered r) throws Exception {
+        while (r.cutSeq() > r.floorSeq() && lastEventSeq < r.cutSeq()) {
+            if (stopping) return;
+            if (!pollOutbound()) Thread.onSpinWait();
+        }
+        book.apply(r);
+        sessionDate.lazySet(book.sessionDate());
+        recovered = true;
     }
 
     private boolean pollCommands() throws Exception {
@@ -237,7 +264,7 @@ public final class RiskStage implements CommandSink, RiskStatus {
         if (order.eventType == OrderEventType.NEW_ORDER && order.participantId != OrderGateway.HOUSE_PARTICIPANT_ID
                 && order.participantId > 0L) {
             checked.lazySet(checked.get() + 1L);
-            RiskReason refusal = reason != null ? RiskReason.RISK_UNAVAILABLE : book.check(order);
+            RiskReason refusal = book.check(order);
             if (refusal != null) {
                 int i = refusal.ordinal();
                 refused.lazySet(i, refused.get(i) + 1L);
@@ -280,10 +307,6 @@ public final class RiskStage implements CommandSink, RiskStatus {
         return (int) sessionDate.get();
     }
 
-    /** Whether external participants can trade on this venue at all, once their accounts are loaded. */
-    public boolean available() {
-        return reason == null;
-    }
 
     /** Set by the loader when it starts; without one {@link #state()} is OFF. */
     void attach(RiskLoader loader) {
@@ -295,6 +318,31 @@ public final class RiskStage implements CommandSink, RiskStatus {
     /** Before the engine publishes anything. */
     public void start() {
         thread.start();
+    }
+
+    /**
+     * Hands over what recovery left resting (P24-6), from the pipeline's thread once replay has ended and before the
+     * inbound side starts, then waits until the stage has applied it. The loader, the queue's only other producer,
+     * starts after the pipeline, so the two never offer at once.
+     *
+     * @param sessionWord the engine's recovered session state
+     * @param floorSeq    the last outbound seq recorded before this run
+     * @param cutSeq      the last outbound seq replay published
+     * @return whether it was applied within {@code timeoutMs}
+     */
+    public boolean recover(List<RecoveredOrder> orders, long sessionWord, long floorSeq, long cutSeq, long timeoutMs) {
+        long deadline = System.nanoTime() + timeoutMs * 1_000_000L;
+        RiskUpdate.Recovered update = new RiskUpdate.Recovered(List.copyOf(orders), sessionWord, floorSeq, cutSeq);
+        while (!updates.offer(update)) {
+            if (System.nanoTime() - deadline > 0L || !thread.isAlive()) return false;
+            LockSupport.parkNanos(100_000L);
+        }
+        LockSupport.unpark(thread);
+        while (!recovered) {
+            if (System.nanoTime() - deadline > 0L || !thread.isAlive()) return false;
+            LockSupport.parkNanos(100_000L);
+        }
+        return true;
     }
 
     /** Every command published has been forwarded or refused. */
@@ -326,14 +374,14 @@ public final class RiskStage implements CommandSink, RiskStatus {
 
     @Override
     public String state() {
-        if (reason != null) return "UNAVAILABLE";
         RiskLoader l = loader;
         return l == null ? "OFF" : l.state();
     }
 
     @Override
     public String reason() {
-        return reason;
+        RiskLoader l = loader;
+        return l == null ? null : l.reason();
     }
 
     @Override

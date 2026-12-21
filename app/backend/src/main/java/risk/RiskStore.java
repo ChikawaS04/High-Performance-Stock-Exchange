@@ -25,6 +25,12 @@ final class RiskStore {
     /** What clearing wrote after {@code businessDate} for one account. */
     record Opening(long participantId, int businessDate, long cash, long position) { }
 
+    /** A COMPLETE clearing run: the date, the outbound seq of its SESSION_CLOSED and the date its rows open. */
+    record Run(int businessDate, long closeSeq, int nextBusinessDate) { }
+
+    /** The outbound recording the Reporter's checkpoint names, or null when it names none yet. */
+    record RecordingIdentity(long recordingId, long recordingTs) { }
+
     private static final String ACCOUNTS = "SELECT p.participant_id, a.account_id, p.status = 'ACTIVE',"
             + " coalesce(l.max_order_quantity, d.max_order_quantity), coalesce(l.max_order_notional, d.max_order_notional),"
             + " coalesce(l.price_collar_bps, d.price_collar_bps), coalesce(l.max_open_orders, d.max_open_orders),"
@@ -42,14 +48,22 @@ final class RiskStore {
             + " WHERE status = 'COMPLETE'";
     private static final String CASH = "SELECT business_date, cash FROM account_balance WHERE account_id = ?"
             + " AND business_date <= ? ORDER BY business_date DESC LIMIT 1";
+    // P24-6: the wallet leaves CLEARING entries out. Those dated after the base are fills the rebuild counts itself.
     private static final String POSITION = "SELECT business_date, quantity FROM account_position WHERE account_id = ?"
             + " AND symbol = ? AND business_date <= ? ORDER BY business_date DESC LIMIT 1";
     private static final String ENTRIES = "SELECT e.entry_id, a.participant_id, e.business_date, e.kind = 'CLEARING',"
             + " e.cash_delta, CASE WHEN e.symbol = ? THEN e.quantity_delta ELSE 0 END FROM ledger_entry e"
             + " JOIN account a ON a.account_id = e.account_id";
     private static final String ENTRIES_OF = ENTRIES + " WHERE e.account_id = ? AND e.business_date >= ?"
-            + " ORDER BY e.entry_id";
+            + " AND e.kind <> 'CLEARING' ORDER BY e.entry_id";
     private static final String ENTRIES_SINCE = ENTRIES + " WHERE e.business_date >= ? ORDER BY e.entry_id";
+    private static final String BASE = "SELECT business_date, close_outbound_seq, next_business_date FROM clearing_run"
+            + " WHERE status = 'COMPLETE' AND close_outbound_seq <= ? ORDER BY business_date DESC LIMIT 1";
+    private static final String FIRST_COMPLETE = "SELECT min(business_date) FROM clearing_run WHERE status = 'COMPLETE'";
+    private static final String LAST_COMPLETE_SEQ = "SELECT coalesce(max(close_outbound_seq), 0) FROM clearing_run"
+            + " WHERE status = 'COMPLETE'";
+    private static final String CHECKPOINT_RECORDING = "SELECT outbound_recording_id, outbound_recording_ts"
+            + " FROM reporter_checkpoint WHERE id = 1";
     private static final String OPENINGS = "SELECT a.participant_id, r.business_date, b.cash, coalesce(p.quantity, 0)"
             + " FROM clearing_run r JOIN account_balance b ON b.business_date = r.next_business_date"
             + " JOIN account a ON a.account_id = b.account_id"
@@ -103,11 +117,50 @@ final class RiskStore {
     }
 
     /**
-     * An account's wallet on {@code today}: its opening row, which holds the values at the start of that row's date,
-     * and the ledger entries dated on or after it. Entries dated after {@code today} are included and left to the
-     * caller. The cash row decides the date: clearing writes both for the same one.
+     * The rebuild's base (P24-6): the newest COMPLETE run whose close is at or below {@code throughSeq}, or null.
      */
-    Wallet wallet(long accountId, int today) throws SQLException {
+    Run base(long throughSeq) throws SQLException {
+        try (PreparedStatement s = connection.prepareStatement(BASE)) {
+            s.setLong(1, throughSeq);
+            try (ResultSet r = s.executeQuery()) {
+                return r.next() ? new Run(r.getInt(1), r.getLong(2), r.getInt(3)) : null;
+            }
+        }
+    }
+
+    /** The oldest cleared date, or 0. */
+    int firstComplete() throws SQLException {
+        try (PreparedStatement s = connection.prepareStatement(FIRST_COMPLETE); ResultSet r = s.executeQuery()) {
+            r.next();
+            return r.getInt(1);
+        }
+    }
+
+    /** The highest close seq of any COMPLETE run, or 0. */
+    long lastCompleteSeq() throws SQLException {
+        try (PreparedStatement s = connection.prepareStatement(LAST_COMPLETE_SEQ); ResultSet r = s.executeQuery()) {
+            r.next();
+            return r.getLong(1);
+        }
+    }
+
+    RecordingIdentity checkpointRecording() throws SQLException {
+        try (PreparedStatement s = connection.prepareStatement(CHECKPOINT_RECORDING); ResultSet r = s.executeQuery()) {
+            if (!r.next()) return null;
+            long id = r.getLong(1);
+            if (r.wasNull()) return null;
+            return new RecordingIdentity(id, r.getLong(2));
+        }
+    }
+
+    /**
+     * An account's wallet: its newest opening row dated at or before {@code rowsTo}, which holds the values at the
+     * start of that row's date, and every ledger entry but CLEARING dated from {@code entriesFrom} on, or from that
+     * row's date when it is not positive. Entries dated after the open session are included and left to the caller.
+     * The cash row decides the date: clearing writes both for the same one.
+     */
+    Wallet wallet(long accountId, int rowsTo, int entriesFrom) throws SQLException {
+        int today = rowsTo;
         long cash = 0L;
         long position = 0L;
         int from = 0;
@@ -132,6 +185,7 @@ final class RiskStore {
                 }
             }
         }
+        if (entriesFrom > 0) from = entriesFrom;
         try (PreparedStatement s = connection.prepareStatement(ENTRIES_OF)) {
             s.setString(1, symbol);
             s.setLong(2, accountId);

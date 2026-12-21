@@ -126,7 +126,7 @@ class RiskSocketTest {
         venue.outbound().handleEventsWith(publisher.executionHandler());
         venue.snapshots().handleEventsWith(publisher.snapshotHandler());
         sessions = VenueStartup.start(venue.config(), venue.pipeline(), server, gateway, JournaledVenue.CLOCK);
-        loader = RiskLoader.forVenue(config, stage, System::nanoTime);
+        loader = RiskLoader.forVenue(config, stage, venue.pipeline().exposureHistory(), System::nanoTime);
         if (loader != null) {
             loader.start();
             await("the accounts", () -> "READY".equals(stage.state()));
@@ -268,27 +268,33 @@ class RiskSocketTest {
     }
 
     /**
-     * Amendment c with the real clearing. Firm A's day is fills alone and agrees. Firm B also had a deposit, which
-     * clearing does not add to the next opening before P24-6, so the two differ by exactly that. Both trade on.
+     * Amendment c with the real clearing. Firm A's day is fills alone; firm B also had a deposit, which clearing adds
+     * to the next opening from P24-6 on (V14's roll-forward), as the stage did. Both agree, and both trade on.
      */
     @Test
-    void theRealClearingIsComparedAndADepositItDoesNotKnowIsAMismatch() throws Exception {
-        clearADayWithADeposit(b -> {
-            assertEquals("{\"count\":1,\"newestDate\":" + DAY + "}", risk().get("clearingMismatches").toString());
+    void theRealClearingIsComparedAndADepositIsNoMismatch() throws Exception {
+        clearADayWithADeposit(false, b -> {
+            assertEquals(List.of(DAY + 1 + " " + 111L * PX), TestDatabase.rows("SELECT business_date, cash FROM"
+                    + " account_balance WHERE account_id = " + account(B) + " AND business_date = " + (DAY + 1)));
+            assertEquals("{\"count\":0,\"newestDate\":null}", risk().get("clearingMismatches").toString());
             int before = b.having("ORDER_ACCEPTED").size();
             b.limit(501L, "BUY", PX, 1L);
             await("B trades on", () -> b.having("ORDER_ACCEPTED").size() > before);
         });
     }
 
-    /** {@code /health} is public: it may say that clearing differed and when, never whose account or what amounts. */
+    /**
+     * {@code /health} is public: it may say that clearing differed and when, never whose account or what amounts. The
+     * mismatch is made by hand: B's opening row is raised by PX after the stage loaded it, so clearing rolls forward
+     * one PX more than the stage holds.
+     */
     @Test
     void healthShowsAMismatchWithoutAParticipantCashOrPosition() throws Exception {
-        clearADayWithADeposit(b -> {
+        clearADayWithADeposit(true, b -> {
             JsonNode health = health();
             assertEquals(1, health.get("risk").get("clearingMismatches").get("count").asInt());
             // both firms: cash and shares at the opening, at the close by the stage and by clearing, and after it
-            assertNoAccountIn(health, A, B, 100L * PX, SHARES, 111L * PX, 104L * PX, SHARES - 4L, 96L * PX, SHARES + 4L,
+            assertNoAccountIn(health, A, B, 100L * PX, SHARES, 111L * PX, 112L * PX, SHARES - 4L, 96L * PX, SHARES + 4L,
                     7L * PX, SHARES + 3L, SHARES - 3L);
         });
     }
@@ -297,7 +303,15 @@ class RiskSocketTest {
         void with(Client b) throws Exception;
     }
 
-    private void clearADayWithADeposit(Check check) throws Exception {
+    /** Waits until the loader has read the database again and the stage has applied it. */
+    private void reread() {
+        long before = stage.loadedTs();
+        loader.refresh();
+        await("a read", () -> stage.loadedTs() > before);
+        await("the stage", () -> stage.isDrained());
+    }
+
+    private void clearADayWithADeposit(boolean tamper, Check check) throws Exception {
         start(true);
         Reporter reporter = ReporterHarness.reporter(venue);
         Clearing clearing = new Clearing(TestDatabase.database()::connect, reporter, venue.pipeline()::session,
@@ -315,6 +329,10 @@ class RiskSocketTest {
             deposit(B, 7L * PX);
             loader.refresh();
             await("the deposit", () -> tries(b, 107L));
+            if (tamper) {   // read once at start and never again: only clearing sees this
+                TestDatabase.execute("UPDATE account_balance SET cash = cash + " + PX + " WHERE account_id = " + account(B)
+                        + " AND business_date = " + DAY);
+            }
 
             CompletableFuture.runAsync(() -> {
                 sessions.close(DAY);
@@ -323,9 +341,9 @@ class RiskSocketTest {
             a.limit(2L, "SELL", PX + 100L, 1L);            // a fill on the new day, before the old one is compared
             b.limit(500L, "BUY", PX + 100L, 1L);
             await("clearing", () -> clearing.lastClearedDate() == DAY);
-            loader.refresh();
-            await("the comparison", () -> risk().get("clearingMismatches").get("count").asInt() > 0);
-            loader.refresh();
+            if (tamper) await("the comparison", () -> risk().get("clearingMismatches").get("count").asInt() > 0);
+            reread();
+            reread();
 
             check.with(b);
         } finally {

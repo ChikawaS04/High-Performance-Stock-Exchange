@@ -11,6 +11,8 @@ final class Reservation {
     boolean gtc;
     /** Units per share reserved: the limit price, or the collar's upper bound for a peg. */
     long unitPrice;
+    /** A recovered buy peg that no reference has priced yet (P24-6): it holds no cash until one does. */
+    boolean unpriced;
     long remaining;
     /** The next in the in-flight queue or the free list. */
     Reservation next;

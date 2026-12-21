@@ -97,6 +97,8 @@ public final class Journal implements AutoCloseable {
     public static final int REPORTER_INBOUND_STREAM_ID = 1103;
     /** Where the Reporter's replay of the outbound recording is delivered (P15-10). Never recorded. */
     public static final int REPORTER_OUTBOUND_STREAM_ID = 1104;
+    /** Where the risk loader's scan of the outbound recording is delivered at start-up (P24-6). Never recorded. */
+    public static final int RISK_SCAN_STREAM_ID = 1105;
 
     public static final String KEEP_ALIVE_THREAD_NAME = "archive-keepalive";
 

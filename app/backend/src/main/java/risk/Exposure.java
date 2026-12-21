@@ -7,6 +7,11 @@ package risk;
  * <p>{@link #cash} and {@link #position} run: the opening row the account was loaded with, plus every ledger entry
  * since, plus every fill since. They are never set from a later opening row. Clearing's rows are only compared with
  * what stood here at that date's close ({@link #compare}), so nothing happens here at midnight.
+ *
+ * <p><b>Pending (P24-6).</b> After a restart an account can trade before the loader has rebuilt it: a resting order
+ * recovery left can fill. Until its {@link RiskUpdate.Open} arrives it is held here {@link #loaded not loaded}, with
+ * cash and position counting only what this process saw (fills, and the closes they fall between). {@link #rebase}
+ * then adds the rebuilt values under them. Its NEWs are refused (RISK_UNAVAILABLE) until then.
  */
 final class Exposure {
 
@@ -28,6 +33,10 @@ final class Exposure {
     int openOrders;
     /** The arithmetic or the event stream broke for this account: every NEW is refused until a restart. */
     boolean broken;
+    /** Its wallet has been read (P24-6). A pending account holds only what this process saw. */
+    boolean loaded;
+    /** Recovered buy pegs not yet priced, for want of a reference (P24-6): its NEWs are refused until they are. */
+    int unpricedPegs;
 
     private final int[] closingDate = new int[CLOSINGS];
     private final long[] closingCash = new long[CLOSINGS];
@@ -40,7 +49,56 @@ final class Exposure {
         this.limits = limits;
         this.cash = cash;
         this.position = position;
+        this.loaded = true;
         checkAmounts();
+    }
+
+    /** An account the stage holds before its wallet is read (P24-6): nothing yet, nothing allowed. */
+    static Exposure pending(long participantId) {
+        Exposure x = new Exposure(participantId, false, null, 0L, 0L);
+        x.loaded = false;
+        return x;
+    }
+
+    /**
+     * Loads a pending account (P24-6): its rebuilt wallet goes under what this process saw. Every close this process
+     * took gets the whole rebuilt wallet added, since the rebuild ends before the first event this process saw; the
+     * closes of the rebuild itself are older, so they come first.
+     *
+     * @param dates the rebuild's closes, oldest first, with the rebuilt wallet at each
+     */
+    void rebase(boolean active, RiskLimits limits, long cash, long position, int[] dates, long[] cashes,
+                long[] positions) {
+        int seen = Math.min(closings, CLOSINGS);
+        int[] ownDates = new int[seen];
+        long[] ownCash = new long[seen];
+        long[] ownPosition = new long[seen];
+        for (int i = 0; i < seen; i++) {
+            int at = (closings - seen + i) % CLOSINGS;
+            ownDates[i] = closingDate[at];
+            ownCash[i] = closingCash[at];
+            ownPosition[i] = closingPosition[at];
+        }
+        closings = 0;
+        for (int i = 0; i < dates.length; i++) record(dates[i], cashes[i], positions[i]);
+        for (int i = 0; i < seen; i++) {
+            record(ownDates[i], sum(ownCash[i], cash), sum(ownPosition[i], position));
+        }
+        this.active = active;
+        this.limits = limits;
+        this.cash = sum(this.cash, cash);
+        this.position = sum(this.position, position);
+        this.loaded = true;
+        checkAmounts();
+    }
+
+    /** Out of range is broken, never wrapped. */
+    private long sum(long a, long b) {
+        if (tooLarge(a) || tooLarge(b)) {
+            broken = true;
+            return 0L;
+        }
+        return a + b;
     }
 
     /** D11: cash, less open buys, less today's net buys, plus today's net sells. May be negative (RiskChecks). */
@@ -104,10 +162,14 @@ final class Exposure {
 
     /** Remembers the running values at the close of {@code date}. */
     void close(int date) {
+        record(date, cash, position);
+    }
+
+    private void record(int date, long atCash, long atPosition) {
         int at = closings++ % CLOSINGS;
         closingDate[at] = date;
-        closingCash[at] = cash;
-        closingPosition[at] = position;
+        closingCash[at] = atCash;
+        closingPosition[at] = atPosition;
     }
 
     /**
