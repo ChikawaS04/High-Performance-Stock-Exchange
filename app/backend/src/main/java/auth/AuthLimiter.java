@@ -14,6 +14,10 @@ import java.util.function.LongSupplier;
  *   <li><b>email</b>: per lower-cased email, for the sign-in routes, so spraying one login from many addresses is
  *       slowed too. Trader and admin emails are separate namespaces.</li>
  *   <li><b>demo</b>: per client key, for {@code /auth/demo}.</li>
+ *   <li><b>management address</b>: per client key, for {@code /api/admin} and {@code /api/firm} (P24-7a):
+ *       {@value #MANAGEMENT_PER_SECOND} a second, bursts of {@value #MANAGEMENT_BURST}.</li>
+ *   <li><b>management login</b>: per signed-in admin or trader, for a POST to those: one a second, bursts of
+ *       {@value #ACTION_BURST}.</li>
  * </ul>
  *
  * No address is exempt here, not even the bots' (they never use {@code /auth}). Per-key buckets live in bounded
@@ -25,6 +29,10 @@ public final class AuthLimiter {
 
     /** Keys kept per bucket family, at most. */
     static final int MAX_KEYS = 10_000;
+
+    static final int MANAGEMENT_PER_SECOND = 5;
+    static final int MANAGEMENT_BURST = 40;
+    static final int ACTION_BURST = 20;
 
     private static final long SECOND = 1_000_000_000L;
     private static final long MINUTE = 60L * SECOND;
@@ -61,6 +69,10 @@ public final class AuthLimiter {
     private final Keyed addresses = new Keyed();
     private final Keyed emails = new Keyed();
     private final Keyed demos = new Keyed();
+    private final Rate managementRate = new Rate(MANAGEMENT_PER_SECOND, SECOND, MANAGEMENT_BURST);
+    private final Rate actionRate = new Rate(1, SECOND, ACTION_BURST);
+    private final Keyed managementAddresses = new Keyed();
+    private final Keyed managementLogins = new Keyed();
 
     public AuthLimiter(AuthSettings s) {
         this(s, System::nanoTime);
@@ -102,6 +114,16 @@ public final class AuthLimiter {
     /** A demo session for {@code clientKey}. @return 0 or the seconds to wait */
     public synchronized int admitDemo(String clientKey) {
         return admit(demos, demoRate, clientKey);
+    }
+
+    /** Any request to the admin or firm API from {@code clientKey}. @return 0 or the seconds to wait */
+    public synchronized int admitManagementAddress(String clientKey) {
+        return admit(managementAddresses, managementRate, clientKey);
+    }
+
+    /** An action by {@code login}, whatever address it comes from. @return 0 or the seconds to wait */
+    public synchronized int admitManagementLogin(String login) {
+        return admit(managementLogins, actionRate, login);
     }
 
     private int admit(Keyed map, Rate rate, String key) {

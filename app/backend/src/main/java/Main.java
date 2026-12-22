@@ -7,6 +7,7 @@ import engine.MatchingEngine;
 import gateway.OrderGateway;
 import http.ApiService;
 import http.AuthRoutes;
+import http.ManagementRoutes;
 import journal.JournaledPipeline;
 import market.IgnitionService;
 import market.MarketDataService;
@@ -217,9 +218,11 @@ public final class Main {
         ApiService api = config.dbUrl() == null ? null : ApiService.forVenue(config);
         // With a database, /auth signs people in (P24-2); the server owns it and closes it when it stops.
         AuthRoutes auth = config.dbUrl() == null ? null : AuthRoutes.forVenue(config);
+        // The admin and firm APIs (P24-7a), with a database only; they always need a session, enforced or not.
+        ManagementRoutes management = auth == null ? null : auth.management(pipeline::session);
         // The L3 channel (P23-2): the pipeline owns the builder; the server queues subscribe requests to it.
         WebSocketServer server = new WebSocketServer(config.port(), gateway, clock, resend, pipeline, api, ignition,
-                access, pipeline.l3Publisher(), auth);
+                access, pipeline.l3Publisher(), auth, management);
         WebSocketPublisher publisher = new WebSocketPublisher(server.getChannelGroup(), server.getBookFrameCache(),
                 server.participants());
 
@@ -243,6 +246,7 @@ public final class Main {
             // cleared close, the ledger and the journal (P24-6).
             riskLoader = RiskLoader.forVenue(config, risk, pipeline.exposureHistory(), clock);
             if (riskLoader != null) riskLoader.start();
+            if (riskLoader != null && management != null) management.onRiskChanged(riskLoader::refresh);
             // With a database, the journal flows into it on its own thread, off the critical path (P15-10).
             if (config.dbUrl() != null) {
                 reporter = Reporter.forVenue(config, pipeline);

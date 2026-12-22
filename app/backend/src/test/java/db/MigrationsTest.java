@@ -43,7 +43,7 @@ class MigrationsTest {
     @Test
     void everyMigrationAppliesToAnEmptyDatabase() {
         MigrationInfo[] applied = new Migrator(TestDatabase.database(), true).flyway().info().applied();
-        assertEquals(17, applied.length);
+        assertEquals(18, applied.length);
         for (MigrationInfo migration : applied) {
             assertEquals(MigrationState.SUCCESS, migration.getState(), migration.getScript());
         }
@@ -51,10 +51,53 @@ class MigrationsTest {
                 "account_position", "house_position", "orders", "executions", "order_audit", "clearing_run",
                 "clearing_obligation", "candle", "reporter_checkpoint", "daily_summary", "trader", "trader_credential",
                 "venue_admin", "auth_session", "setup_link", "api_key", "admin_audit", "ledger_entry", "risk_default",
-                "participant_risk_limit")) {
+                "participant_risk_limit", "access_request")) {
             assertEquals("1", TestDatabase.queryOne("SELECT count(*) FROM information_schema.tables"
                     + " WHERE table_schema = 'public' AND table_name = '" + table + "'"), table);
         }
+    }
+
+    /** V18 on a V17 database with rows in every table it touches: they stay as they are and mean what they meant. */
+    @Test
+    void theAdminApisColumnsLeaveExistingRowsAsTheyWere() {
+        TestDatabase.clean();
+        TestDatabase.migrateTo("17");
+        String key = "INSERT INTO api_key (key_id, participant_id, trader_id, secret_hash, label, scope_trade, scope_read,"
+                + " created_ts) VALUES ('ck_%s', 1001, (SELECT max(trader_id) FROM trader), decode(repeat('ab', 32), 'hex'),"
+                + " 'k', true, true, 1)";
+        TestDatabase.transaction("INSERT INTO participant (participant_id, name, participant_type, kind, access_type,"
+                + " status, created_ts) VALUES (1001, 'Firm', 'EXTERNAL', 'FIRM', 'MEMBER', 'ACTIVE', 1)",
+                "INSERT INTO account (participant_id) VALUES (1001)");
+        TestDatabase.execute("INSERT INTO trader (participant_id, email, display_name, role, status, created_ts)"
+                + " VALUES (1001, 't@firm.test', 'T', 'TRADER', 'ACTIVE', 1)");
+        TestDatabase.execute(key.formatted("0".repeat(20)));
+        TestDatabase.execute("INSERT INTO admin_audit (ts, actor_kind, action) VALUES (1, 'SYSTEM', 'TEST')");
+        String entry = "INSERT INTO ledger_entry (account_id, business_date, kind, cash_delta, admin_audit_id, created_ts)"
+                + " VALUES ((SELECT account_id FROM account WHERE participant_id = 1001), 20261106, 'CASH_DEPOSIT', 5, 1, 1)";
+        TestDatabase.execute(entry);
+
+        new Migrator(TestDatabase.database(), true).run();
+        assertEquals("true null OK null null null", TestDatabase.rows("SELECT t.trading_allowed || ' ' || coalesce(k.expires_ts::text,"
+                + " 'null') || ' ' || a.outcome || ' ' || coalesce(a.reason, 'null') || ' ' || coalesce(a.participant_id::text,"
+                + " 'null') || ' ' || coalesce(e.request_id::text, 'null') FROM trader t JOIN api_key k USING (trader_id),"
+                + " admin_audit a, ledger_entry e").get(0));
+
+        // What the image before this one writes still goes in, twice where no request id tells two entries apart.
+        TestDatabase.execute(entry);
+        TestDatabase.execute(key.formatted("1".repeat(20)));
+        TestDatabase.execute("INSERT INTO admin_audit (ts, actor_kind, action) VALUES (1, 'SYSTEM', 'TEST')");
+        assertRefused("UPDATE admin_audit SET reason = 'x'");
+        assertRefused("INSERT INTO admin_audit (ts, actor_kind, action) VALUES (1, 'TRADER', 'TEST')");
+        assertRefused("UPDATE api_key SET expires_ts = 1");
+        String request = "INSERT INTO access_request (kind, firm_name, contact_name, email, intended_use, created_ts,"
+                + " expires_ts) VALUES ('%s', %s, 'C', 'c@x.test', 'use', 1, 2)";
+        assertRefused(request.formatted("FIRM", "NULL"));
+        assertRefused(request.formatted("INDIVIDUAL", "'F'"));
+        TestDatabase.execute(request.formatted("FIRM", "'F'"));
+        assertRefused("UPDATE access_request SET status = 'APPROVED', decided_ts = 2");
+        assertRefused("UPDATE access_request SET status = 'REJECTED', decided_ts = 2");
+        assertRefused("UPDATE access_request SET erased_ts = 2, firm_name = NULL, contact_name = NULL, email = NULL,"
+                + " intended_use = NULL");
     }
 
     @Test
@@ -141,7 +184,7 @@ class MigrationsTest {
     @Test
     void aSecondMigrateChangesNothing() {
         new Migrator(TestDatabase.database(), true).run();
-        assertEquals("17", TestDatabase.queryOne("SELECT count(*) FROM flyway_schema_history WHERE success"));
+        assertEquals("18", TestDatabase.queryOne("SELECT count(*) FROM flyway_schema_history WHERE success"));
         assertEquals("1", TestDatabase.queryOne("SELECT count(*) FROM instrument"));
         assertEquals(List.of("1 INTERNAL", "2 EXTERNAL"), TestDatabase.rows(
                 "SELECT participant_id || ' ' || participant_type FROM participant ORDER BY participant_id"),
@@ -198,9 +241,10 @@ class MigrationsTest {
     void everyParticipantIdIsABigint() {
         assertEquals("0", TestDatabase.queryOne("SELECT count(*) FROM information_schema.columns"
                 + " WHERE table_schema = 'public' AND column_name LIKE '%participant_id' AND data_type <> 'bigint'"));
-        assertEquals("9", TestDatabase.queryOne("SELECT count(DISTINCT table_name) FROM information_schema.columns"
+        assertEquals("11", TestDatabase.queryOne("SELECT count(DISTINCT table_name) FROM information_schema.columns"
                 + " WHERE table_schema = 'public' AND column_name LIKE '%participant_id'"),
                 "participant, account, orders, executions, clearing_obligation, trader, auth_session, api_key,"
+                        + " admin_audit, access_request,"
                         + " participant_risk_limit");
     }
 

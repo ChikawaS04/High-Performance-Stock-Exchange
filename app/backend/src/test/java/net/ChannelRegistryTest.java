@@ -123,6 +123,23 @@ class ChannelRegistryTest {
         assertEquals(2, lane.asked.size());
     }
 
+    /** F12: the lookup read a live session, the sign-out's recheck ran, and only then was the channel here. */
+    @Test
+    void aSessionEndedWhileItsUpgradeWasLookedUpIsCheckedAtTheBind() {
+        long asked = registry.prompts();
+        registry.prompt();
+        loop.runPendingTasks();
+        assertTrue(lane.asked.isEmpty(), "no channel was here to check");
+        EmbeddedChannel c = channel();
+        registry.bind(c, new Identity(5L, 6L, true, SESSION, Long.MAX_VALUE), asked);
+        assertEquals(1, lane.asked.size(), "not only at the next period");
+        answer(Set.of(new Claim(SESSION, true)));
+        assertEnded(c);
+        registry.bind(channel(), new Identity(5L, 6L, true, KEY, Long.MAX_VALUE), registry.prompts());
+        registry.bind(channel(), Identity.HOUSE, asked);
+        assertEquals(1, lane.asked.size(), "nothing ended since, or nothing that can end");
+    }
+
     @Test
     void aFullLaneIsAskedAgainNextPeriod() {
         bound(SESSION, Long.MAX_VALUE);

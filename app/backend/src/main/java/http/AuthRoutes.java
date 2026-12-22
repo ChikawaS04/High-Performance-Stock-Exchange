@@ -96,6 +96,7 @@ public final class AuthRoutes implements AuthHandler {
     private final ApiExecutor<AuthConnection> executor;
     private final UpgradeAuth upgrades;
     private final ApiCallers callers;
+    private final ApiService.ConnectionSource connections;
     /** Run after a request that may have ended a session has committed (P24-3); null until the server sets it. */
     private volatile Runnable sessionsChanged;
     private final ObjectMapper mapper = new ObjectMapper();
@@ -117,6 +118,7 @@ public final class AuthRoutes implements AuthHandler {
                 () -> new AuthConnection(connections, STATEMENT_TIMEOUT_MS), AuthConnection::close, CLOSE_TIMEOUT_MS);
         this.upgrades = new UpgradeAuth(service, connections);
         this.callers = new ApiCallers(service, connections);
+        this.connections = connections;
     }
 
     public AuthRoutes(AuthService service, AuthLimiter limiter, ApiService.ConnectionSource connections) {
@@ -130,6 +132,16 @@ public final class AuthRoutes implements AuthHandler {
         AuthService service = new AuthService(settings, new PasswordHasher(), AuthService::wallNanos,
                 new AuthCounters(settings.enforced()));
         return new AuthRoutes(service, new AuthLimiter(settings), database::connect);
+    }
+
+    /**
+     * The admin and firm APIs on the same sign-in rules, origins, limits and database (P24-7a), on lanes of their
+     * own. The caller owns them.
+     *
+     * @param sessionWord {@link util.VenueStatus#session()}
+     */
+    public ManagementRoutes management(LongSupplier sessionWord) {
+        return new ManagementRoutes(service, limiter, origins, connections, sessionWord, monotonic);
     }
 
     @Override
@@ -289,7 +301,7 @@ public final class AuthRoutes implements AuthHandler {
 
     // ------------------------------------------------------------------ checks
 
-    private static boolean isJson(String contentType) {
+    static boolean isJson(String contentType) {
         if (contentType == null) return false;
         int semi = contentType.indexOf(';');
         String media = (semi < 0 ? contentType : contentType.substring(0, semi)).trim();
@@ -383,7 +395,7 @@ public final class AuthRoutes implements AuthHandler {
     }
 
     private static AuthResponse failed(SQLException e) {
-        log.warn("An /auth request failed (SQLState {}): {}", e.getSQLState(), e.getMessage());
+        log.warn("An /auth request failed ({})", Database.describe(e));   // the message can quote an email
         return "57014".equals(e.getSQLState()) ? AuthResponse.DATABASE_UNAVAILABLE : AuthResponse.INTERNAL;
     }
 

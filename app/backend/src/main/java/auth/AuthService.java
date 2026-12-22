@@ -44,14 +44,14 @@ public final class AuthService {
     public static final String KIND_DEMO = "DEMO";
     public static final String KIND_ADMIN = "ADMIN";
     /** The issuer shown in authenticator apps. */
-    /** The one role that may not trade. */
-    private static final String ROLE_VIEWER = "VIEWER";
-
     public static final String TOTP_ISSUER = "CREDO";
 
     private static final long NANOS_PER_SECOND = 1_000_000_000L;
     /** An API key's last use is recorded at most this often. */
     static final long KEY_USE_INTERVAL_NANOS = 60L * NANOS_PER_SECOND;
+
+    /** How long a request that was not approved keeps its personal data after the decision. */
+    static final long REQUEST_DATA_KEPT_NANOS = 90L * 24L * 3_600L * NANOS_PER_SECOND;
 
     /** Who a trader or demo session belongs to. */
     public record TraderSession(String kind, long participantId, String participantName, String participantKind,
@@ -144,6 +144,11 @@ public final class AuthService {
         return counters;
     }
 
+    /** The time expiries are judged by, epoch nanoseconds. */
+    public long now() {
+        return clock.getAsLong();
+    }
+
     // ------------------------------------------------------------------ trader sign-in
 
     /**
@@ -234,18 +239,23 @@ public final class AuthService {
             TraderSession s = AuthStore.traderSession(c, hash, clock.getAsLong());
             if (s == null) return null;
             return new ChannelSession(HexFormat.of().formatHex(hash), s.participantId(), s.traderId(),
-                    !ROLE_VIEWER.equals(s.role()), AuthStore.absoluteExpiry(c, hash));
+                    AuthStore.mayTrade(c, s.traderId()), AuthStore.absoluteExpiry(c, hash));
         });
     }
 
     /**
      * Checks the sessions and keys behind open channels (P24-3). A live session's idle time is refreshed, so a
-     * session with an open channel is not idle; its absolute expiry still ends it.
+     * session with an open channel is not idle; its absolute expiry still ends it. A key behind an open channel is
+     * in use, and its last use is noted (P24-7a).
      */
     public Live refreshLive(Connection c, Set<String> sessionIds, Set<String> keyIds) throws SQLException {
-        return tx(c, () -> new Live(
-                sessionIds.isEmpty() ? Map.of() : AuthStore.refreshSessions(c, sessionIds, clock.getAsLong()),
-                keyIds.isEmpty() ? Map.of() : AuthStore.liveKeys(c, keyIds)));
+        return tx(c, () -> {
+            long now = clock.getAsLong();
+            Map<String, Boolean> sessions = sessionIds.isEmpty() ? Map.of() : AuthStore.refreshSessions(c, sessionIds, now);
+            Map<String, Boolean> keys = keyIds.isEmpty() ? Map.of() : AuthStore.liveKeys(c, keyIds, now);
+            if (!keys.isEmpty()) AuthStore.keysUsed(c, keys.keySet(), now, KEY_USE_INTERVAL_NANOS);
+            return new Live(sessions, keys);
+        });
     }
 
     /** Signs out a trader or demo session. @return whether a session was deleted */
@@ -272,6 +282,9 @@ public final class AuthService {
         byte[] hash = Tokens.hash(token);
         return tx(c, () -> {
             long now = clock.getAsLong();
+            // The trader's row before its link's, as the admin API locks them (P24-7a), so the two cannot deadlock.
+            AuthStore.Link named = AuthStore.peekLink(c, hash);
+            AuthStore.LinkTrader t = named == null || named.forAdmin() ? null : AuthStore.trader(c, named.traderId());
             AuthStore.Link link = AuthStore.link(c, hash);
             if (link == null || link.used() >= 0 || link.expires() <= now || link.firstStep() >= 0) {
                 return new SetupResult(Setup.INVALID_LINK, null, null);
@@ -285,7 +298,6 @@ public final class AuthService {
                 log.info("Admin {} set a password through a setup link; TOTP enrolment pending", a.adminId());
                 return new SetupResult(Setup.TOTP_REQUIRED, Totp.uri(TOTP_ISSUER, a.email(), seed), Base32.encode(seed));
             }
-            AuthStore.LinkTrader t = AuthStore.trader(c, link.traderId());
             if (t == null || "DISABLED".equals(t.status()) || !t.hasEmail()) {
                 return new SetupResult(Setup.INVALID_LINK, null, null);
             }
@@ -374,7 +386,10 @@ public final class AuthService {
         return tx(c, () -> AuthStore.deleteSession(c, Tokens.hash(token), true) > 0);
     }
 
-    // ------------------------------------------------------------------ admin library (wired in P24-7a)
+    // ------------------------------------------------------------------ links, keys and sessions
+    //
+    // Only bootstrapAdmin and authenticateApiKey run in the venue. The others are one step with its audit row and no
+    // rule about who may do it: the venue's routes go through admin.AdminService and admin.FirmService (P24-7a).
 
     /**
      * The first venue admin (amendment h): an INVITED admin and its invite link, audited as SYSTEM.
@@ -412,11 +427,7 @@ public final class AuthService {
 
     private IssuedLink newLink(Connection c, long traderId, long adminId, String purpose, long now, long byAdminId,
                                long byTraderId) throws SQLException {
-        AuthStore.voidLinks(c, traderId, adminId, now);
-        String token = Tokens.newToken();
-        long expires = now + settings.setupLinkTtlNanos();
-        AuthStore.insertLink(c, Tokens.hash(token), traderId, adminId, purpose, now, expires, byAdminId, byTraderId);
-        return new IssuedLink(token, expires);
+        return LoginSteps.newLink(c, settings, traderId, adminId, purpose, now, byAdminId, byTraderId);
     }
 
     /** A new API key for a trader of a participant; the secret is returned once and stored only hashed. */
@@ -424,21 +435,18 @@ public final class AuthService {
                                     boolean read, long byAdminId, String clientKey) throws SQLException {
         return tx(c, () -> {
             long now = clock.getAsLong();
-            String keyId = Tokens.newKeyId();
-            String secret = Tokens.newToken();
-            AuthStore.insertApiKey(c, keyId, participantId, traderId, Tokens.hash(secret), label, trade, read, now,
-                    byAdminId);
+            IssuedApiKey key = LoginSteps.newKey(c, participantId, traderId, label, trade, read, 0L, now, byAdminId);
             ObjectNode after = mapper.createObjectNode();
             after.put("participantId", participantId).put("traderId", traderId).put("label", label)
                     .put("trade", trade).put("read", read);
-            audit(c, now, byAdminId, 0L, "API_KEY_ISSUED", "api_key", keyId, after.toString(), clientKey);
-            return new IssuedApiKey(keyId, keyId + "." + secret);
+            audit(c, now, byAdminId, 0L, "API_KEY_ISSUED", "api_key", key.keyId(), after.toString(), clientKey);
+            return key;
         });
     }
 
     /**
      * Authenticates a presented API key; records its use at most once a minute.
-     * @return its principal, or null for a malformed, unknown, revoked or wrong key
+     * @return its principal, or null for a malformed, unknown, revoked, expired or wrong key
      */
     public ApiPrincipal authenticateApiKey(Connection c, String presented) throws SQLException {
         Tokens.ApiKeyParts parts = Tokens.splitApiKey(presented);
@@ -446,7 +454,7 @@ public final class AuthService {
         byte[] presentedHash = Tokens.hash(parts.secret());
         return tx(c, () -> {
             long now = clock.getAsLong();
-            AuthStore.Key k = AuthStore.liveKey(c, parts.keyId());
+            AuthStore.Key k = AuthStore.liveKey(c, parts.keyId(), now);
             if (k == null || !MessageDigest.isEqual(k.secretHash(), presentedHash)) return null;
             if (k.lastUsed() < 0 || now - k.lastUsed() >= KEY_USE_INTERVAL_NANOS) {
                 AuthStore.keyUsed(c, parts.keyId(), now);
@@ -492,9 +500,16 @@ public final class AuthService {
         });
     }
 
-    /** Deletes expired sessions. @return how many */
+    /**
+     * Deletes expired sessions, expires access requests that ran out and erases the personal data of those that were
+     * not approved, 90 days after the decision (P24-7a). @return how many sessions
+     */
     public int sweep(Connection c) throws SQLException {
-        return tx(c, () -> AuthStore.sweepSessions(c, clock.getAsLong()));
+        return tx(c, () -> {
+            long now = clock.getAsLong();
+            AuthStore.sweepRequests(c, now, REQUEST_DATA_KEPT_NANOS);
+            return AuthStore.sweepSessions(c, now);
+        });
     }
 
     // ------------------------------------------------------------------ helpers

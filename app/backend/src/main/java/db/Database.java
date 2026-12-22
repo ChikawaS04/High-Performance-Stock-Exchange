@@ -2,6 +2,7 @@ package db;
 
 import config.ExchangeConfig;
 import org.postgresql.ds.PGSimpleDataSource;
+import org.postgresql.util.PSQLException;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
@@ -83,6 +84,25 @@ public final class Database {
             }
         }
         return false;
+    }
+
+    /** The name of the constraint or unique index {@code failure} broke, or null when the server names none. */
+    public static String constraint(Throwable failure) {
+        for (Throwable t = failure; t != null; t = t.getCause()) {
+            if (t instanceof PSQLException e && e.getServerErrorMessage() != null) {
+                return e.getServerErrorMessage().getConstraint();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * {@code failure} for a log line: its SQLState and constraint, never its message. The server's message can quote
+     * the row, and with it an email or a name (P24-7a, F13).
+     */
+    public static String describe(SQLException failure) {
+        String constraint = constraint(failure);
+        return "SQLState " + failure.getSQLState() + (constraint == null ? "" : ", " + constraint);
     }
 
     /** Whether {@code failure} is a lock wait that ran past {@code lock_timeout} (SQLState 55P03). */

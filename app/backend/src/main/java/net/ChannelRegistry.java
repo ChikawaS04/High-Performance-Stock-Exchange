@@ -19,6 +19,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 
 /**
@@ -63,6 +64,8 @@ final class ChannelRegistry {
     /** A recheck is on the lane. One asked for meanwhile runs when it answers, since it may have read too early. */
     private boolean checking;
     private boolean again;
+    /** Prompts so far, counted before the recheck each asks for is queued. */
+    private final AtomicLong prompts = new AtomicLong();
 
     ChannelRegistry(UpgradeHandler upgrades, LongSupplier clock) {
         this.upgrades = upgrades;
@@ -73,6 +76,21 @@ final class ChannelRegistry {
     void start(EventLoop loop) {
         this.loop = loop;
         loop.scheduleWithFixedDelay(this::recheck, RECHECK_SECONDS, RECHECK_SECONDS, TimeUnit.SECONDS);
+    }
+
+    /** How often sessions may have ended so far; read before an upgrade is authenticated, for {@link #bind}. */
+    long prompts() {
+        return prompts.get();
+    }
+
+    /**
+     * {@link #bind(Channel, Identity)} for an identity looked up since {@link #prompts()} was {@code asked}. If a
+     * session or key ended meanwhile, the lookup may have read it alive while the recheck it caused ran before this
+     * channel was here to be closed; so it is checked again now, not at the next period (P24-7a, F12).
+     */
+    void bind(Channel channel, Identity identity, long asked) {
+        bind(channel, identity);
+        if (identity.credential() != null && prompts.get() != asked) recheck();
     }
 
     /** Binds {@code identity} to {@code channel} and, when it was authenticated, watches it until it closes. */
@@ -86,6 +104,7 @@ final class ChannelRegistry {
 
     /** Sessions may have ended: check now. Any thread. */
     void prompt() {
+        prompts.incrementAndGet();
         EventLoop target = loop;
         if (target == null) return;
         try {

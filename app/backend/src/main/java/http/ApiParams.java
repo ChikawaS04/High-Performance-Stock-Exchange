@@ -112,6 +112,20 @@ final class ApiParams {
         return s;
     }
 
+    /** One of {@code values}, or null when absent. */
+    String oneOf(String name, Set<String> values) {
+        String s = raw(name);
+        if (s != null && !values.contains(s)) throw ApiException.badRequest();
+        return s;
+    }
+
+    /** Text that {@code pattern} matches whole, or null when absent. */
+    String matching(String name, Pattern pattern) {
+        String s = raw(name);
+        if (s != null && !pattern.matcher(s).matches()) throw ApiException.badRequest();
+        return s;
+    }
+
     /** {@code interval} in minutes: 1 when absent, otherwise one of {@link #INTERVALS_MINUTES}. */
     int intervalMinutes() {
         int minutes = (int) longValue("interval", 1L, 1L, 60L);

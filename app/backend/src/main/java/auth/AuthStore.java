@@ -102,13 +102,17 @@ final class AuthStore {
         }
     }
 
-    /** The trader a setup link names, with its status and whether it has an email. */
+    /**
+     * The trader a setup link names, with its status and whether it has an email. FOR NO KEY UPDATE, here and in every
+     * lock on a trader or participant row: FOR UPDATE would also hold up each insert that references the row, such as
+     * the Reporter's orders (P24-7a).
+     */
     record LinkTrader(long traderId, String status, boolean hasEmail) {
     }
 
     static LinkTrader trader(Connection c, long traderId) throws SQLException {
         try (PreparedStatement s = c.prepareStatement(
-                "SELECT status, email IS NOT NULL FROM trader WHERE trader_id = ? FOR UPDATE")) {
+                "SELECT status, email IS NOT NULL FROM trader WHERE trader_id = ? FOR NO KEY UPDATE")) {
             s.setLong(1, traderId);
             try (ResultSet r = s.executeQuery()) {
                 return r.next() ? new LinkTrader(traderId, r.getString(1), r.getBoolean(2)) : null;
@@ -330,7 +334,7 @@ final class AuthStore {
                   AND t.trader_id = a.trader_id AND p.participant_id = a.participant_id
                   AND t.status = 'ACTIVE' AND p.status = 'ACTIVE'
                   AND a.last_seen_ts + a.idle_timeout_ns > ? AND a.absolute_expires_ts > ?
-                RETURNING a.token_hash, t.role <> 'VIEWER'""")) {
+                RETURNING a.token_hash, t.role <> 'VIEWER' AND t.trading_allowed""")) {
             s.setLong(1, now);
             s.setArray(2, c.createArrayOf("bytea", hashes));
             s.setLong(3, now);
@@ -343,20 +347,33 @@ final class AuthStore {
     }
 
     /** The live keys among {@code ids}, each with whether it may trade. */
-    static Map<String, Boolean> liveKeys(Connection c, Set<String> ids) throws SQLException {
+    static Map<String, Boolean> liveKeys(Connection c, Set<String> ids, long now) throws SQLException {
         Map<String, Boolean> live = new HashMap<>();
         try (PreparedStatement s = c.prepareStatement("""
-                SELECT k.key_id, k.scope_trade AND t.role <> 'VIEWER'
+                SELECT k.key_id, k.scope_trade AND t.role <> 'VIEWER' AND t.trading_allowed
                 FROM api_key k
                 JOIN trader t ON t.trader_id = k.trader_id
                 JOIN participant p ON p.participant_id = k.participant_id
-                WHERE k.key_id = ANY (?) AND k.revoked_ts IS NULL AND t.status = 'ACTIVE' AND p.status = 'ACTIVE'""")) {
+                WHERE k.key_id = ANY (?) AND k.revoked_ts IS NULL AND (k.expires_ts IS NULL OR k.expires_ts > ?)
+                  AND t.status = 'ACTIVE' AND p.status = 'ACTIVE'""")) {
             s.setArray(1, c.createArrayOf("varchar", ids.toArray()));
+            s.setLong(2, now);
             try (ResultSet r = s.executeQuery()) {
                 while (r.next()) live.put(r.getString(1), r.getBoolean(2));
             }
         }
         return live;
+    }
+
+    /** Notes that {@code ids} are in use now, each at most once per {@code interval} (F10). */
+    static void keysUsed(Connection c, Set<String> ids, long now, long interval) throws SQLException {
+        try (PreparedStatement s = c.prepareStatement("UPDATE api_key SET last_used_ts = ?"
+                + " WHERE key_id = ANY (?) AND (last_used_ts IS NULL OR last_used_ts <= ?)")) {
+            s.setLong(1, now);
+            s.setArray(2, c.createArrayOf("varchar", ids.toArray()));
+            s.setLong(3, now - interval);
+            s.executeUpdate();
+        }
     }
 
     private static void touch(Connection c, byte[] hash, long now) throws SQLException {
@@ -379,6 +396,37 @@ final class AuthStore {
         }
     }
 
+    /** Whether a trader's session may send orders: its role, and its trading right (V18). */
+    static boolean mayTrade(Connection c, long traderId) throws SQLException {
+        try (PreparedStatement s = c.prepareStatement(
+                "SELECT role <> 'VIEWER' AND trading_allowed FROM trader WHERE trader_id = ?")) {
+            s.setLong(1, traderId);
+            try (ResultSet r = s.executeQuery()) {
+                return r.next() && r.getBoolean(1);
+            }
+        }
+    }
+
+    /**
+     * Access requests that ran out become EXPIRED, and one that was not approved loses its personal data
+     * {@code keepNanos} after its decision (V18).
+     */
+    static void sweepRequests(Connection c, long now, long keepNanos) throws SQLException {
+        try (PreparedStatement s = c.prepareStatement("UPDATE access_request SET status = 'EXPIRED', decided_ts = ?"
+                + " WHERE status = 'PENDING' AND expires_ts <= ?")) {
+            s.setLong(1, now);
+            s.setLong(2, now);
+            s.executeUpdate();
+        }
+        try (PreparedStatement s = c.prepareStatement("UPDATE access_request SET firm_name = NULL, contact_name = NULL,"
+                + " email = NULL, country = NULL, intended_use = NULL, erased_ts = ?"
+                + " WHERE status IN ('REJECTED', 'EXPIRED') AND erased_ts IS NULL AND decided_ts <= ?")) {
+            s.setLong(1, now);
+            s.setLong(2, now - keepNanos);
+            s.executeUpdate();
+        }
+    }
+
     static int sweepSessions(Connection c, long now) throws SQLException {
         try (PreparedStatement s = c.prepareStatement(
                 "DELETE FROM auth_session WHERE absolute_expires_ts <= ? OR last_seen_ts + idle_timeout_ns <= ?")) {
@@ -398,10 +446,19 @@ final class AuthStore {
     }
 
     static Link link(Connection c, byte[] hash) throws SQLException {
+        return link(c, hash, " FOR UPDATE");
+    }
+
+    /** The link as it stands, not locked. */
+    static Link peekLink(Connection c, byte[] hash) throws SQLException {
+        return link(c, hash, "");
+    }
+
+    private static Link link(Connection c, byte[] hash, String lock) throws SQLException {
         try (PreparedStatement s = c.prepareStatement("""
                 SELECT coalesce(trader_id, 0), coalesce(admin_id, 0), purpose, expires_ts,
                        coalesce(first_step_ts, -1), coalesce(used_ts, -1)
-                FROM setup_link WHERE token_hash = ? FOR UPDATE""")) {
+                FROM setup_link WHERE token_hash = ?""" + lock)) {
             s.setBytes(1, hash);
             try (ResultSet r = s.executeQuery()) {
                 if (!r.next()) return null;
@@ -458,11 +515,12 @@ final class AuthStore {
     // ---------------------------------------------------------------- API keys
 
     static void insertApiKey(Connection c, String keyId, long participantId, long traderId, byte[] secretHash,
-                             String label, boolean trade, boolean read, long now, long adminId) throws SQLException {
+                             String label, boolean trade, boolean read, long now, long expires, long adminId)
+            throws SQLException {
         try (PreparedStatement s = c.prepareStatement("""
                 INSERT INTO api_key (key_id, participant_id, trader_id, secret_hash, label, scope_trade, scope_read,
-                                     created_ts, created_by_admin_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""")) {
+                                     created_ts, created_by_admin_id, expires_ts)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")) {
             s.setString(1, keyId);
             s.setLong(2, participantId);
             s.setLong(3, traderId);
@@ -472,23 +530,27 @@ final class AuthStore {
             s.setBoolean(7, read);
             s.setLong(8, now);
             nullableId(s, 9, adminId);
+            nullableId(s, 10, expires);
             s.executeUpdate();
         }
     }
 
-    /** A live key's row: not revoked, its trader and participant active. */
+    /** A live key's row: not revoked or expired, its trader and participant active. */
     record Key(byte[] secretHash, long participantId, long traderId, boolean trade, boolean read, long lastUsed) {
     }
 
-    static Key liveKey(Connection c, String keyId) throws SQLException {
+    static Key liveKey(Connection c, String keyId, long now) throws SQLException {
         try (PreparedStatement s = c.prepareStatement("""
-                SELECT k.secret_hash, k.participant_id, k.trader_id, k.scope_trade AND t.role <> 'VIEWER', k.scope_read,
+                SELECT k.secret_hash, k.participant_id, k.trader_id,
+                       k.scope_trade AND t.role <> 'VIEWER' AND t.trading_allowed, k.scope_read,
                        coalesce(k.last_used_ts, -1)
                 FROM api_key k
                 JOIN trader t ON t.trader_id = k.trader_id
                 JOIN participant p ON p.participant_id = k.participant_id
-                WHERE k.key_id = ? AND k.revoked_ts IS NULL AND t.status = 'ACTIVE' AND p.status = 'ACTIVE'""")) {
+                WHERE k.key_id = ? AND k.revoked_ts IS NULL AND (k.expires_ts IS NULL OR k.expires_ts > ?)
+                  AND t.status = 'ACTIVE' AND p.status = 'ACTIVE'""")) {
             s.setString(1, keyId);
+            s.setLong(2, now);
             try (ResultSet r = s.executeQuery()) {
                 if (!r.next()) return null;
                 return new Key(r.getBytes(1), r.getLong(2), r.getLong(3), r.getBoolean(4), r.getBoolean(5), r.getLong(6));

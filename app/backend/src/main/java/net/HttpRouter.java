@@ -7,6 +7,7 @@ import http.ApiHandler;
 import http.AuthHandler;
 import http.AuthRequest;
 import http.AuthResponse;
+import http.ManagementHandler;
 import http.UpgradeHandler;
 import http.ApiRequest;
 import http.ApiResponse;
@@ -44,6 +45,7 @@ import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.function.Consumer;
 
 /**
  * Routes plain HTTP on the WebSocket port (SRS 3.6, P15-7). Sits after the aggregator, so it sees
@@ -67,7 +69,10 @@ import java.util.concurrent.RejectedExecutionException;
  *       not one of its own is a 404, another method on a route a 405 with {@code Allow: GET}. With no
  *       handler (no database configured) all of {@code /api} is a 404, as {@code /health} is with no
  *       status.</li>
- *   <li>{@code /auth} and every path under it go to the {@link AuthHandler} (P24-2): the only place a POST is
+ *   <li>{@code /api/admin} and {@code /api/firm} and every path under them go to the {@link ManagementHandler}
+ *       (P24-7a), ahead of {@code /api}. Requests and answers are carried as for {@code /auth}, with the query
+ *       parameters besides. With no handler they are ordinary {@code /api} paths, and 404.</li>
+ *   <li>{@code /auth} and every path under it go to the {@link AuthHandler} (P24-2): with the management routes, the only place a POST is
  *       accepted. The request's method, path, {@code Origin}, {@code Content-Type}, cookies, body (up to 4 KiB;
  *       a larger one is not copied and is answered 413) and client key are copied, and the answer is written like
  *       an {@code /api} answer, with its {@code Set-Cookie} and {@code Allow} headers and {@code no-store}. With no
@@ -136,6 +141,8 @@ public final class HttpRouter extends SimpleChannelInboundHandler<FullHttpReques
     private final AuthHandler auth;
     /** Where an upgraded channel's identity is bound (P24-3); null when upgrades are not authenticated. */
     private final ChannelRegistry registry;
+    /** The admin and firm APIs (P24-7a); null when the server serves none. */
+    private final ManagementHandler management;
 
     /** True while an /api or /auth answer for this channel is outstanding; event loop only. */
     private boolean awaitingApi;
@@ -195,6 +202,15 @@ public final class HttpRouter extends SimpleChannelInboundHandler<FullHttpReques
     HttpRouter(String webSocketPath, VenueStatus status, ObjectMapper objectMapper, ApiHandler api,
                IgnitionSource ignition, AccessControl access, ChannelAccess channelAccess, ResendService resend,
                AuthHandler auth, ChannelRegistry registry) {
+        this(webSocketPath, status, objectMapper, api, ignition, access, channelAccess, resend, auth, registry, null);
+    }
+
+    /**
+     * @param management the admin and firm APIs (P24-7a); null means the server serves none, and they are 404
+     */
+    HttpRouter(String webSocketPath, VenueStatus status, ObjectMapper objectMapper, ApiHandler api,
+               IgnitionSource ignition, AccessControl access, ChannelAccess channelAccess, ResendService resend,
+               AuthHandler auth, ChannelRegistry registry, ManagementHandler management) {
         if (access != null && channelAccess == null) {
             throw new IllegalArgumentException("access control needs the channel's access state");
         }
@@ -208,6 +224,7 @@ public final class HttpRouter extends SimpleChannelInboundHandler<FullHttpReques
         this.resend = resend;
         this.auth = auth;
         this.registry = registry;
+        this.management = management;
     }
 
     @Override
@@ -257,12 +274,17 @@ public final class HttpRouter extends SimpleChannelInboundHandler<FullHttpReques
             ignition(ctx, req);
             return;
         }
+        if (management != null && management.owns(path)) {
+            Map<String, List<String>> parameters = new QueryStringDecoder(req.uri()).parameters();
+            deferred(ctx, req, path, (request, done) -> management.handle(request, parameters, done));
+            return;
+        }
         if (api != null && (API_PATH.equals(path) || path.startsWith(API_PATH + "/"))) {
             api(ctx, req, path);
             return;
         }
         if (auth != null && (AUTH_PATH.equals(path) || path.startsWith(AUTH_PATH + "/"))) {
-            auth(ctx, req, path);
+            deferred(ctx, req, path, auth::handle);
             return;
         }
         send(ctx, req, HttpResponseStatus.NOT_FOUND, NOT_FOUND, HttpUtil.isKeepAlive(req));
@@ -297,22 +319,24 @@ public final class HttpRouter extends SimpleChannelInboundHandler<FullHttpReques
                 req.headers().getAll(HttpHeaderNames.COOKIE), req.headers().get(HttpHeaderNames.AUTHORIZATION));
         req.retain();   // released by decided, or handed on to the handshaker there
         awaitingApi = true;
+        long asked = registry.prompts();
         UpgradeHandler.Decision now = auth.upgrades().handle(request, decision -> {
             try {
-                ctx.executor().execute(() -> decided(ctx, req, decision));
+                ctx.executor().execute(() -> decided(ctx, req, decision, asked));
             } catch (RejectedExecutionException e) {
                 // The event loop has shut down (server stop): the channel is gone with it.
             }
         });
         if (now != null) {
-            decided(ctx, req, now);
+            decided(ctx, req, now, asked);
         } else {
             ctx.channel().config().setAutoRead(false);   // nothing more is read until the decision is here
         }
     }
 
     /** On the event loop: the handshake for the decided identity, or the refusal. */
-    private void decided(ChannelHandlerContext ctx, FullHttpRequest req, UpgradeHandler.Decision decision) {
+    private void decided(ChannelHandlerContext ctx, FullHttpRequest req, UpgradeHandler.Decision decision,
+                         long asked) {
         awaitingApi = false;
         if (!ctx.channel().isActive()) {   // the client gave up meanwhile
             req.release();
@@ -328,7 +352,7 @@ public final class HttpRouter extends SimpleChannelInboundHandler<FullHttpReques
             return;
         }
         releaseHeld();   // nothing may follow an upgrade request before its answer
-        registry.bind(ctx.channel(), decision.identity());
+        registry.bind(ctx.channel(), decision.identity(), asked);
         ctx.fireChannelRead(req);
         ctx.channel().config().setAutoRead(true);
     }
@@ -437,12 +461,17 @@ public final class HttpRouter extends SimpleChannelInboundHandler<FullHttpReques
         finishDeferred(ctx, response, keepAlive);
     }
 
+    /** How a handler that answers now or later is called. */
+    private interface Deferred {
+        AuthResponse handle(AuthRequest request, Consumer<AuthResponse> done);
+    }
+
     /**
-     * The {@code /auth} routes (P24-2). The request is copied here, on the event loop; an answer given at once is
-     * written at once, and one from the auth executor comes back like an {@code /api} answer, holding what is
+     * The {@code /auth} routes (P24-2) and the management routes (P24-7a). The request is copied here, on the event loop; an answer given at once is
+     * written at once, and one from an executor comes back like an {@code /api} answer, holding what is
      * pipelined behind it.
      */
-    private void auth(ChannelHandlerContext ctx, FullHttpRequest req, String path) {
+    private void deferred(ChannelHandlerContext ctx, FullHttpRequest req, String path, Deferred handler) {
         boolean keepAlive = HttpUtil.isKeepAlive(req);
         HttpVersion version = req.protocolVersion();
         ByteBuf content = req.content();
@@ -458,7 +487,7 @@ public final class HttpRouter extends SimpleChannelInboundHandler<FullHttpReques
                 req.headers().get(HttpHeaderNames.CONTENT_TYPE), req.headers().getAll(HttpHeaderNames.COOKIE), body,
                 clientKey);
         awaitingApi = true;
-        AuthResponse now = auth.handle(request, answer -> {
+        AuthResponse now = handler.handle(request, answer -> {
             try {
                 ctx.executor().execute(() -> answerAuth(ctx, version, keepAlive, answer));
             } catch (RejectedExecutionException e) {
@@ -477,7 +506,7 @@ public final class HttpRouter extends SimpleChannelInboundHandler<FullHttpReques
                 ? isa.getAddress().getHostAddress() : "unknown";
     }
 
-    /** On the event loop: writes the /auth answer with its cookies, then handles what was held behind it. */
+    /** On the event loop: writes an /auth or management answer with its cookies, then handles what was held behind it. */
     private void answerAuth(ChannelHandlerContext ctx, HttpVersion version, boolean keepAlive, AuthResponse answer) {
         awaitingApi = false;
         if (!ctx.channel().isActive()) {
@@ -748,6 +777,16 @@ public final class HttpRouter extends SimpleChannelInboundHandler<FullHttpReques
             node.put("foreignOrigins", a.foreignOrigins());
             node.put("authenticatedChannels", a.authenticatedChannels());
             node.put("channelsClosed", a.channelsClosed());
+        }
+
+        // The admin and firm APIs (P24-7a): how many requests were refused, limited or turned away, and no more.
+        if (management != null) {
+            ManagementHandler.Counts counts = management.counts();
+            ObjectNode node = body.putObject("management");
+            node.put("refused", counts.refused());
+            node.put("refusedNotAudited", counts.refusedNotAudited());
+            node.put("rateLimited", counts.rateLimited());
+            node.put("busy", counts.busy());
         }
 
         // The public access limits (P16-9): counters kept on this worker thread, read here on it.
