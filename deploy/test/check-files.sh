@@ -360,6 +360,12 @@ STUB
   eq "hint: an image of clearing 1 needs none" "$(credo_rollback_hint "$h6" eeeeeeeeeeee 17 3 2 1 1 4)" "deploy/deploy.sh --tag eeeeeeeeeeee"
   h3="$h"; h="$h6"; export STUB_JOURNAL=2 STUB_OWNERSHIP=1
   # The stub's labels say flyway 15, so every attempt below is also below V17: --force is needed in any case.
+  # The deploy's own report (DEPLOYED and a failed /health) reads the count once for both the hint and the warning:
+  # a warning without it says the ledger cannot be read while the hint beside it was built from a count.
+  eq "every rollback report gives the warning the count the hint used" \
+     "$(grep -c 'rollback_warning "$previous" "$ledger"$' deploy/credo-server.sh) $(grep -cE 'rollback_warning "[$](previous|tag)"$' deploy/credo-server.sh)" "2 0"
+  eq "every rollback_cmd call passes the ledger count" \
+     "$(grep -cE 'rollback_cmd "[$]previous" "[$]ledger"' deploy/credo-server.sh) $(grep -cE 'rollback_cmd "[$][a-z]+"[)]' deploy/credo-server.sh)" "2 0"
   eq "rollback below clearing, empty ledger: refused without --force" "$(STUB_LEDGER=0 attempt false)" "refused warned-ledger"
   eq "rollback below clearing, empty ledger: --force goes ahead with the warning" "$(STUB_LEDGER=0 attempt false --force)" " forced warned-ledger"
   eq "rollback below clearing, entries: --force alone is refused" "$(STUB_LEDGER=2 attempt false --force)" "refused warned-ledger says-ledger"

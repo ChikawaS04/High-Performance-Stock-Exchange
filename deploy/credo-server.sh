@@ -99,11 +99,24 @@ ledger_admin_count() {
     echo "$out"
 }
 
+# The ledger count a rollback to tag $1 would be judged by: 0 when the tag is not below clearing 1, else the count,
+# or "unknown" when it cannot be read. Read once and given to both rollback_cmd and rollback_warning, so the hint
+# and the warning cannot disagree.
+rollback_ledger() {
+    local count
+    if credo_below_clearing "$HISTORY" "$(image_label "$1" credo.clearing)"; then
+        count=$(ledger_admin_count) || count=unknown
+        echo "$count"
+    else
+        echo 0
+    fi
+}
+
 # The rollback command for a tag, with --force when the tag is below the compatibility floor (credo-lib.sh).
+# $2 is the ledger count from rollback_ledger.
 rollback_cmd() {
-    local clearing count=0
+    local clearing count="$2"
     clearing=$(image_label "$1" credo.clearing)
-    if credo_below_clearing "$HISTORY" "$clearing"; then count=$(ledger_admin_count) || count=unknown; fi
     credo_rollback_hint "$HISTORY" "$1" "$(image_label "$1" credo.flyway)" "$(image_label "$1" credo.snapshot)" \
         "$(image_label "$1" credo.journal)" "$(image_label "$1" credo.ownership)" "$clearing" "$count"
 }
@@ -232,7 +245,7 @@ prune() {   # current previous
 # --- deploy -----------------------------------------------------------------------------------------------
 
 cmd_deploy() {
-    local tag="" stage="" rollback=0 force=0 reassign=0 ignore_ledger=0 bound=600
+    local tag="" stage="" rollback=0 force=0 reassign=0 ignore_ledger=0 bound=600 ledger=""
     while [ "$#" -gt 0 ]; do
         case "$1" in
             --tag) tag="$2"; shift 2 ;;
@@ -379,8 +392,9 @@ cmd_deploy() {
         say "the static site still points at $(readlink "$CREDO_WEB_DIR/current" 2>/dev/null || echo nothing)"
         say "credo.env names $tag. Nothing was rolled back."
         if [ -n "$previous" ]; then
-            say "to roll back:  $(rollback_cmd "$previous")"
-            rollback_warning "$previous"
+            ledger=$(rollback_ledger "$previous")
+            say "to roll back:  $(rollback_cmd "$previous" "$ledger")"
+            rollback_warning "$previous" "$ledger"
         else
             say "no tag other than $tag is recorded ok, so there is nothing to roll back to: fix the cause and deploy again"
         fi
@@ -400,8 +414,9 @@ cmd_deploy() {
     echo
     say "DEPLOYED $tag"
     if [ -n "$previous" ]; then
-        say "previous tag: $previous (roll back with: $(rollback_cmd "$previous"))"
-        rollback_warning "$previous"
+        ledger=$(rollback_ledger "$previous")
+        say "previous tag: $previous (roll back with: $(rollback_cmd "$previous" "$ledger"))"
+        rollback_warning "$previous" "$ledger"
     else
         say "previous tag: none (no tag other than $tag is recorded ok)"
     fi
