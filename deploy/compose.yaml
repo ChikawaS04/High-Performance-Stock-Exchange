@@ -161,7 +161,8 @@ services:
   #       -v /srv/credo/bootstrap:/out admin-bootstrap --email <email> --out /out/admin-setup-link
   admin-bootstrap:
     image: credo-exchange:${IMAGE_TAG:?set IMAGE_TAG in credo.env}
-    command: ["admin-bootstrap"]
+    # An entrypoint, not a command: `run` puts its arguments in place of the command, and the mode must survive.
+    entrypoint: ["/app/entrypoint.sh", "admin-bootstrap"]
     profiles: ["tools"]
     restart: "no"
     mem_limit: 512m
