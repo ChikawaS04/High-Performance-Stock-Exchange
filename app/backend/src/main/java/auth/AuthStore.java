@@ -322,7 +322,8 @@ final class AuthStore {
     }
 
     /** The live trader sessions among {@code ids} (hex hashes), idle time refreshed, each with whether it may trade. */
-    static Map<String, Boolean> refreshSessions(Connection c, Set<String> ids, long now) throws SQLException {
+    static Map<String, Boolean> refreshSessions(Connection c, Set<String> ids, long now, Set<String> firmAdmins)
+            throws SQLException {
         byte[][] hashes = new byte[ids.size()][];
         int i = 0;
         for (String id : ids) hashes[i++] = HexFormat.of().parseHex(id);
@@ -334,13 +335,17 @@ final class AuthStore {
                   AND t.trader_id = a.trader_id AND p.participant_id = a.participant_id
                   AND t.status = 'ACTIVE' AND p.status = 'ACTIVE'
                   AND a.last_seen_ts + a.idle_timeout_ns > ? AND a.absolute_expires_ts > ?
-                RETURNING a.token_hash, t.role <> 'VIEWER' AND t.trading_allowed""")) {
+                RETURNING a.token_hash, t.role <> 'VIEWER' AND t.trading_allowed, t.role = 'FIRM_ADMIN'""")) {
             s.setLong(1, now);
             s.setArray(2, c.createArrayOf("bytea", hashes));
             s.setLong(3, now);
             s.setLong(4, now);
             try (ResultSet r = s.executeQuery()) {
-                while (r.next()) live.put(HexFormat.of().formatHex(r.getBytes(1)), r.getBoolean(2));
+                while (r.next()) {
+                    String id = HexFormat.of().formatHex(r.getBytes(1));
+                    live.put(id, r.getBoolean(2));
+                    if (r.getBoolean(3)) firmAdmins.add(id);
+                }
             }
         }
         return live;

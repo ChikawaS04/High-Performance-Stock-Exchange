@@ -62,6 +62,8 @@ public final class Clearing implements ClearingStatus, AutoCloseable {
     private final LongSupplier sessionWord;
     private final LongSupplier epochNanos;
     private final ClearingTiming timing;
+    /** What the demo is reset to at each close; null leaves it alone. */
+    private final DemoReset demo;
     private final Thread thread;
 
     private volatile boolean stopping;
@@ -85,6 +87,13 @@ public final class Clearing implements ClearingStatus, AutoCloseable {
      */
     public Clearing(ConnectionSource connections, ReporterStatus reporter, LongSupplier sessionWord,
                     LongSupplier epochNanos, ClearingTiming timing) {
+        this(connections, reporter, sessionWord, epochNanos, timing, null);
+    }
+
+    /** @param demo what CREDO Demo's account is reset to at each close (P24-7a-2), or null to leave it alone */
+    public Clearing(ConnectionSource connections, ReporterStatus reporter, LongSupplier sessionWord,
+                    LongSupplier epochNanos, ClearingTiming timing, DemoReset demo) {
+        this.demo = demo;
         this.connections = connections;
         this.reporter = reporter;
         this.sessionWord = sessionWord;
@@ -98,7 +107,8 @@ public final class Clearing implements ClearingStatus, AutoCloseable {
     public static Clearing forVenue(ExchangeConfig config, VenueStatus venue, ReporterStatus reporter,
                                     LongSupplier epochNanos) {
         Database database = Database.from(config);
-        return new Clearing(database::connect, reporter, venue::session, epochNanos, ClearingTiming.PRODUCTION);
+        return new Clearing(database::connect, reporter, venue::session, epochNanos, ClearingTiming.PRODUCTION,
+                config.demoReset());
     }
 
     public void start() {
@@ -213,12 +223,17 @@ public final class Clearing implements ClearingStatus, AutoCloseable {
         List<Integer> pending = ClearingStore.pendingDates(connection);
         for (int date : pending) {
             if (stopping) return;
-            ClearingStore.Attempt attempt = ClearingStore.clear(connection, date, epochNanos, timing.ledgerLockTimeoutMs());
+            ClearingStore.Attempt attempt = ClearingStore.clear(connection, date, epochNanos, timing.ledgerLockTimeoutMs(),
+                    demo);
             switch (attempt.kind()) {
                 case COMPLETED -> {
                     ClearingResult r = attempt.result();
                     log.info("Cleared business date {}: {} fill(s), volume {}, {} obligation(s); balances and positions"
-                            + " rolled to {}", date, r.fillCount(), r.volume(), r.obligations().size(), r.nextBusinessDate());
+                            + " rolled to {}; ledger lock waited {} ms, then held: checks {} ms, fills {} ms, openings"
+                            + " {} ms, writes {} ms, commit {} ms", date, r.fillCount(), r.volume(),
+                            r.obligations().size(), r.nextBusinessDate(), attempt.phases().lock(),
+                            attempt.phases().checks(), attempt.phases().fills(), attempt.phases().roll(),
+                            attempt.phases().writes(), attempt.phases().commit());
                     lastClearedDate = date;
                     Runnable hook = onRunComplete;
                     if (hook != null) hook.run();

@@ -14,6 +14,8 @@ final class Reservation {
     /** A recovered buy peg that no reference has priced yet (P24-6): it holds no cash until one does. */
     boolean unpriced;
     long remaining;
+    /** The stage has published a CANCEL for it (P24-7a-2), so it does not publish another. */
+    boolean cancelSent;
     /** The next in the in-flight queue or the free list. */
     Reservation next;
 }

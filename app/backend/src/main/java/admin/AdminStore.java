@@ -4,7 +4,9 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -109,6 +111,46 @@ final class AdminStore {
                 return r.next();
             }
         }
+    }
+
+    static void setParticipantStatus(Connection c, long id, String status) throws SQLException {
+        set(c, "UPDATE participant SET status = ? WHERE participant_id = ?", status, id);
+    }
+
+    /** CREDO Demo's id, or -1 without one. */
+    static long demoParticipant(Connection c) throws SQLException {
+        return queryLong(c, "SELECT coalesce(max(participant_id), -1) FROM participant WHERE is_demo");
+    }
+
+    /** Every trader of a participant, locked in id order. */
+    static List<Trader> lockTraders(Connection c, long participantId) throws SQLException {
+        List<Trader> out = new ArrayList<>();
+        for (long id : ids(c, participantId)) out.add(lockTrader(c, id));
+        return out;
+    }
+
+    private static List<Long> ids(Connection c, long participantId) throws SQLException {
+        List<Long> out = new ArrayList<>();
+        try (PreparedStatement s = c.prepareStatement(
+                "SELECT trader_id FROM trader WHERE participant_id = ? ORDER BY trader_id")) {
+            s.setLong(1, participantId);
+            try (ResultSet r = s.executeQuery()) {
+                while (r.next()) out.add(r.getLong(1));
+            }
+        }
+        return out;
+    }
+
+    static List<String> unrevokedKeys(Connection c, long participantId) throws SQLException {
+        List<String> out = new ArrayList<>();
+        try (PreparedStatement s = c.prepareStatement(
+                "SELECT key_id FROM api_key WHERE participant_id = ? AND revoked_ts IS NULL ORDER BY key_id")) {
+            s.setLong(1, participantId);
+            try (ResultSet r = s.executeQuery()) {
+                while (r.next()) out.add(r.getString(1));
+            }
+        }
+        return out;
     }
 
     static boolean nameInUse(Connection c, String name) throws SQLException {

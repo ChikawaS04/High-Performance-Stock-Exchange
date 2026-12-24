@@ -72,7 +72,7 @@ final class RiskChecks {
                     && exposure.position + exposure.openBuyQuantity + quantity > limits.maxPosition()) {
                 return RiskReason.POSITION_LIMIT;
             }
-        } else if (quantity > exposure.position - exposure.openSellQuantity) {
+        } else if (quantity > exposure.freePosition()) {
             return RiskReason.INSUFFICIENT_POSITION;
         }
         return null;

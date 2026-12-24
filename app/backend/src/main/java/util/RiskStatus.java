@@ -27,6 +27,14 @@ public interface RiskStatus {
      */
     String reason();
 
+    /**
+     * The halts of participants that are not ACTIVE, sent before the port binds (P24-7a-2): SENT, or PENDING while the
+     * database has not answered, when an order such a participant left resting could still fill. Null without a database.
+     */
+    default String startHalts() {
+        return null;
+    }
+
     /** When the accounts were last read, epoch nanos; -1 before the first time. */
     long loadedTs();
 

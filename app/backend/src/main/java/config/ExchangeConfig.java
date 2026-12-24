@@ -12,8 +12,10 @@ import java.util.Map;
 import java.util.regex.Pattern;
 
 import auth.AuthSettings;
+import clearing.DemoReset;
 import event.BookSnapshotEvent;
 import io.netty.util.NetUtil;
+import model.Prices;
 
 /**
  * Every setting of the exchange process (D9), read once at startup from environment
@@ -85,6 +87,9 @@ public final class ExchangeConfig {
     public static final String RESEND_PUBLIC_MAX_EVENTS      = "RESEND_PUBLIC_MAX_EVENTS";
     /** BOOK depth (P22-5, D6): levels per side each snapshot slot holds and every BOOK frame carries at most. */
     public static final String BOOK_DEPTH_LEVELS             = "BOOK_DEPTH_LEVELS";
+    /** CREDO Demo's start values (P24-7a-2): whole dollars, and shares of the session symbol. */
+    public static final String DEMO_START_CASH           = "DEMO_START_CASH";
+    public static final String DEMO_START_POSITION       = "DEMO_START_POSITION";
     // Authentication (P24-2). Durations in milliseconds. Every key blank means its default.
     public static final String AUTH_ENFORCED             = "AUTH_ENFORCED";
     public static final String AUTH_ALLOWED_ORIGINS      = "AUTH_ALLOWED_ORIGINS";
@@ -281,6 +286,7 @@ public final class ExchangeConfig {
     private final int     resendPublicMaxEvents;
     private final int     bookDepthLevels;
     private final AuthSettings authSettings;
+    private final DemoReset demoReset;
 
     private ExchangeConfig(Map<String, String> env) {
         this.port                 = intValue(env, EXCHANGE_PORT, DEFAULT_PORT, 1, 65_535);
@@ -347,6 +353,7 @@ public final class ExchangeConfig {
         this.bookDepthLevels      = intValue(env, BOOK_DEPTH_LEVELS, DEFAULT_BOOK_DEPTH_LEVELS,
                 MIN_BOOK_DEPTH_LEVELS, MAX_BOOK_DEPTH_LEVELS);
         this.authSettings = authValue(env);
+        this.demoReset = demoValue(env);
         for (String address : wsExemptAddresses) {
             if (wsTrustedProxies.contains(address)) {
                 // A connection from the trusted proxy carries any client's traffic: exempting it would exempt everyone.
@@ -562,6 +569,12 @@ public final class ExchangeConfig {
 
     /** The {@code AUTH_*} settings (P24-2); holds no secret. */
     public AuthSettings authSettings() { return authSettings; }
+
+    /**
+     * What CREDO Demo's account is reset to (P24-7a-2), or null while sign-in is not enforced: nothing of the demo's is
+     * then written or cancelled.
+     */
+    public DemoReset demoReset() { return demoReset; }
 
     @Override
     public String toString() {
@@ -785,6 +798,16 @@ public final class ExchangeConfig {
                 intValue(env, AUTH_PUBLIC_BURST, d.publicBurst(), 1, 1_000_000),
                 intValue(env, AUTH_LOCKOUT_FAILURES, d.lockoutFailures(), 1, 1_000),
                 msValue(env, AUTH_LOCKOUT_MS, d.lockoutNanos(), day));
+    }
+
+    /** Validated whether or not it is used, so a bad value never waits for the day sign-in is enforced. */
+    private DemoReset demoValue(Map<String, String> env) {
+        long dollars = longValue(env, DEMO_START_CASH, 1_000_000L, 0L);
+        if (dollars > 100_000_000L) {
+            throw new IllegalArgumentException(DEMO_START_CASH + " must be at most 100000000 (whole dollars): " + dollars);
+        }
+        int shares = intValue(env, DEMO_START_POSITION, 200, 0, 1_000_000);
+        return authSettings.enforced() ? new DemoReset(dollars * Prices.SCALE, sessionSymbol, shares) : null;
     }
 
     /** A duration key in milliseconds, from 1 ms to {@code maxMs}, returned in nanoseconds. */

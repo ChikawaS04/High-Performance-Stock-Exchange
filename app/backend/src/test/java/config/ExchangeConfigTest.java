@@ -493,6 +493,23 @@ class ExchangeConfigTest {
         assertTrue(shown.contains("authAllowedOrigins=[https://davidsexchange.com]"), shown);
     }
 
+    /** P24-7a-2: checked in every case, and there only while sign-in is enforced. */
+    @Test
+    void theDemosStartValues() {
+        assertNull(ExchangeConfig.from(Map.of()).demoReset());
+        assertNull(ExchangeConfig.from(Map.of("DEMO_START_CASH", "5")).demoReset());
+        assertEquals(new clearing.DemoReset(10_000_000_000L, "ASML", 200L),
+                ExchangeConfig.from(Map.of("AUTH_ENFORCED", "true", "DEMO_START_CASH", "", "DEMO_START_POSITION", " ")).demoReset());
+        assertEquals(new clearing.DemoReset(0L, "ASML", 0L),
+                ExchangeConfig.from(Map.of("AUTH_ENFORCED", "true", "DEMO_START_CASH", "0", "DEMO_START_POSITION", "0")).demoReset());
+        assertEquals(new clearing.DemoReset(1_000_000_000_000L, "ASML", 1_000_000L), ExchangeConfig.from(Map.of("AUTH_ENFORCED",
+                "true", "DEMO_START_CASH", "100000000", "DEMO_START_POSITION", "1000000")).demoReset());
+        for (String bad : new String[]{"-1", "100000001", "1.5", "lots"}) assertRejected(Map.of("DEMO_START_CASH", bad), "DEMO_START_CASH");
+        for (String bad : new String[]{"-1", "1000001", "1.5", "lots"}) {
+            assertRejected(Map.of("DEMO_START_POSITION", bad), "DEMO_START_POSITION");
+        }
+    }
+
     private static void assertRejected(Map<String, String> env, String variable) {
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> ExchangeConfig.from(env));
         assertTrue(e.getMessage().contains(variable), e.getMessage());

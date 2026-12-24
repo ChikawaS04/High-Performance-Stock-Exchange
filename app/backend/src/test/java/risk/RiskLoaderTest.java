@@ -306,7 +306,7 @@ class RiskLoaderTest {
         start();
         down.set(true);
         TestDatabase.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database()"
-                + " AND pid <> pg_backend_pid()");
+                + " AND pid <> pg_backend_pid() AND usename = current_user");
         loader.refresh();
         await("STALE", () -> "STALE".equals(stage.state()));
         assertWallet(5L, 0L);

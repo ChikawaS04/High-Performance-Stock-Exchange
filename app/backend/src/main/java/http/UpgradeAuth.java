@@ -8,7 +8,6 @@ import org.slf4j.LoggerFactory;
 
 import java.sql.SQLException;
 import java.util.HashSet;
-import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
 
@@ -100,7 +99,7 @@ final class UpgradeAuth implements UpgradeHandler {
         return submit(c -> {
             AuthService.ChannelSession s = service.channelSession(c, token);
             return s == null ? Identity.PUBLIC : new Identity(s.participantId(), s.traderId(), s.mayTrade(),
-                    new Credential(false, s.sessionId()), s.absoluteExpiresTs());
+                    s.firmAdmin(), new Credential(false, s.sessionId()), s.absoluteExpiresTs());
         }, done);
     }
 
@@ -175,10 +174,11 @@ final class UpgradeAuth implements UpgradeHandler {
         AuthService.Live live = connection.run(c -> service.refreshLive(c, sessions, keys));
         Set<Claim> ended = new HashSet<>();
         for (Claim claim : claims) {
-            Map<String, Boolean> of = claim.credential().apiKey() ? live.keys() : live.sessions();
-            Boolean mayTrade = of.get(claim.credential().id());
+            String id = claim.credential().id();
+            Boolean mayTrade = (claim.credential().apiKey() ? live.keys() : live.sessions()).get(id);
+            boolean firmAdmin = !claim.credential().apiKey() && live.firmAdmins().contains(id);
             // A changed right ends the channel too: the client reconnects and is bound to what it may do now.
-            if (mayTrade == null || mayTrade != claim.mayTrade()) ended.add(claim);
+            if (mayTrade == null || mayTrade != claim.mayTrade() || firmAdmin != claim.firmAdmin()) ended.add(claim);
         }
         return ended;
     }

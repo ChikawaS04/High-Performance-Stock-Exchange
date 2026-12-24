@@ -731,6 +731,8 @@ public final class HttpRouter extends SimpleChannelInboundHandler<FullHttpReques
             } else {
                 node.put("reason", risk.reason());
             }
+            // P24-7a-2: whether the participants that are not active have been halted since the start.
+            node.put("startHalts", risk.startHalts());
             putNullable(node, "loadedTs", risk.loadedTs());
             node.put("checked", risk.checked());
             ObjectNode refusals = node.putObject("refused");
@@ -787,6 +789,7 @@ public final class HttpRouter extends SimpleChannelInboundHandler<FullHttpReques
             node.put("refusedNotAudited", counts.refusedNotAudited());
             node.put("rateLimited", counts.rateLimited());
             node.put("busy", counts.busy());
+            node.put("fixCopiesDropped", registry == null ? 0L : registry.copiesDropped());
         }
 
         // The public access limits (P16-9): counters kept on this worker thread, read here on it.

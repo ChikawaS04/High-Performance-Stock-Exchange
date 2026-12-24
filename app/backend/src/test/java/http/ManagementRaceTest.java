@@ -142,7 +142,7 @@ class ManagementRaceTest {
         try (Connection open = TestDatabase.database().connect();
              Connection reporter = TestDatabase.database().connect(); Statement r = reporter.createStatement()) {
             open.setAutoCommit(false);
-            new admin.AdminService(f.service.settings(), new admin.Funding(() -> DAY)).disable(
+            new admin.AdminService(f.service.settings(), () -> DAY).disable(
                     new admin.Tx(open, admin.Actor.admin(f.adminId, "test"), f.now), id);   // done, not committed
             r.execute("SET lock_timeout = 1000");
             r.execute("INSERT INTO orders (inbound_seq, order_id, participant_id, trader_id, business_date, symbol, side,"

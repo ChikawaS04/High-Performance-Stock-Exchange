@@ -6,6 +6,7 @@ import journal.JournaledPipeline;
 import net.WebSocketServer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import risk.StageSync;
 
 import java.time.Clock;
 import java.util.concurrent.TimeUnit;
@@ -18,6 +19,8 @@ import java.util.concurrent.locks.LockSupport;
  * <ol>
  *   <li>{@link JournaledPipeline#start()}: consumers, recovery replay on the engine thread, then
  *       the sequencer;</li>
+ *   <li>{@link StageSync#start()}, with a database (P24-7a-2): participants that are not active are halted and their
+ *       recovered orders cancelled, bounded, before any command can be accepted;</li>
  *   <li>{@link WebSocketServer#open()}: the event loops exist, nothing is bound;</li>
  *   <li>{@link SessionController#startup()} with the worker event loop as the gateway's thread, so
  *       every session command is published by the inbound ring's only producer thread (D15), and
@@ -55,9 +58,17 @@ public final class VenueStartup {
     public static SessionController start(ExchangeConfig config, JournaledPipeline pipeline, WebSocketServer server,
                                           OrderGateway gateway, Clock clock, ReferenceSource source)
             throws InterruptedException {
+        return start(config, pipeline, server, gateway, clock, source, null);
+    }
+
+    /** @param halts sends the start-up halts; null without a database. The caller closes it. */
+    public static SessionController start(ExchangeConfig config, JournaledPipeline pipeline, WebSocketServer server,
+                                          OrderGateway gateway, Clock clock, ReferenceSource source, StageSync halts)
+            throws InterruptedException {
         boolean started = false;
         try {
             pipeline.start();
+            if (halts != null) halts.start();
             server.open();
             SessionController controller = SessionController.fromConfig(config, source, clock, gateway,
                     server.gatewayExecutor(), pipeline);

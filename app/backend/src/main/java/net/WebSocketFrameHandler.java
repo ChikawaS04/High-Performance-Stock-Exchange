@@ -97,6 +97,9 @@ public class WebSocketFrameHandler extends SimpleChannelInboundHandler<WebSocket
     /** The server's budget of refusal log lines (P24-5). */
     private final RefusalLog refusalLog;
 
+    /** Where a firm's admins are found for a copy of its FIX (P24-7a-2); null without sign-in. */
+    private final ChannelRegistry registry;
+
     /** This channel's answer to a NEW the risk stage refuses (P24-5); made once, at the first order. */
     private RefusalReply riskRefusal;
 
@@ -148,6 +151,20 @@ public class WebSocketFrameHandler extends SimpleChannelInboundHandler<WebSocket
                           L3Requests l3,
                           Identity unbound,
                           RefusalLog refusalLog) {
+        this(channelGroup, gateway, objectMapper, clock, bookCache, resend, l3, unbound, refusalLog, null);
+    }
+
+    WebSocketFrameHandler(ChannelGroup channelGroup,
+                          OrderGateway gateway,
+                          ObjectMapper objectMapper,
+                          LongSupplier clock,
+                          BookFrameCache bookCache,
+                          ResendService resend,
+                          L3Requests l3,
+                          Identity unbound,
+                          RefusalLog refusalLog,
+                          ChannelRegistry registry) {
+        this.registry = registry;
         this.unbound = unbound;
         this.refusalLog = refusalLog;
         this.channelGroup = channelGroup;
@@ -311,7 +328,7 @@ public class WebSocketFrameHandler extends SimpleChannelInboundHandler<WebSocket
 
             OrderGateway.FrameOutcome outcome = gateway.onFrame(fix, identity.participantId(), identity.traderId(),
                     riskRefusal(channel));
-            echoRawFix(channel, fix);
+            echoRawFix(channel, identity, fix);
             if (outcome == OrderGateway.FrameOutcome.REFUSED) {
                 // P16-8: the hard stop refused this NEW before sequencing. Only its sender is told, with an
                 // EXEC ORDER_REJECTED that carries no seq: it is not a venue event and is never recorded.
@@ -384,18 +401,40 @@ public class WebSocketFrameHandler extends SimpleChannelInboundHandler<WebSocket
      * accepted, and logging it as a malformed inbound order would be actively misleading.
      * Serialization allocation is fine at this boundary (§5.1).
      */
-    private void echoRawFix(Channel channel, byte[] fix) {
+    private void echoRawFix(Channel channel, Identity identity, byte[] fix) {
         try {
-            ObjectNode frame = objectMapper.createObjectNode();
-            frame.put("type", "FIX");
-            frame.put("direction", "INBOUND");
-            frame.put("raw", new String(fix, StandardCharsets.ISO_8859_1));
-            frame.put("seqNum", ++fixSeqNum);
-            frame.put("timestamp", clock.getAsLong());
-            channel.writeAndFlush(new TextWebSocketFrame(objectMapper.writeValueAsString(frame)));
+            String raw = new String(fix, StandardCharsets.ISO_8859_1);
+            long timestamp = clock.getAsLong();
+            channel.writeAndFlush(new TextWebSocketFrame(objectMapper.writeValueAsString(fixFrame(raw, timestamp))));
+            if (registry != null) registry.copyFix(channel, identity, raw, timestamp);
         } catch (Exception e) {
             log.warn("Failed to echo raw inbound FIX: {}", e.toString());
         }
+    }
+
+    private ObjectNode fixFrame(String raw, long timestamp) {
+        ObjectNode frame = objectMapper.createObjectNode();
+        frame.put("type", "FIX");
+        frame.put("direction", "INBOUND");
+        frame.put("raw", raw);
+        frame.put("seqNum", ++fixSeqNum);
+        frame.put("timestamp", timestamp);
+        return frame;
+    }
+
+    /**
+     * Another channel's packet, for the firm admin on this one (P24-7a-2): the same frame, numbered in this channel's
+     * own count, with the trader who sent it. @return false when the channel is not taking its data and got nothing
+     */
+    boolean fixCopy(Channel channel, String raw, long traderId, long timestamp) {
+        ObjectNode frame = fixFrame(raw, timestamp);   // counted even when it is dropped, so the gap shows
+        if (!channel.isWritable()) return false;
+        try {
+            channel.writeAndFlush(new TextWebSocketFrame(objectMapper.writeValueAsString(frame.put("traderId", traderId))));
+        } catch (Exception e) {
+            log.warn("Failed to copy raw inbound FIX to a firm admin: {}", e.toString());
+        }
+        return true;
     }
 
     private static Side mapSide(String s) {

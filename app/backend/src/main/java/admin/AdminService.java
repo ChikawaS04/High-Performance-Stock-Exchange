@@ -3,9 +3,17 @@ package admin;
 import auth.AuthService;
 import auth.AuthSettings;
 import auth.LoginSteps;
+import clearing.DemoReset;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import risk.LiveValues;
+import risk.RiskDesk;
 
 import java.sql.SQLException;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.function.LongSupplier;
 
 /**
  * What a venue admin does (P24-7a, D2, D5, D11). Each method is one action inside the caller's transaction, audited
@@ -27,10 +35,30 @@ public final class AdminService {
 
     private final AuthSettings settings;
     private final Funding funding;
+    private final LongSupplier sessionWord;
+    private volatile RiskDesk desk;
+    private volatile DemoReset demoStart;
 
-    public AdminService(AuthSettings settings, Funding funding) {
+    public AdminService(AuthSettings settings, LongSupplier sessionWord) {
         this.settings = settings;
-        this.funding = funding;
+        this.funding = new Funding(sessionWord);
+        this.sessionWord = sessionWord;
+    }
+
+    /**
+     * How the actions that need it ask the risk stage (P24-7a-2). Before the first request.
+     *
+     * @param demoStart what "Reset demo now" brings the demo to; null while sign-in is not enforced
+     */
+    public void riskDesk(RiskDesk desk, DemoReset demoStart) {
+        this.desk = desk;
+        this.demoStart = demoStart;
+    }
+
+    private RiskDesk desk() {
+        RiskDesk d = desk;
+        if (d == null) throw new IllegalStateException("The management routes were given no risk stage");
+        return d;
     }
 
     // ------------------------------------------------------------------ requests and participants
@@ -92,7 +120,7 @@ public final class AdminService {
         if (limits != null) writeLimits(tx, id, limits);
         out.set("limits", LimitRules.effective(tx.c, id));
         if (deposit != null) {
-            out.set("deposit", funding.deposit(tx, AdminStore.participant(tx.c, id), deposit).json());
+            out.set("deposit", funding.enter(tx, AdminStore.participant(tx.c, id), deposit, null).json());
         }
         return out;
     }
@@ -209,9 +237,155 @@ public final class AdminService {
     }
 
     public Funding.Entry deposit(Tx tx, long participantId, Funding.Deposit deposit) throws SQLException {
+        if (deposit.withdrawal()) tx.named("LEDGER_WITHDRAWAL");
         AdminStore.Participant p = lockParticipant(tx, participantId);
         hasLedger(p);
-        return funding.deposit(tx, p, deposit);
+        return funding.enter(tx, p, deposit, deposit.withdrawal() ? desk() : null);
+    }
+
+    // ------------------------------------------------------------------ suspension, closing and the demo (P24-7a-2)
+
+    /** Why a participant is suspended or closed: a fixed list, because the audit never holds typed text. */
+    public static final Set<String> REASONS = Set.of("REQUESTED", "RISK", "MISCONDUCT", "OPERATIONS", "OTHER");
+
+    /**
+     * No new session, link or order of the participant from the commit on; its open orders are cancelled right after.
+     * Asked again it halts again, for a halt whose answer did not come, with an audit row of its own name, so that row
+     * is never taken for a change of status. The demo may be suspended, the house not.
+     */
+    public ObjectNode suspend(Tx tx, long participantId, String reason) throws SQLException {
+        AdminStore.Participant p = lockParticipant(tx, participantId);
+        if (p.internal()) throw Refused.conflict("NOT_ALLOWED");
+        ObjectNode out = status("SUSPENDED").put("participantId", participantId);
+        if ("SUSPENDED".equals(p.status())) {
+            Audit.done(tx, "PARTICIPANT_HALT_REPEATED", "participant", participantId, status("SUSPENDED"),
+                    status("SUSPENDED").put("reason", reason));
+            tellStage(tx, participantId, RiskDesk.statusVersion(tx.c, participantId), true);
+            return out.put("sessionsEnded", 0).put("repeated", true);
+        }
+        if (!p.active()) throw Refused.conflict("NOT_ACTIVE");
+        AdminStore.setParticipantStatus(tx.c, participantId, "SUSPENDED");
+        int ended = 0;
+        for (AdminStore.Trader t : AdminStore.lockTraders(tx.c, participantId)) {
+            ended += LoginSteps.endAccess(tx.c, t.id(), tx.now);
+        }
+        long version = Audit.done(tx, "PARTICIPANT_SUSPENDED", "participant", participantId, status("ACTIVE"),
+                status("SUSPENDED").put("reason", reason));
+        tellStage(tx, participantId, version, true);
+        return out.put("sessionsEnded", ended).put("repeated", false);
+    }
+
+    /** Its people sign in again; nothing that was cancelled comes back. */
+    public ObjectNode reactivate(Tx tx, long participantId) throws SQLException {
+        AdminStore.Participant p = lockParticipant(tx, participantId);
+        if (p.internal()) throw Refused.conflict("NOT_ALLOWED");
+        if (!"SUSPENDED".equals(p.status())) throw Refused.conflict("NOT_SUSPENDED");
+        AdminStore.setParticipantStatus(tx.c, participantId, "ACTIVE");
+        long version = Audit.done(tx, "PARTICIPANT_REACTIVATED", "participant", participantId, status("SUSPENDED"),
+                status("ACTIVE"));
+        tellStage(tx, participantId, version, false);
+        return status("ACTIVE").put("participantId", participantId);
+    }
+
+    private void tellStage(Tx tx, long participantId, long version, boolean halted) {
+        RiskDesk d = desk();
+        tx.then(new Tx.Outcome() {
+            @Override
+            public void committed(ObjectNode body) {
+                int cancelled = d.status(participantId, version, halted);
+                if (halted) body.put("ordersCancelled", cancelled);
+            }
+
+            @Override
+            public void unknown() {
+                d.statusUnknown(participantId);
+            }
+        });
+    }
+
+    /**
+     * For good, and only once nothing is left: no cash, position, open order or hold, in the risk stage and in the
+     * database, which must have every fill the stage has seen.
+     */
+    public ObjectNode close(Tx tx, long participantId, String reason) throws SQLException {
+        AdminStore.Participant p = lockParticipant(tx, participantId);
+        if (p.internal() || p.demo()) throw Refused.conflict("NOT_ALLOWED");
+        if (!"SUSPENDED".equals(p.status())) throw Refused.conflict("NOT_SUSPENDED");
+        nothingLeft(tx, participantId);
+        AdminStore.setParticipantStatus(tx.c, participantId, "CLOSED");
+        int disabled = 0;
+        for (AdminStore.Trader t : AdminStore.lockTraders(tx.c, participantId)) {
+            LoginSteps.endAccess(tx.c, t.id(), tx.now);
+            if ("DISABLED".equals(t.status())) continue;
+            AdminStore.setStatus(tx.c, t.id(), "DISABLED");
+            disabled++;
+        }
+        int revoked = 0;
+        for (String key : AdminStore.unrevokedKeys(tx.c, participantId)) {
+            if (LoginSteps.revokeKey(tx.c, key, tx.now, tx.actor.adminId(), 0L)) revoked++;
+        }
+        long version = Audit.done(tx, "PARTICIPANT_CLOSED", "participant", participantId, status("SUSPENDED"),
+                status("CLOSED").put("reason", reason).put("tradersDisabled", disabled).put("keysRevoked", revoked));
+        tellStage(tx, participantId, version, true);
+        return status("CLOSED").put("participantId", participantId).put("tradersDisabled", disabled)
+                .put("keysRevoked", revoked);
+    }
+
+    private void nothingLeft(Tx tx, long participantId) throws SQLException {
+        RiskDesk d = desk();
+        RiskDesk.Source source = d.source();
+        if (source == RiskDesk.Source.NONE) throw Refused.conflict("LIVE_VALUES_UNAVAILABLE");
+        LiveValues live = d.live(participantId);
+        boolean staged = source == RiskDesk.Source.STAGE;
+        if (staged && !live.known()) throw Refused.conflict("LIVE_VALUES_UNAVAILABLE");
+        Set<String> left = new LinkedHashSet<>();
+        if (staged && live.cash() != 0L) left.add("cash");
+        if (staged && live.position() != 0L) left.add("position");
+        if (!live.quiet()) left.add("openOrders");
+        if (staged && (live.heldCash() != 0L || live.heldQuantity() != 0L)) left.add("holds");
+        if (left.isEmpty()) {
+            if (!Holdings.reporterReached(tx.c, live.outboundSeq())) throw Refused.conflict("LIVE_VALUES_UNAVAILABLE");
+            Holdings held = Holdings.read(tx.c, participantId, AdminStore.account(tx.c, participantId));
+            if (held.cash() != 0L) left.add("cash");
+            if (!held.noPosition()) left.add("position");
+        }
+        if (!left.isEmpty()) throw Refused.notZero(List.copyOf(left));
+    }
+
+    public ObjectNode resetDemo(Tx tx, UUID requestId) throws SQLException {
+        return DemoResets.now(tx, requestId, desk(), demoStart, sessionWord);
+    }
+
+    /**
+     * What the risk stage holds for a participant now, as {@code live}, or null with {@code liveReason}. A read never
+     * fails for want of it.
+     */
+    public ObjectNode withLive(ObjectNode participant) {
+        RiskDesk d = desk;
+        String reason;
+        if (!"EXTERNAL".equals(participant.get("type").textValue())) {
+            reason = "NOT_CHECKED";
+        } else if (d == null || d.source() == RiskDesk.Source.NONE) {
+            reason = "LOADING";
+        } else if (d.source() == RiskDesk.Source.DATABASE) {
+            reason = "ENFORCEMENT_OFF";
+        } else {
+            try {
+                LiveValues v = d.live(participant.get("participantId").longValue());
+                if (v.known()) {
+                    participant.putObject("live").put("cash", v.cash()).put("buyingPower", v.buyingPower())
+                            .put("position", v.position()).put("symbol", d.symbol()).put("openOrders", v.openOrders())
+                            .put("heldCash", v.heldCash()).put("heldQuantity", v.heldQuantity())
+                            .put("outboundSeq", v.outboundSeq());
+                    return participant.putNull("liveReason");
+                }
+                reason = "LOADING";
+            } catch (RiskDesk.Unavailable e) {
+                reason = e.getMessage();
+            }
+        }
+        participant.putNull("live");
+        return participant.put("liveReason", reason);
     }
 
     /** The house has no wallet, and the demo's is filled only by its resets. */

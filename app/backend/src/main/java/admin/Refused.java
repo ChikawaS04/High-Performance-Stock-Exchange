@@ -1,5 +1,7 @@
 package admin;
 
+import java.util.List;
+
 /**
  * An action that is not done, and the answer that says so (P24-7a): an HTTP status and a fixed code. The message is
  * the code, so nothing from the request can reach a log or a body through it.
@@ -10,9 +12,16 @@ public final class Refused extends RuntimeException {
     private final String code;
     private final String field;
     private final boolean rule;
+    /** Which values stand in the way, by name; empty for most refusals. */
+    private final List<String> values;
 
     private Refused(int status, String code, String field, boolean rule) {
+        this(status, code, field, rule, List.of());
+    }
+
+    private Refused(int status, String code, String field, boolean rule, List<String> values) {
         super(code, null, false, false);
+        this.values = values;
         this.status = status;
         this.code = code;
         this.field = field;
@@ -22,6 +31,11 @@ public final class Refused extends RuntimeException {
     /** A rule forbids it now: 409. */
     public static Refused conflict(String code) {
         return new Refused(409, code, null, true);
+    }
+
+    /** A participant still holds something: 409 naming what. */
+    static Refused notZero(List<String> values) {
+        return new Refused(409, "NOT_ZERO", null, true, List.copyOf(values));
     }
 
     /** The refusal a unique index makes when two requests race past the same check; null for any other failure. */
@@ -76,6 +90,10 @@ public final class Refused extends RuntimeException {
     /** The field at fault, or null. */
     public String field() {
         return field;
+    }
+
+    public List<String> values() {
+        return values;
     }
 
     /** Whether a rule refused it, which is audited; bad input and an unknown id are only answered. */

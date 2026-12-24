@@ -13,12 +13,14 @@ import admin.Tx;
 import auth.AuthLimiter;
 import auth.AuthService;
 import auth.Tokens;
+import clearing.DemoReset;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import db.Database;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import risk.RiskDesk;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -56,6 +58,11 @@ import java.util.regex.Pattern;
  * action runs READ COMMITTED with its audit row, and commits once. A refused one rolls back, and gets its audit row
  * alone ({@link Audit}). A wait past the lock or statement timeout, or a deadlock, is 503 BUSY with nothing written.
  * A commit whose answer was lost is 503 OUTCOME_UNKNOWN: it may have happened, and is never repeated here.
+ *
+ * <p><b>The risk stage</b> (P24-7a-2) is asked through {@link RiskDesk}, at most 2 s: 503 BUSY or STAGE_TIMEOUT when
+ * it does not answer. What an action owes it after its transaction, whichever way that ended, is its
+ * {@link Tx.Outcome}. A suspension that answers STAGE_TIMEOUT stands, and its orders are cancelled when the stage
+ * comes to it.
  *
  * <p><b>After a commit</b> the open channels are rechecked ({@link #onSessionsChanged}) and the risk loader reads
  * again ({@link #onRiskChanged}); both only ask, and return at once.
@@ -180,7 +187,18 @@ public final class ManagementRoutes implements ManagementHandler {
                         t.text("displayName", MAX_NAME), t.optionalEmail("email"), t.oneOf("role", ROLES)), limits(b)));
             }),
             get(Guard.ADMIN, "participants/#", "PARTICIPANT_READ", "participant", Set.of(), (m, c, a, in) ->
-                    AdminReads.participant(c, in.id(), m.now())),
+                    m.admins.withLive(AdminReads.participant(c, in.id(), m.now()))),
+            post(Guard.ADMIN, "participants/#/suspend", "PARTICIPANT_SUSPENDED", "participant", Effect.BOTH, (m, tx, in) ->
+                    ok(m.admins.suspend(tx, in.id(), in.body("reason").oneOf("reason", AdminService.REASONS)))),
+            post(Guard.ADMIN, "participants/#/reactivate", "PARTICIPANT_REACTIVATED", "participant", Effect.RISK,
+                    (m, tx, in) -> {
+                        in.body();
+                        return ok(m.admins.reactivate(tx, in.id()));
+                    }),
+            post(Guard.ADMIN, "participants/#/close", "PARTICIPANT_CLOSED", "participant", Effect.BOTH, (m, tx, in) ->
+                    ok(m.admins.close(tx, in.id(), in.body("reason").oneOf("reason", AdminService.REASONS)))),
+            post(Guard.ADMIN, "demo/reset", "DEMO_RESET", null, Effect.RISK, (m, tx, in) ->
+                    ok(m.admins.resetDemo(tx, in.body("requestId").uuid("requestId")))),
             post(Guard.ADMIN, "participants/#/traders", "TRADER_ADDED", "participant", Effect.NONE, (m, tx, in) -> {
                 Body b = in.body("displayName", "email", "role", "tradingAllowed");
                 Boolean trading = b.optionalBool("tradingAllowed");
@@ -243,7 +261,7 @@ public final class ManagementRoutes implements ManagementHandler {
 
             // --- the caller's own firm
             get(Guard.FIRM, "", "FIRM_READ", null, Set.of(), (m, c, a, in) ->
-                    AdminReads.participant(c, a.participantId(), m.now()).without(List.of("traders"))),
+                    m.admins.withLive(AdminReads.participant(c, a.participantId(), m.now()).without(List.of("traders")))),
             get(Guard.FIRM, "traders", "TRADERS_READ", null, Set.of(), (m, c, a, in) ->
                     AdminReads.traders(c, a.participantId(), m.now())),
             post(Guard.FIRM, "traders", "TRADER_ADDED", null, Effect.NONE, (m, tx, in) -> {
@@ -309,7 +327,7 @@ public final class ManagementRoutes implements ManagementHandler {
         this.auth = auth;
         this.limiter = limiter;
         this.origins = origins;
-        this.admins = new AdminService(auth.settings(), new Funding(sessionWord));
+        this.admins = new AdminService(auth.settings(), sessionWord);
         this.firms = new FirmService(auth.settings());
         this.cap = new Audit.RefusedCap(monotonic);
         this.adminLane = lane("admin", connections);
@@ -329,6 +347,11 @@ public final class ManagementRoutes implements ManagementHandler {
     /** {@code hook} runs after a commit that changed what the risk stage reads (accounts, limits, ledger entries). */
     public void onRiskChanged(Runnable hook) {
         this.riskChanged = hook;
+    }
+
+    /** The running venue's risk stage, for the actions that need it (P24-7a-2). Before the first request. */
+    public void riskDesk(RiskDesk desk, DemoReset demoStart) {
+        admins.riskDesk(desk, demoStart);
     }
 
     @Override
@@ -463,6 +486,7 @@ public final class ManagementRoutes implements ManagementHandler {
         if (actor == null) return UNAUTHENTICATED;
         long participantId = actor.participantId();
         Tx tx = null;
+        boolean ended = false;
         try {
             if (route.guard == Guard.FIRM && !actor.firmAdmin()) throw Refused.forbidden();
             if (route.action != null) {
@@ -480,19 +504,29 @@ public final class ManagementRoutes implements ManagementHandler {
                 tx = new Tx(c, actor, now());
                 result = route.action.run(this, tx, in);
             }
-            AuthResponse answer = new AuthResponse(result.status, bytes(result.body), 0, List.of(), null);
-            if (!commit(lane, c, route)) {
-                notifyChanged(route);   // it may have happened, and asking again costs nothing
-                return OUTCOME_UNKNOWN;
+            boolean committed = commit(lane, c, route);
+            ended = true;
+            if (tx == null) return answer(result);
+            try {
+                if (!committed) {
+                    tx.outcome().unknown();
+                    return OUTCOME_UNKNOWN;
+                }
+                log.info("{}: {} by {}", tx.action(route.name),
+                        ids.isEmpty() ? "done" : route.targetType + " " + ids.get(0), actor);
+                tx.outcome().committed(result.body);
+                return answer(result);
+            } finally {
+                notifyChanged(route);   // also when it only may have happened: asking again costs nothing
             }
-            if (route.action != null) {
-                notifyChanged(route);
-                log.info("{}: {} by {}", route.name, ids.isEmpty() ? "done" : route.targetType + " " + ids.get(0), actor);
-            }
-            return answer;
+        } catch (RiskDesk.Unavailable e) {
+            if (!ended) lane.rollback(e);
+            busy.incrementAndGet();
+            return AuthResponse.error(503, e.getMessage());
         } catch (Refused e) {
             lane.rollback(e);
-            return refused(lane, route, ids, actor, tx == null ? participantId : tx.participantIdAfterRollback(), e);
+            return refused(lane, tx == null ? route.name : tx.action(route.name), route, ids, actor,
+                    tx == null ? participantId : tx.participantIdAfterRollback(), e);
         } catch (ApiException e) {   // a bad parameter, or what a statement answers for an unknown or purged one
             lane.rollback(e);
             ApiResponse r = e.response();
@@ -501,8 +535,15 @@ public final class ManagementRoutes implements ManagementHandler {
             Refused raced = Refused.of(Database.constraint(e));
             if (raced == null) return failed(lane, route, e);
             lane.rollback(e);
-            return refused(lane, route, ids, actor, tx == null ? participantId : tx.participantIdAfterRollback(), raced);
+            return refused(lane, tx == null ? route.name : tx.action(route.name), route, ids, actor,
+                    tx == null ? participantId : tx.participantIdAfterRollback(), raced);
+        } finally {
+            if (tx != null && !ended) tx.outcome().rolledBack();
         }
+    }
+
+    private AuthResponse answer(Result result) {
+        return new AuthResponse(result.status, bytes(result.body), 0, List.of(), null);
     }
 
     /**
@@ -563,7 +604,7 @@ public final class ManagementRoutes implements ManagementHandler {
         if (risk != null && (route.effect == Effect.RISK || route.effect == Effect.BOTH)) risk.run();
     }
 
-    private AuthResponse refused(ManagementLane lane, Route route, List<String> ids, Actor actor, long participantId,
+    private AuthResponse refused(ManagementLane lane, String action, Route route, List<String> ids, Actor actor, long participantId,
                                  Refused e) {
         if (e.rule()) {
             refused.incrementAndGet();
@@ -571,24 +612,25 @@ public final class ManagementRoutes implements ManagementHandler {
             if (actor.demo() || !cap.admit(actor)) {
                 refusedNotAudited.incrementAndGet();
             } else {
-                record(lane, route, ids, actor, participantId, e);
+                record(lane, action, route, ids, actor, participantId, e);
             }
         }
         String field = e.field() == null ? "" : ",\"field\":\"" + e.field() + "\"";   // always one of our own names
-        return new AuthResponse(e.status(), ("{\"error\":\"" + e.code() + "\"" + field + "}").getBytes(StandardCharsets.UTF_8),
+        String values = e.values().isEmpty() ? "" : ",\"values\":[\"" + String.join("\",\"", e.values()) + "\"]";
+        return new AuthResponse(e.status(), ("{\"error\":\"" + e.code() + "\"" + field + values + "}").getBytes(StandardCharsets.UTF_8),
                 0, List.of(), null);
     }
 
-    private void record(ManagementLane lane, Route route, List<String> ids, Actor actor, long participantId, Refused e) {
+    private void record(ManagementLane lane, String action, Route route, List<String> ids, Actor actor, long participantId, Refused e) {
         try {
             Connection c = lane.ready();
-            Audit.refused(c, actor, now(), route.name, ids.isEmpty() ? null : route.targetType,
+            Audit.refused(c, actor, now(), action, ids.isEmpty() ? null : route.targetType,
                     ids.isEmpty() ? null : ids.get(0), participantId, e.code());
             c.commit();
         } catch (SQLException failure) {
             lane.rollback(failure);
             refusedNotAudited.incrementAndGet();
-            log.warn("A refused {} by {} could not be recorded ({})", route.name, actor, Database.describe(failure));
+            log.warn("A refused {} by {} could not be recorded ({})", action, actor, Database.describe(failure));
         }
     }
 

@@ -1,5 +1,12 @@
 package http;
 
+import com.lmax.disruptor.RingBuffer;
+import config.ExchangeConfig;
+import event.ExecutionEventFactory;
+import event.OrderEventFactory;
+import risk.RiskDesk;
+import risk.RiskStage;
+import risk.StageSync;
 import auth.AuthCounters;
 import auth.AuthLimiter;
 import auth.AuthService;
@@ -54,6 +61,11 @@ final class ManagementFixture implements AutoCloseable {
     final AuthService service;
     final ManagementRoutes management;
     final WebSocketServer server;
+    /** The stage the admin actions reach, on rings of its own; no loader. */
+    final RiskStage stage = new RiskStage(RingBuffer.createSingleProducer(new OrderEventFactory(), 1_024),
+            RingBuffer.createSingleProducer(new ExecutionEventFactory(), 1_024), 0L, () -> -1L, (c, t) -> stageFailure = t);
+    volatile Throwable stageFailure;
+    private final StageSync sync;
     long adminId;
     String adminCookie;
 
@@ -77,6 +89,10 @@ final class ManagementFixture implements AutoCloseable {
             return source.connect();
         }, () -> session, () -> monotonic);
         management.onRiskChanged(riskReads::incrementAndGet);
+        stage.start();
+        sync = StageSync.forVenue(ExchangeConfig.from(TestDatabase.venueEnvironment()), stage);
+        assertTrue(sync.start());
+        management.riskDesk(new RiskDesk(stage, sync, enforced, "ASML"), null);
         server = new WebSocketServer(0, null, () -> now, null, new Status(), null, null, null, null, routes, management);
         server.start();
         admin();
@@ -94,6 +110,9 @@ final class ManagementFixture implements AutoCloseable {
     @Override
     public void close() throws Exception {
         server.stop();
+        sync.close();
+        assertTrue(stage.stop(10_000L));
+        assertNull(stageFailure);
     }
 
     interface Call<T> {

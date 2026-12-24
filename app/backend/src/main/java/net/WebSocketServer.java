@@ -290,7 +290,7 @@ public final class WebSocketServer {
                         p.addLast(new WebSocketServerProtocolHandler(WEBSOCKET_PATH));
                         p.addLast(new WebSocketHeartbeatHandler(HEARTBEAT_INTERVAL_SECONDS));
                         p.addLast(new WebSocketFrameHandler(channelGroup, gateway, objectMapper, clock, bookFrameCache,
-                                resend, l3Requests, unbound, refusalLog));
+                                resend, l3Requests, unbound, refusalLog, registry));
                     }
                 });
 

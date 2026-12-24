@@ -5,7 +5,11 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
 /**
  * The loader's reads (P24-5). The caller's connection has autocommit off, REPEATABLE READ isolation and is read
@@ -17,7 +21,7 @@ final class RiskStore {
     record Account(long participantId, long accountId, boolean active, RiskLimits limits) { }
 
     record Entry(long entryId, long participantId, int businessDate, boolean clearing, long cashDelta,
-                 long quantityDelta) { }
+                 long quantityDelta, UUID requestId) { }
 
     /** A wallet as of the newest opening row at or before today, that row's date, and every entry dated from it on. */
     record Wallet(long cash, long position, int from, List<Entry> entries) { }
@@ -52,7 +56,7 @@ final class RiskStore {
     private static final String POSITION = "SELECT business_date, quantity FROM account_position WHERE account_id = ?"
             + " AND symbol = ? AND business_date <= ? ORDER BY business_date DESC LIMIT 1";
     private static final String ENTRIES = "SELECT e.entry_id, a.participant_id, e.business_date, e.kind = 'CLEARING',"
-            + " e.cash_delta, CASE WHEN e.symbol = ? THEN e.quantity_delta ELSE 0 END FROM ledger_entry e"
+            + " e.cash_delta, CASE WHEN e.symbol = ? THEN e.quantity_delta ELSE 0 END, e.request_id FROM ledger_entry e"
             + " JOIN account a ON a.account_id = e.account_id";
     private static final String ENTRIES_OF = ENTRIES + " WHERE e.account_id = ? AND e.business_date >= ?"
             + " AND e.kind <> 'CLEARING' ORDER BY e.entry_id";
@@ -70,6 +74,16 @@ final class RiskStore {
             + " LEFT JOIN account_position p ON p.account_id = b.account_id AND p.business_date = b.business_date"
             + " AND p.symbol = ? WHERE r.status = 'COMPLETE' AND r.business_date > ?"
             + " ORDER BY r.business_date, a.participant_id";
+
+    /** The audit actions that change a participant's status. */
+    private static final String STATUS_VERSION = "coalesce((SELECT a.audit_id FROM admin_audit a"
+            + " WHERE a.participant_id = p.participant_id AND a.outcome = 'OK' AND a.action IN ('PARTICIPANT_SUSPENDED',"
+            + " 'PARTICIPANT_REACTIVATED', 'PARTICIPANT_CLOSED') ORDER BY a.audit_id DESC LIMIT 1), 0)";
+    private static final String STATUS_VERSIONS = "SELECT p.participant_id, " + STATUS_VERSION
+            + " FROM unnest(?) AS p(participant_id)";
+    /** One statement, so a status and its row are of one moment. */
+    private static final String HALTED = "SELECT p.participant_id, " + STATUS_VERSION + " FROM participant p"
+            + " WHERE p.participant_type = 'EXTERNAL' AND p.status <> 'ACTIVE'";
 
     private final Connection connection;
     private final String symbol;
@@ -96,6 +110,32 @@ final class RiskStore {
             while (r.next()) out.add(r.getLong(1));
         }
         return out.stream().mapToLong(Long::longValue).toArray();
+    }
+
+    /**
+     * The audit row that set each participant's status, 0 for none (P24-7a-2). Only a row whose action was done
+     * counts: those are written under the participant's row lock, so their ids rise in the order the statuses
+     * committed. A refused attempt's row is written without it, and its id can be above a suspension not visible yet.
+     */
+    static Map<Long, Long> statusVersions(Connection connection, Collection<Long> participants) throws SQLException {
+        Map<Long, Long> out = new HashMap<>();
+        if (participants.isEmpty()) return out;
+        try (PreparedStatement s = connection.prepareStatement(STATUS_VERSIONS)) {
+            s.setArray(1, connection.createArrayOf("bigint", participants.toArray()));
+            try (ResultSet r = s.executeQuery()) {
+                while (r.next()) out.put(r.getLong(1), r.getLong(2));
+            }
+        }
+        return out;
+    }
+
+    /** Every external participant that is not ACTIVE, with the audit row that made it so. */
+    static Map<Long, Long> halted(Connection connection) throws SQLException {
+        Map<Long, Long> out = new HashMap<>();
+        try (PreparedStatement s = connection.prepareStatement(HALTED); ResultSet r = s.executeQuery()) {
+            while (r.next()) out.put(r.getLong(1), r.getLong(2));
+        }
+        return out;
     }
 
     /** The newest candle's close in units, or -1 without one. */
@@ -207,7 +247,8 @@ final class RiskStore {
         List<Entry> out = new ArrayList<>();
         try (ResultSet r = s.executeQuery()) {
             while (r.next()) {
-                out.add(new Entry(r.getLong(1), r.getLong(2), r.getInt(3), r.getBoolean(4), r.getLong(5), r.getLong(6)));
+                out.add(new Entry(r.getLong(1), r.getLong(2), r.getInt(3), r.getBoolean(4), r.getLong(5), r.getLong(6),
+                        r.getObject(7, UUID.class)));
             }
         }
         return out;

@@ -12,12 +12,16 @@ import gateway.OrderGateway;
 import gateway.RefusalReply;
 import org.agrona.concurrent.BackoffIdleStrategy;
 import org.agrona.concurrent.IdleStrategy;
+import org.agrona.concurrent.ManyToOneConcurrentArrayQueue;
 import org.agrona.concurrent.OneToOneConcurrentArrayQueue;
+import util.EpochNanoClock;
 import util.FailStop;
 import util.RiskStatus;
 
 import java.lang.invoke.VarHandle;
+import java.util.ArrayDeque;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.concurrent.locks.LockSupport;
@@ -55,6 +59,15 @@ import java.util.stream.Stream;
  * first command, and the loader rebuilds each account from the last cleared close, the ledger and the outbound
  * recording ({@link RiskLoader}). An account's NEWs are refused (RISK_UNAVAILABLE) until it is rebuilt; nothing else
  * waits for it.
+ *
+ * <p><b>Admin requests (P24-7a-2).</b> {@link StageRequest}s are queued by any thread and handled between two commands
+ * ({@link RiskDesk}). The stage counts them first and applies the loader's updates before it handles them, so none
+ * overtakes an update queued before it. Halting a participant publishes one CANCEL for each order it has open, trader
+ * -1, through the same loop as a command, so a full inbound ring is waited for in the same way. At most
+ * {@value #CANCELS_PER_TURN} go out between two commands, and the next ones only when the engine has applied those, so a
+ * command never waits behind more than one such batch in the rings and the journal either; except the demo's at a close: those all go before the
+ * SESSION_CLOSE. A CANCEL is stamped with the time of the request, or of the command it goes in front of if that is
+ * earlier, so it never pushes that command's time forward in the journal.
  */
 public final class RiskStage implements CommandSink, RiskStatus {
 
@@ -62,6 +75,9 @@ public final class RiskStage implements CommandSink, RiskStatus {
 
     static final int RING_SIZE = 1_024;
     private static final int UPDATE_QUEUE = 1_024;
+    static final int REQUEST_QUEUE = 64;
+    /** How many CANCELs of one halt go out before the next command does. */
+    static final int CANCELS_PER_TURN = 32;
     private static final int SPINS_BEFORE_PARK = 100;
     /** Bounds how long an outbound event waits when no command arrives; a command wakes the stage itself. */
     private static final long MAX_PARK_NANOS = 1_000_000L;
@@ -93,6 +109,51 @@ public final class RiskStage implements CommandSink, RiskStatus {
     private final RiskBook book;
     private final OneToOneConcurrentArrayQueue<RiskUpdate> updates = new OneToOneConcurrentArrayQueue<>(UPDATE_QUEUE);
     private final OneToOneConcurrentArrayQueue<RiskNotice> notices = new OneToOneConcurrentArrayQueue<>(256);
+
+    private final ManyToOneConcurrentArrayQueue<StageRequest> requests = new ManyToOneConcurrentArrayQueue<>(REQUEST_QUEUE);
+
+    /** Orders to cancel after a halt, or a halt to lift once the cancels before it have gone out. */
+    private static final class Job {
+        final long participantId;
+        /** The orders to cancel; null for lifting the halt. */
+        final long[] orders;
+        final long version;
+        final CompletableFuture<Integer> answer;
+        int at;
+        int sent;
+
+        Job(long participantId, long[] orders, long version, CompletableFuture<Integer> answer) {
+            this.participantId = participantId;
+            this.orders = orders;
+            this.version = version;
+            this.answer = answer;
+        }
+    }
+
+    /** Stage thread only; {@link #openJobs} is its size for {@link #isDrained}. */
+    private final ArrayDeque<Job> jobs = new ArrayDeque<>();
+    private volatile int openJobs;
+    /** The CANCEL being published; every field a CANCEL does not use is as the FIX parser leaves it. */
+    private final OrderEvent cancel = new OrderEvent();
+    private LongSupplier cancelClock = new EpochNanoClock();
+    /** The last inbound seq the engine has applied. */
+    private LongSupplier appliedSeq = () -> Long.MAX_VALUE;
+    /** The seq of the last CANCEL of the newest batch. Stage thread only. */
+    private long batchSeq;
+    /** A demo pause waiting for the last of its orders to end. Stage thread only. */
+    private CompletableFuture<StageRequest.PauseAnswer> pauseAnswer;
+    /** The request being handled has begun to change something: a failure from here on is a fail-stop. */
+    private boolean changed;
+    private volatile long[] halted = new long[0];
+    /** What /health says of the halts sent before the port binds ({@link StageSync}); null without one. */
+    private volatile StageSync sync;
+
+    /** For tests: called before a request changes anything, and again once it has. */
+    interface RequestSeam {
+        void at(StageRequest request, boolean changed);
+    }
+
+    private volatile RequestSeam seam;
 
     /** The inbound seq of the last command forwarded. Stage thread only. */
     private long lastSeq;
@@ -141,6 +202,29 @@ public final class RiskStage implements CommandSink, RiskStatus {
         outbound.addGatingSequences(outboundPoller.getSequence());
         this.thread = new Thread(this::run, THREAD_NAME);
         this.thread.setDaemon(true);
+        cancel.eventType = OrderEventType.CANCEL_ORDER;
+        cancel.price = -1L;
+        cancel.quantity = -1L;
+        cancel.traderId = OrderEvent.NO_TRADER;
+        cancel.clearSessionFields();
+    }
+
+    /** The clock the gateway stamps with, for the stage's own CANCELs. Before {@link #start}. */
+    public void stampCancelsWith(LongSupplier epochNanos) {
+        this.cancelClock = epochNanos;
+    }
+
+    /** How far the engine is, which paces a long list of CANCELs. Before {@link #start}. */
+    public void paceCancelsWith(LongSupplier appliedSeq) {
+        this.appliedSeq = appliedSeq;
+    }
+
+    /**
+     * The venue resets this participant's account after every close (P24-7a-2), so the stage cancels its orders before
+     * a close and refuses its NEWs until that date has cleared. Only while sign-in is enforced; before {@link #start}.
+     */
+    public void resetDemo(long participantId) {
+        book.resetDemo(participantId);
     }
 
     // ------------------------------------------------------------------ the gateway's thread
@@ -149,7 +233,11 @@ public final class RiskStage implements CommandSink, RiskStatus {
     public void publish(OrderEvent staged, RefusalReply reply) {
         commands.publishEvent(INTO_COMMAND, staged, reply);
         if (waiting != Waiting.UNPARK) return;
-        // Pairs with the fence in idle(): either this sees the stage parked, or the stage sees the command.
+        wake();
+    }
+
+    /** Pairs with the fence in idle(): either this sees the stage parked, or the stage sees what was queued. */
+    private void wake() {
         VarHandle.fullFence();
         if (parked) LockSupport.unpark(thread);
     }
@@ -167,6 +255,7 @@ public final class RiskStage implements CommandSink, RiskStatus {
             while (!stopping) {
                 boolean worked = pollOutbound();
                 worked |= applyUpdates();
+                worked |= serveRequests();
                 worked |= pollCommands();
                 if (worked) {
                     idleSpins = 0;
@@ -191,7 +280,7 @@ public final class RiskStage implements CommandSink, RiskStatus {
         }
         parked = true;
         VarHandle.fullFence();
-        if (!hasCommand() && !stopping) LockSupport.parkNanos(this, MAX_PARK_NANOS);
+        if (!hasCommand() && requests.isEmpty() && !stopping) LockSupport.parkNanos(this, MAX_PARK_NANOS);
         parked = false;
         return spins;
     }
@@ -226,6 +315,8 @@ public final class RiskStage implements CommandSink, RiskStatus {
             RiskUpdate update = updates.poll();
             if (update instanceof RiskUpdate.Recovered r) {
                 applyRecovered(r);
+            } else if (update instanceof RiskUpdate.Status s) {
+                applyStatus(s.participantId(), s.version(), s.halted(), null);
             } else {
                 book.apply(update);
             }
@@ -243,6 +334,7 @@ public final class RiskStage implements CommandSink, RiskStatus {
             if (stopping) return;
             if (!pollOutbound()) Thread.onSpinWait();
         }
+        lastEventSeq = Math.max(lastEventSeq, r.cutSeq());
         book.apply(r);
         sessionDate.lazySet(book.sessionDate());
         recovered = true;
@@ -272,13 +364,176 @@ public final class RiskStage implements CommandSink, RiskStatus {
                 return false;
             }
             book.reserve(order, lastSeq + 1L);
+        } else if (order.eventType == OrderEventType.SESSION_CLOSE && book.demo() > 0L) {
+            for (long id : book.openOrders(book.demo())) {
+                if (!cancel(book.demo(), id, order.timestamp) && stopping) return false;
+            }
+            book.closeDemo(order.businessDate);
         }
+        forward(order);
+        return false;
+    }
+
+    /** Onto the inbound ring, draining the outbound one while it is full. @return false when the stage is stopping */
+    private boolean forward(OrderEvent order) throws Exception {
         while (!inbound.tryPublishEvent(OrderGateway.COPY_INTO_SLOT, order)) {
             if (stopping) return false;
             if (!pollOutbound()) Thread.yield();
         }
         lastSeq++;
-        return false;
+        return true;
+    }
+
+    // ------------------------------------------------------------------ admin requests (P24-7a-2), stage thread
+
+    /** One volatile read when there is nothing to do. */
+    private boolean serveRequests() throws Exception {
+        if (pauseAnswer != null) answerPause();
+        boolean worked = false;
+        if (openJobs != 0) worked = runJobs();
+        int queued = requests.isEmpty() ? 0 : requests.size();
+        if (queued == 0) return worked;
+        applyUpdates();   // counted after the requests, so what was queued before one of them is applied before it
+        // A request is counted from the moment its sender claims the place, before it is there to be read: null means
+        // that one is on its way, and it is served in the next turn.
+        StageRequest request;
+        for (int i = 0; i < queued && (request = requests.poll()) != null; i++) serve(request);
+        return true;
+    }
+
+    private void serve(StageRequest request) throws Exception {
+        changed = false;
+        try {
+            RequestSeam s = seam;
+            if (s != null) s.at(request, false);
+            handle(request);
+            if (s != null) s.at(request, true);
+        } catch (Exception e) {
+            if (changed) throw e;
+            // Nothing has changed, so the venue goes on; whoever asked is told, and logs it.
+            if (request.answer() != null) request.answer().completeExceptionally(e);
+        }
+    }
+
+    private void handle(StageRequest request) {
+        switch (request) {
+            case StageRequest.Status s -> applyStatus(s.participantId(), s.version(), s.halted(), s.answer());
+            case StageRequest.Hold h -> {
+                StageRequest.HoldAnswer answer = book.canHold(h.participantId(), h.id(), h.cash(), h.quantity());
+                if (answer == StageRequest.HoldAnswer.HELD) {
+                    changed = true;
+                    book.hold(h.participantId(), h.id(), h.cash(), h.quantity());
+                }
+                h.answer().complete(answer);
+            }
+            case StageRequest.Release r -> {
+                changed = true;
+                book.release(r.id());
+            }
+            case StageRequest.Live l -> l.answer().complete(book.live(l.participantId(), lastEventSeq));
+            case StageRequest.PauseDemo p -> pauseDemo(p);
+            case StageRequest.ResumeDemo r -> {
+                changed = true;
+                if (book.resumeDemo(r.id(), r.entries())) pauseAnswer = null;   // nobody waits for it any more
+            }
+        }
+    }
+
+    private void applyStatus(long participantId, long version, boolean halt, CompletableFuture<Integer> answer) {
+        changed = true;
+        if (!book.newStatus(participantId, version)) {
+            if (answer != null) answer.complete(0);
+            return;
+        }
+        if (halt) {
+            book.halt(participantId);
+            halted = book.haltedParticipants();
+        }
+        jobs.add(new Job(participantId, halt ? book.openOrders(participantId) : null, version, answer));
+        openJobs = jobs.size();
+    }
+
+    /**
+     * Jobs in order, until {@value #CANCELS_PER_TURN} CANCELs have gone out.
+     *
+     * @return false when the engine has not applied the batch before, so nothing was done
+     */
+    private boolean runJobs() throws Exception {
+        if (jobs.peek().orders != null && appliedSeq.getAsLong() < batchSeq) return false;
+        long now = cancelClock.getAsLong();
+        int left = CANCELS_PER_TURN;
+        Job job;
+        while ((job = jobs.peek()) != null) {
+            if (job.orders == null) {
+                book.lift(job.participantId, job.version);
+                halted = book.haltedParticipants();
+            } else {
+                while (job.at < job.orders.length) {
+                    if (left == 0) return true;
+                    if (cancel(job.participantId, job.orders[job.at++], stamp(now))) {
+                        batchSeq = lastSeq;
+                        job.sent++;
+                        left--;
+                    } else if (stopping) {
+                        return true;
+                    }
+                }
+            }
+            jobs.poll();
+            openJobs = jobs.size();
+            if (job.answer != null) job.answer.complete(job.sent);
+        }
+        return true;
+    }
+
+    /** {@code now}, or the time of the next command when that is earlier. */
+    private long stamp(long now) {
+        if (!hasCommand()) return now;
+        return Math.min(now, commands.get(commandPoller.getSequence().get() + 1L).order.timestamp);
+    }
+
+    /** Publishes a CANCEL for an order the participant still has open. @return false when it has none, or on a stop */
+    private boolean cancel(long participantId, long orderId, long timestamp) throws Exception {
+        Reservation r = book.cancellable(participantId, orderId);
+        if (r == null) return false;
+        r.cancelSent = true;   // before the publish, which may drain events that end the order
+        cancel.orderId = orderId;
+        cancel.originalOrderId = orderId;
+        cancel.participantId = participantId;
+        cancel.timestamp = timestamp;
+        return forward(cancel);
+    }
+
+    private void pauseDemo(StageRequest.PauseDemo p) {
+        LiveValues live = book.live(book.demo(), lastEventSeq);
+        StageRequest.PauseAnswer.Outcome no = book.demo() <= 0L || !live.known()
+                ? StageRequest.PauseAnswer.Outcome.UNAVAILABLE
+                : book.demoAwaitsClearing() ? StageRequest.PauseAnswer.Outcome.AWAITING_CLEARING
+                : book.demoPaused() ? StageRequest.PauseAnswer.Outcome.IN_PROGRESS : null;
+        if (no != null) {
+            p.answer().complete(new StageRequest.PauseAnswer(no, null));
+            return;
+        }
+        changed = true;
+        book.pauseDemo(p.id());
+        jobs.add(new Job(book.demo(), book.openOrders(book.demo()), 0L, null));
+        openJobs = jobs.size();
+        pauseAnswer = p.answer();
+    }
+
+    /** Once nothing of the demo's is open; a close meanwhile ends the reset, which the nightly one then does. */
+    private void answerPause() {
+        LiveValues live = book.live(book.demo(), lastEventSeq);
+        if (!live.quiet()) return;
+        CompletableFuture<StageRequest.PauseAnswer> answer = pauseAnswer;
+        pauseAnswer = null;
+        if (book.demoAwaitsClearing()) {
+            answer.complete(new StageRequest.PauseAnswer(StageRequest.PauseAnswer.Outcome.AWAITING_CLEARING, null));
+        } else if (!live.known()) {
+            answer.complete(new StageRequest.PauseAnswer(StageRequest.PauseAnswer.Outcome.UNAVAILABLE, null));
+        } else {
+            answer.complete(new StageRequest.PauseAnswer(StageRequest.PauseAnswer.Outcome.PAUSED, live));
+        }
     }
 
     private void onNotice(RiskNotice notice) {
@@ -288,6 +543,28 @@ public final class RiskStage implements CommandSink, RiskStatus {
             brokenAccounts = brokenAccounts + 1;
         }
         notices.offer(notice);   // full only if the loader is gone; /health still counts it
+    }
+
+    // ------------------------------------------------------------------ any thread (P24-7a-2)
+
+    /** Queues {@code request}; false when {@value #REQUEST_QUEUE} are waiting. */
+    boolean ask(StageRequest request) {
+        if (!requests.offer(request)) return false;
+        wake();
+        return true;
+    }
+
+    /** The participants halted now. Not to be changed. */
+    long[] halted() {
+        return halted;
+    }
+
+    void attach(StageSync sync) {
+        this.sync = sync;
+    }
+
+    void seam(RequestSeam seam) {
+        this.seam = seam;
     }
 
     // ------------------------------------------------------------------ the loader's thread
@@ -345,9 +622,9 @@ public final class RiskStage implements CommandSink, RiskStatus {
         return true;
     }
 
-    /** Every command published has been forwarded or refused. */
+    /** Every command published has been forwarded or refused, and every request handled. */
     public boolean isDrained() {
-        return !hasCommand();
+        return !hasCommand() && requests.isEmpty() && openJobs == 0;
     }
 
     /** Stops without draining. @return whether the thread has finished within {@code timeoutMs} */
@@ -382,6 +659,12 @@ public final class RiskStage implements CommandSink, RiskStatus {
     public String reason() {
         RiskLoader l = loader;
         return l == null ? null : l.reason();
+    }
+
+    @Override
+    public String startHalts() {
+        StageSync s = sync;
+        return s == null ? null : s.startHalts();
     }
 
     @Override

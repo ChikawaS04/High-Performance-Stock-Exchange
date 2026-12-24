@@ -106,7 +106,7 @@ class ManagementAccessTest {
             assertFalse(Set.of(401, 403, 500, 503).contains(in.statusCode()), at + " " + in.statusCode() + " " + in.body());
             assertEquals("no-store", in.headers().firstValue("cache-control").orElse(null), at);
         }
-        assertTrue(admin >= 20 && firm >= 13, admin + " admin and " + firm + " firm routes");
+        assertTrue(admin >= 24 && firm >= 13, admin + " admin and " + firm + " firm routes");
         assertEquals("0", TestDatabase.queryOne("SELECT count(*) FROM admin_audit WHERE audit_id > " + rows
                 + " AND actor_trader_id IS NOT NULL AND actor_kind = 'TRADER' AND outcome <> 'REFUSED'"));
         assertEquals(Integer.toString(2 * firm), TestDatabase.queryOne("SELECT count(*) FROM admin_audit"
@@ -122,6 +122,9 @@ class ManagementAccessTest {
             assertNotNull(r.guard());
             assertTrue((r.read() == null) != (r.action() == null), r.full());
             assertEquals("GET".equals(r.method()), r.read() != null, r.full());
+        }
+        for (String added : List.of("participants/#/suspend", "participants/#/reactivate", "participants/#/close", "demo/reset")) {
+            assertTrue(seen.contains("POST /api/admin/" + added), added);
         }
     }
 
@@ -153,8 +156,8 @@ class ManagementAccessTest {
         f = new ManagementFixture(false);
         for (String path : List.of("/api/admin", "/api/admin/", "/api/admin/nothing", "/api/admin/traders/0/role",
                 "/api/admin/traders/x/role", "/api/admin/keys/abc/revoke", "/api/administrator", "/api/firm/",
-                "/api/firm/participants/1/limits", "/api/admin/participants/1/suspend", "/api/admin/participants/1/close",
-                "/api/admin/demo/reset", "/api/admin/participants/1/reactivate")) {
+                "/api/firm/participants/1/limits", "/api/firm/participants/1/suspend", "/api/firm/participants/1/close",
+                "/api/firm/demo/reset", "/api/firm/participants/1/reactivate", "/api/firm/suspend", "/api/firm/close")) {
             assertEquals(404, f.post(path, "{}", f.adminCookie).statusCode(), path);
         }
         HttpResponse<String> r = f.post("/api/admin/audit", "{}", f.adminCookie);
@@ -193,7 +196,7 @@ class ManagementAccessTest {
         f.ok(200, f.get("/api/firm", f.signIn("boss@a.test")));
         assertEquals(2, f.connections.get());
         TestDatabase.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database()"
-                + " AND pid <> pg_backend_pid()");
+                + " AND pid <> pg_backend_pid() AND usename = current_user");
         f.adminGet("audit");
         assertEquals(3, f.connections.get(), "a dead idle connection is found before it is used");
     }

@@ -31,6 +31,9 @@ final class Exposure {
     long openBuyQuantity;
     long openSellQuantity;
     int openOrders;
+    /** Held for withdrawals asked for and not yet applied (P24-7a-2). */
+    long heldCash;
+    long heldQuantity;
     /** The arithmetic or the event stream broke for this account: every NEW is refused until a restart. */
     boolean broken;
     /** Its wallet has been read (P24-6). A pending account holds only what this process saw. */
@@ -101,9 +104,17 @@ final class Exposure {
         return a + b;
     }
 
-    /** D11: cash, less open buys, less today's net buys, plus today's net sells. May be negative (RiskChecks). */
+    /**
+     * D11: cash, less open buys, less today's net buys, plus today's net sells, less what withdrawals hold. May be
+     * negative (RiskChecks).
+     */
     long buyingPower() {
-        return cash - reservedCash;
+        return cash - reservedCash - heldCash;
+    }
+
+    /** Shares neither offered nor held for a withdrawal. */
+    long freePosition() {
+        return position - openSellQuantity - heldQuantity;
     }
 
     void reserve(Reservation r) {

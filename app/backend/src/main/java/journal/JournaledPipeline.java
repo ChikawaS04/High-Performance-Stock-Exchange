@@ -539,6 +539,7 @@ public final class JournaledPipeline implements AutoCloseable, VenueStatus {
         if (started || riskStage != null) throw new IllegalStateException("the risk stage is attached once, before start");
         riskStage = new RiskStage(inbound.getRingBuffer(), outbound.getRingBuffer(), sequencer.lastSeq(), marketOpen,
                 failStop);
+        riskStage.paceCancelsWith(this::appliedSeq);
         return riskStage;
     }
 

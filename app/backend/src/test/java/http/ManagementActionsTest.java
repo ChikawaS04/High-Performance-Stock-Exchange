@@ -471,8 +471,8 @@ class ManagementActionsTest {
     }
 
     @Test
-    void depositsAreBoundedAndWithdrawalsNotTaken() {
-        for (String kind : List.of("CASH_WITHDRAWAL", "SECURITIES_WITHDRAWAL", "CLEARING", "DEMO_RESET")) {
+    void depositsAreBoundedAndNoOtherKindIsTaken() {
+        for (String kind : List.of("CLEARING", "DEMO_RESET", "WITHDRAWAL")) {
             refused(400, "OUT_OF_BOUNDS", "kind", f.admin("participants/1001/ledger",
                     deposit(UUID.randomUUID(), 1L).replace("CASH_DEPOSIT", kind)));
         }
@@ -484,6 +484,10 @@ class ManagementActionsTest {
                 deposit(UUID.randomUUID(), 1L).replace("}", ",\"symbol\":\"ASML\"}")));
         refused(400, "OUT_OF_BOUNDS", "note", f.admin("participants/1001/ledger",
                 deposit(UUID.randomUUID(), 1L).replace("}", ",\"note\":\"" + "x".repeat(501) + "\"}")));
+        refused(400, "OUT_OF_BOUNDS", "amount", f.admin("participants/1001/ledger",
+                deposit(UUID.randomUUID(), -1L).replace("CASH_DEPOSIT", "CASH_WITHDRAWAL")));
+        refusedAndAudited(409, "INSUFFICIENT_BUYING_POWER", "LEDGER_WITHDRAWAL", "participant 1001",
+                f.admin("participants/1001/ledger", deposit(UUID.randomUUID(), 1L).replace("CASH_DEPOSIT", "CASH_WITHDRAWAL")));
         f.ok(201, f.admin("participants/1001/ledger", deposit(UUID.randomUUID(), 1_000_000_000_000_000L)));
         refusedAndAudited(409, "OUT_OF_BOUNDS", "LEDGER_DEPOSIT", "participant 1001",
                 f.admin("participants/1001/ledger", deposit(UUID.randomUUID(), 1L)));
@@ -533,5 +537,24 @@ class ManagementActionsTest {
         JsonNode page = f.adminGet("audit?limit=1");
         assertEquals("REFUSED", page.path("audit").get(0).path("outcome").asText());
         assertEquals("OK", f.adminGet("audit?limit=1&before=" + page.path("next").asLong()).path("audit").get(0).path("outcome").asText());
+    }
+
+    /** P24-7a-2: enforced, and the stage's accounts not loaded: nothing that needs a live value is done or held. */
+    @Test
+    void withoutLiveValuesNothingIsWithdrawnOrClosed() throws Exception {
+        f.close();
+        f = new ManagementFixture(true);
+        f.firm(FIRM, "Firm A");
+        f.ok(201, f.admin("participants/1001/ledger", deposit(UUID.randomUUID(), 10L)));
+        refusedAndAudited(409, "LIVE_VALUES_UNAVAILABLE", "LEDGER_WITHDRAWAL", "participant 1001",
+                f.admin("participants/1001/ledger", deposit(UUID.randomUUID(), 1L).replace("CASH_DEPOSIT", "CASH_WITHDRAWAL")));
+        f.ok(200, f.admin("participants/1001/suspend", "{\"reason\":\"RISK\"}"));
+        refusedAndAudited(409, "LIVE_VALUES_UNAVAILABLE", "PARTICIPANT_CLOSED", "participant 1001",
+                f.admin("participants/1001/close", "{\"reason\":\"RISK\"}"));
+        JsonNode p = f.adminGet("participants/1001");
+        assertTrue(p.path("live").isNull());
+        assertEquals("LOADING", p.path("liveReason").asText());
+        assertEquals("NOT_CHECKED", f.adminGet("participants/1").path("liveReason").asText());
+        assertEquals("1", one("SELECT count(*) FROM ledger_entry"));
     }
 }

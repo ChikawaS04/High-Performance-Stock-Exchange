@@ -6,11 +6,18 @@ import gateway.OrderGateway;
 import model.Side;
 import model.TimeInForce;
 import org.agrona.collections.Long2ObjectHashMap;
+import org.agrona.collections.Long2LongHashMap;
+import org.agrona.collections.LongArrayList;
 import org.agrona.collections.LongHashSet;
 import util.VenueStatus;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 
@@ -51,6 +58,33 @@ final class RiskBook {
     private long lastTrade = -1L;
     private long lastClose = -1L;
     private int sessionDate;
+    /** The status rows applied so far (P24-7a-2): participant to the audit row that set it. */
+    private final Long2LongHashMap statusVersions = new Long2LongHashMap(-1L);
+    private final LongHashSet halted = new LongHashSet();
+    private final Map<UUID, Held> holds = new HashMap<>();
+
+    /** What one withdrawal holds until its ledger entry is applied. */
+    private record Held(Exposure owner, long cash, long quantity) { }
+
+    /** The demo participant while its account is reset by the venue, else -1 (sign-in not enforced). */
+    private long demoId = -1L;
+    /** The newest date whose close the demo has gone through, and the newest one cleared since. */
+    private int demoClosed;
+    private int demoCleared;
+    private DemoPause pause;
+
+    /** A "Reset demo now" under way: over once every entry it made has been applied here. */
+    private static final class DemoPause {
+        final UUID id;
+        final Set<UUID> applied = new HashSet<>();
+        /** Null until the reset has said which entries it made. */
+        List<UUID> entries;
+
+        DemoPause(UUID id) {
+            this.id = id;
+        }
+    }
+
     /** The newest SESSION_CLOSED dates this process read, oldest first in ring order (P24-6). */
     private final int[] closedDates = new int[Exposure.CLOSINGS];
     private int closed;
@@ -73,6 +107,9 @@ final class RiskBook {
 
     /** Checks a NEW of an external participant: null when it may pass. Changes nothing but a peg's first price. */
     RiskReason check(OrderEvent order) {
+        // Before the wallet: a halt holds for an account that is not loaded, and no loader read lifts it.
+        if (!halted.isEmpty() && halted.contains(order.participantId)) return RiskReason.PARTICIPANT_INACTIVE;
+        if (order.participantId == demoId && demoRefused()) return RiskReason.DEMO_RESET;
         if (!unpriced.isEmpty()) priceRecoveredPegs();   // a market open can arrive with no event
         return RiskChecks.check(byParticipant.get(order.participantId), disabledTraders.contains(order.traderId), order,
                 reference());
@@ -93,6 +130,7 @@ final class RiskBook {
         r.gtc = order.tif == TimeInForce.GTC;
         r.unitPrice = RiskChecks.unitPrice(order, r.owner.limits, reference());
         r.remaining = order.quantity;
+        r.cancelSent = false;
         r.next = null;
         if (inFlightTail == null) {
             inFlightHead = r;
@@ -213,6 +251,9 @@ final class RiskBook {
                         o.closingPosition());
                 if (x.broken && !wasBroken) notices.accept(new RiskNotice.Broken(x.participantId));
                 if (!unpriced.isEmpty()) priceRecoveredPegs();
+                if (x.participantId == demoId) {
+                    for (int date : o.closingDates()) demoClosed = Math.max(demoClosed, date);
+                }
             }
             case RiskUpdate.Change c -> {
                 Exposure x = byParticipant.get(c.participantId());
@@ -224,8 +265,22 @@ final class RiskBook {
                 boolean wasBroken = x.broken;
                 x.ledger(l.businessDate(), l.cashDelta(), l.quantityDelta());
                 if (x.broken && !wasBroken) notices.accept(new RiskNotice.Broken(x.participantId));
+                if (l.requestId() != null) {
+                    release(l.requestId());   // in the same step as the entry, so the amount is never free
+                    if (pause != null && x.participantId == demoId) {
+                        pause.applied.add(l.requestId());
+                        endPauseIfDone();
+                    }
+                }
             }
+            case RiskUpdate.Dated d -> {
+                Exposure x = byParticipant.get(d.participantId());
+                if (!holds.containsKey(d.id())) hold(x, d.id(), d.cash(), d.quantity());
+            }
+            case RiskUpdate.Status s -> throw new IllegalStateException("the stage applies a status itself");
             case RiskUpdate.Cleared c -> {
+                // After that date's DEMO_RESET entries: the loader sends a read's entries before its results.
+                if (c.participantId() == demoId) demoCleared = Math.max(demoCleared, c.businessDate());
                 Exposure x = byParticipant.get(c.participantId());
                 RiskNotice.Mismatch m = x == null ? null : x.compare(c.businessDate(), c.cash(), c.position());
                 if (m != null) notices.accept(m);
@@ -314,6 +369,140 @@ final class RiskBook {
             r.unitPrice = unitPrice;
             x.reservedCash += unitPrice * r.remaining;
         }
+    }
+
+    // ------------------------------------------------------------------ status, holds and the demo (P24-7a-2)
+
+    /** Whether a status set by audit row {@code version} is news; if so that row is remembered. */
+    boolean newStatus(long participantId, long version) {
+        if (version < statusVersions.get(participantId)) return false;
+        statusVersions.put(participantId, version);
+        return true;
+    }
+
+    void halt(long participantId) {
+        halted.add(participantId);
+    }
+
+    /** Lifts a halt, unless a newer status has come since. */
+    void lift(long participantId, long version) {
+        if (statusVersions.get(participantId) == version) halted.remove(participantId);
+    }
+
+    boolean halted(long participantId) {
+        return halted.contains(participantId);
+    }
+
+    long[] haltedParticipants() {
+        long[] ids = new long[halted.size()];
+        int i = 0;
+        for (LongHashSet.LongIterator it = halted.iterator(); it.hasNext(); ) ids[i++] = it.nextValue();
+        return ids;
+    }
+
+    /**
+     * The ClOrdIDs of what {@code participantId} has open and the stage has not cancelled yet: resting, then GTC on
+     * its way. An IOC or FOK never rests.
+     */
+    long[] openOrders(long participantId) {
+        LongArrayList ids = new LongArrayList();
+        resting.forEach(r -> {
+            if (r.owner.participantId == participantId && !r.cancelSent) ids.addLong(r.orderId);
+        });
+        for (Reservation r = inFlightHead; r != null; r = r.next) {
+            if (r.owner.participantId == participantId && r.gtc && !r.cancelSent) ids.addLong(r.orderId);
+        }
+        return ids.toLongArray();
+    }
+
+    /** The order a CANCEL would reach, not cancelled yet; null when it has ended since. */
+    Reservation cancellable(long participantId, long orderId) {
+        Reservation r = resting.get(participantId, orderId);
+        if (r != null && !r.cancelSent) return r;
+        for (r = inFlightHead; r != null; r = r.next) {
+            if (r.orderId == orderId && r.gtc && !r.cancelSent && r.owner.participantId == participantId) return r;
+        }
+        return null;
+    }
+
+    /** What a withdrawal of these amounts would be told. Changes nothing. */
+    StageRequest.HoldAnswer canHold(long participantId, UUID id, long cash, long quantity) {
+        Exposure x = byParticipant.get(participantId);
+        Held held = holds.get(id);
+        if (held != null) {
+            return held.owner == x && held.cash == cash && held.quantity == quantity
+                    ? StageRequest.HoldAnswer.ALREADY_HELD : StageRequest.HoldAnswer.ID_REUSED;
+        }
+        if (x == null || !x.loaded || x.broken || x.unpricedPegs > 0) return StageRequest.HoldAnswer.UNAVAILABLE;
+        if (cash > 0L && cash > x.buyingPower()) return StageRequest.HoldAnswer.INSUFFICIENT_BUYING_POWER;
+        if (quantity > 0L && quantity > x.freePosition()) return StageRequest.HoldAnswer.INSUFFICIENT_POSITION;
+        return StageRequest.HoldAnswer.HELD;
+    }
+
+    void hold(long participantId, UUID id, long cash, long quantity) {
+        hold(byParticipant.get(participantId), id, cash, quantity);
+    }
+
+    private void hold(Exposure x, UUID id, long cash, long quantity) {
+        holds.put(id, new Held(x, cash, quantity));
+        x.heldCash += cash;
+        x.heldQuantity += quantity;
+    }
+
+    void release(UUID id) {
+        Held held = holds.remove(id);
+        if (held == null) return;
+        held.owner.heldCash -= held.cash;
+        held.owner.heldQuantity -= held.quantity;
+    }
+
+    LiveValues live(long participantId, long outboundSeq) {
+        Exposure x = byParticipant.get(participantId);
+        boolean stopped = halted.contains(participantId);
+        if (x == null) return new LiveValues(false, stopped, 0L, 0L, 0L, 0, 0L, 0L, 0L, 0L, sessionDate, outboundSeq);
+        return new LiveValues(x.loaded && !x.broken && x.unpricedPegs == 0, stopped, x.cash, x.position, x.buyingPower(),
+                x.openOrders, x.openBuyQuantity, x.openSellQuantity, x.heldCash, x.heldQuantity, sessionDate, outboundSeq);
+    }
+
+    void resetDemo(long participantId) {
+        demoId = participantId;
+    }
+
+    long demo() {
+        return demoId;
+    }
+
+    private boolean demoRefused() {
+        return pause != null || demoAwaitsClearing();
+    }
+
+    boolean demoAwaitsClearing() {
+        return demoClosed > demoCleared;
+    }
+
+    /** The close of {@code date} is about to be forwarded: nothing of the demo's until it has cleared. */
+    void closeDemo(int date) {
+        demoClosed = Math.max(demoClosed, date);
+    }
+
+    boolean demoPaused() {
+        return pause != null;
+    }
+
+    void pauseDemo(UUID id) {
+        pause = new DemoPause(id);
+    }
+
+    /** @return whether {@code id} is the pause under way */
+    boolean resumeDemo(UUID id, List<UUID> entries) {
+        if (pause == null || !pause.id.equals(id)) return false;
+        pause.entries = entries;
+        endPauseIfDone();
+        return true;
+    }
+
+    private void endPauseIfDone() {
+        if (pause.entries != null && pause.applied.containsAll(pause.entries)) pause = null;
     }
 
     /** The business date of the last session opened here; 0 before the first. */

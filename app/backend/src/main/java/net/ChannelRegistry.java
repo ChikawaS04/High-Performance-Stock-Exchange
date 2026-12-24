@@ -12,8 +12,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -32,6 +34,10 @@ import java.util.function.LongSupplier;
  * time, so an open channel is not idle. The answer comes back here and the ended ones are closed with code
  * {@value #CLOSE_CODE}. A session's absolute expiry is checked here too, without the database, so it holds while
  * the database is down; everything else waits until the database answers.
+ *
+ * <p><b>FIX copies (P24-7a-2, D9).</b> A firm's signed-in FIRM_ADMINs see the raw FIX of every order the firm sends
+ * ({@link #copyFix}). They are found by participant, and only sessions are among them, never API keys. With sign-in not
+ * enforced no channel has a credential, so there is nobody to send one to.
  *
  * <p>Confined to the single worker thread, except {@link #prompt}, which any thread may call.
  */
@@ -60,6 +66,9 @@ final class ChannelRegistry {
     /** Epoch nanoseconds, the clock session expiries are in. */
     private final LongSupplier clock;
     private final Map<Channel, Identity> open = new LinkedHashMap<>();
+    /** The firm admins' channels among {@link #open}, by participant. */
+    private final Map<Long, Set<Channel>> firmAdmins = new HashMap<>();
+    private long copiesDropped;
     private volatile EventLoop loop;
     /** A recheck is on the lane. One asked for meanwhile runs when it answers, since it may have read too early. */
     private boolean checking;
@@ -98,6 +107,9 @@ final class ChannelRegistry {
         channel.attr(IDENTITY).set(identity);
         if (identity.credential() == null) return;
         open.put(channel, identity);
+        if (identity.firmAdmin()) {
+            firmAdmins.computeIfAbsent(identity.participantId(), id -> new LinkedHashSet<>()).add(channel);
+        }
         upgrades.noteAuthenticatedChannels(open.size());
         channel.closeFuture().addListener(f -> forget(channel));
     }
@@ -151,7 +163,7 @@ final class ChannelRegistry {
     }
 
     private static Claim claim(Identity identity) {
-        return new Claim(identity.credential(), identity.mayTrade());
+        return new Claim(identity.credential(), identity.mayTrade(), identity.firmAdmin());
     }
 
     /** Stops the channel acting for anyone at once, then closes it. */
@@ -168,6 +180,34 @@ final class ChannelRegistry {
     }
 
     private void forget(Channel channel) {
-        if (open.remove(channel) != null) upgrades.noteAuthenticatedChannels(open.size());
+        Identity identity = open.remove(channel);
+        if (identity == null) return;
+        if (identity.firmAdmin()) {
+            Set<Channel> admins = firmAdmins.get(identity.participantId());
+            admins.remove(channel);
+            if (admins.isEmpty()) firmAdmins.remove(identity.participantId());
+        }
+        upgrades.noteAuthenticatedChannels(open.size());
+    }
+
+    /**
+     * Sends the FIX packet {@code sender} just sent to the other channels of its firm's admins. A channel that is not
+     * taking its data gets none, so nothing of this waits in memory for it: its {@code seqNum} then shows the gap.
+     */
+    void copyFix(Channel sender, Identity from, String raw, long timestamp) {
+        if (firmAdmins.isEmpty()) return;
+        Set<Channel> admins = firmAdmins.get(from.participantId());
+        if (admins == null) return;
+        // Over a copy: a write that fails closes the channel at once, and forget() then takes it out of the set.
+        for (Channel admin : admins.toArray(new Channel[0])) {
+            if (admin == sender) continue;
+            WebSocketFrameHandler handler = admin.pipeline().get(WebSocketFrameHandler.class);
+            if (handler != null && !handler.fixCopy(admin, raw, from.traderId(), timestamp)) copiesDropped++;
+        }
+    }
+
+    /** FIX copies not sent because the channel was not taking its data, since the start. */
+    long copiesDropped() {
+        return copiesDropped;
     }
 }

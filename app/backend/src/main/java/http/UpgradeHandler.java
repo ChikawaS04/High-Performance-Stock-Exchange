@@ -36,10 +36,17 @@ public interface UpgradeHandler extends AutoCloseable {
      * @param traderId          the trader stamped on them; -1 for none
      * @param mayTrade          whether it may send NEW and CANCEL
      * @param credential        what it was authenticated with; null for the house and for a signed-out channel
+     * @param firmAdmin         a signed-in FIRM_ADMIN, who is sent a copy of every order of its firm (P24-7a-2);
+     *                          never an API key
      * @param absoluteExpiresTs epoch nanoseconds after which it must close, whatever the database says;
      *                          {@link Long#MAX_VALUE} for none
      */
-    record Identity(long participantId, long traderId, boolean mayTrade, Credential credential, long absoluteExpiresTs) {
+    record Identity(long participantId, long traderId, boolean mayTrade, boolean firmAdmin, Credential credential,
+                    long absoluteExpiresTs) {
+
+        public Identity(long participantId, long traderId, boolean mayTrade, Credential credential, long absoluteExpiresTs) {
+            this(participantId, traderId, mayTrade, false, credential, absoluteExpiresTs);
+        }
 
         /** The internal participant with no trader: every channel while sign-in is not enforced. */
         public static final Identity HOUSE = new Identity(1L, -1L, true, null, Long.MAX_VALUE);
@@ -70,7 +77,10 @@ public interface UpgradeHandler extends AutoCloseable {
     }
 
     /** One open channel's claim, to be checked again. */
-    record Claim(Credential credential, boolean mayTrade) {
+    record Claim(Credential credential, boolean mayTrade, boolean firmAdmin) {
+        public Claim(Credential credential, boolean mayTrade) {
+            this(credential, mayTrade, false);
+        }
     }
 
     /**

@@ -67,6 +67,20 @@ class ManagementLogScanTest {
             f.post("/api/firm/traders", "{\"displayName\":\"Al Secretname\",\"email\":\"boss@quiet.test\",\"role\":\"TRADER\"}", cookie);
             f.ok(201, f.admin("participants/" + id + "/ledger", deposit(UUID.randomUUID(), 5L)
                     .replace("}", ",\"note\":\"typed ledger note\"}")));
+            // The actions that go through the stage, done and refused (P24-7a-2). A reason is one of a list, never text.
+            for (String body : List.of("{\"requestId\":\"" + UUID.randomUUID() + "\",\"kind\":\"CASH_WITHDRAWAL\",\"amount\":3,"
+                    + "\"note\":\"typed ledger note\"}", "{\"requestId\":\"" + UUID.randomUUID() + "\",\"kind\":\"CASH_WITHDRAWAL\","
+                    + "\"amount\":9,\"note\":\"typed ledger note\"}")) {
+                int status = f.admin("participants/" + id + "/ledger", body).statusCode();
+                assertTrue(status == 201 || status == 409, "a withdrawal answered " + status);
+            }
+            assertEquals(400, f.admin("participants/" + id + "/suspend", "{\"reason\":\"typed rejection text\"}").statusCode());
+            f.ok(200, f.admin("participants/" + id + "/suspend", "{\"reason\":\"RISK\"}"));
+            f.ok(200, f.admin("participants/" + id + "/reactivate", "{}"));
+            f.ok(200, f.admin("participants/" + id + "/suspend", "{\"reason\":\"RISK\"}"));
+            assertEquals(409, f.admin("participants/" + id + "/close", "{\"reason\":\"REQUESTED\"}").statusCode());   // 2 left
+            f.admin("demo/reset", "{\"requestId\":\"" + UUID.randomUUID() + "\"}");
+            f.ok(200, f.admin("participants/" + id + "/reactivate", "{}"));
             f.ok(200, f.admin("requests/" + f.request("FIRM", "req@secret.test", f.now + SECOND) + "/reject",
                     "{\"reason\":\"typed rejection text\"}"));
             f.ok(200, f.admin("requests/" + f.request("FIRM", "req@secret.test", f.now + SECOND) + "/approve", "{}"));

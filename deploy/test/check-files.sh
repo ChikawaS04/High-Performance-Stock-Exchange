@@ -453,6 +453,21 @@ STUB
 cat "$tmp/lib.out"
 fails=$((fails + $(grep -c '^FAIL' "$tmp/lib.out" || true)))
 
+# P24-7a-2: the env script adds what is missing, keeps what is there, and prints no value.
+if [ "$(id -u)" -eq 0 ]; then
+  echo "SKIP  set-p24-7a-2-env: it refuses to run as root"
+else
+  envf="$tmp/p247a2.env"
+  printf 'A=1\nALPACA_SECRET_KEY=SECRETVALUE\n  DEMO_START_CASH=777\n' > "$envf"
+  out=$(bash "deploy/set-p24-7a-2-env.sh" "$envf" 2>&1); rc=$?
+  [ "$rc" -eq 0 ] && [ "$(cat "$envf")" = "$(printf 'A=1\nALPACA_SECRET_KEY=SECRETVALUE\n  DEMO_START_CASH=777\nDEMO_START_POSITION=')" ] \
+    && ok "set-p24-7a-2-env adds the missing key and changes no other line" || bad "set-p24-7a-2-env: rc=$rc or wrong file"
+  case "$out" in *SECRETVALUE*|*777*) bad "set-p24-7a-2-env prints a value" ;; *) ok "set-p24-7a-2-env prints key names only" ;; esac
+  [ "$(ls "$envf".bak-* 2>/dev/null | wc -l)" -eq 1 ] && ok "set-p24-7a-2-env makes one backup" || bad "set-p24-7a-2-env: backup"
+  bash "deploy/set-p24-7a-2-env.sh" "$envf" > /dev/null 2>&1
+  [ "$(ls "$envf".bak-* 2>/dev/null | wc -l)" -eq 1 ] && ok "set-p24-7a-2-env run again changes nothing" || bad "set-p24-7a-2-env is not idempotent"
+fi
+
 echo
 [ "$fails" -eq 0 ] && { echo "check-files: all passed"; exit 0; }
 echo "check-files: $fails failed"; exit 1

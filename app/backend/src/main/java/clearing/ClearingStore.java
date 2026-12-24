@@ -41,6 +41,11 @@ import java.util.function.LongSupplier;
  * could commit after the run's snapshot and be neither refused nor counted. The lock is waited for at most
  * {@code lockTimeoutMs}; past that the statement fails with SQLState 55P03, nothing is written and the caller
  * retries ({@link Clearing} backs off).
+ *
+ * <p><b>The demo (P24-7a-2).</b> With a {@link DemoReset} the run then writes DEMO_RESET entries for what the demo's
+ * account is above or below its start values, so its next opening is exactly those. They are entries of D like any
+ * other: the loader sends them to the risk stage before the run's result, and both agree. Without one (sign-in not
+ * enforced) nothing of the demo's is written.
  */
 public final class ClearingStore {
 
@@ -62,8 +67,26 @@ public final class ClearingStore {
      * @param result         the stored result for COMPLETED and ALREADY_COMPLETE, else null
      * @param checkpointSeq  the Reporter's last outbound seq as read, or -1 if not read
      * @param closeSeq       the run's SESSION_CLOSED seq, or -1 without a run
+     * @param phases         where a COMPLETED run's time went, else null
      */
-    public record Attempt(Kind kind, ClearingResult result, long checkpointSeq, long closeSeq) {
+    public record Attempt(Kind kind, ClearingResult result, long checkpointSeq, long closeSeq, Phases phases) {
+
+        Attempt(Kind kind, ClearingResult result, long checkpointSeq, long closeSeq) {
+            this(kind, result, checkpointSeq, closeSeq, null);
+        }
+    }
+
+    /**
+     * Milliseconds of one completed run (P24-7a-2). All but {@code lock} are spent holding the ledger lock.
+     *
+     * @param lock   waiting for the ledger lock
+     * @param checks locking the run and checking it may proceed, the Reporter's checkpoint included
+     * @param fills  reading and netting the date's fills
+     * @param roll   reading the openings and counting totals
+     * @param writes every insert and the run's update
+     * @param commit the commit
+     */
+    public record Phases(long lock, long checks, long fills, long roll, long writes, long commit) {
     }
 
     private static final String FILL_TYPES = "('ORDER_FILLED', 'ORDER_PARTIALLY_FILLED')";
@@ -85,7 +108,7 @@ public final class ClearingStore {
     private static final String ROWS_AFTER = "SELECT (SELECT count(*) FROM account_balance WHERE business_date > ?)"
             + " + (SELECT count(*) FROM account_position WHERE business_date > ?)"
             + " + (SELECT count(*) FROM house_position WHERE business_date > ?)";
-    private static final String PARTICIPANTS = "SELECT p.participant_id, p.participant_type, a.account_id"
+    private static final String PARTICIPANTS = "SELECT p.participant_id, p.participant_type, a.account_id, p.is_demo"
             + " FROM participant p LEFT JOIN account a ON a.participant_id = p.participant_id";
     private static final String FILLS = "SELECT e.outbound_seq, e.trade_id, e.price, e.filled_quantity, e.aggressor_side,"
             + " e.aggressor_participant_id, e.passive_participant_id, o.symbol FROM executions e"
@@ -124,6 +147,8 @@ public final class ClearingStore {
     private static final String LOCK_LEDGER = "LOCK TABLE ledger_entry IN SHARE ROW EXCLUSIVE MODE";
     private static final String INSERT_CLEARING_ENTRY = "INSERT INTO ledger_entry (account_id, business_date, kind,"
             + " cash_delta, symbol, quantity_delta, clearing_date, created_ts) VALUES (?, ?, 'CLEARING', ?, ?, ?, ?, ?)";
+    private static final String INSERT_DEMO_RESET = "INSERT INTO ledger_entry (account_id, business_date, kind,"
+            + " cash_delta, symbol, quantity_delta, clearing_date, created_ts) VALUES (?, ?, 'DEMO_RESET', ?, ?, ?, ?, ?)";
     private static final String ENTRIES_ON = "SELECT account_id, symbol, cash_delta, quantity_delta FROM ledger_entry"
             + " WHERE business_date = ? ORDER BY entry_id";
 
@@ -191,11 +216,24 @@ public final class ClearingStore {
      */
     public static Attempt clear(Connection connection, int businessDate, LongSupplier epochNanos, long lockTimeoutMs)
             throws SQLException {
+        return clear(connection, businessDate, epochNanos, lockTimeoutMs, null);
+    }
+
+    /** @param demo what the demo's account is reset to, or null to leave it alone */
+    public static Attempt clear(Connection connection, int businessDate, LongSupplier epochNanos, long lockTimeoutMs,
+                                DemoReset demo) throws SQLException {
+        long[] marks = new long[7];
         try {
+            marks[0] = System.nanoTime();
             lockLedger(connection, lockTimeoutMs);
-            Attempt attempt = clearInTransaction(connection, businessDate, epochNanos);
+            marks[1] = System.nanoTime();
+            Attempt attempt = clearInTransaction(connection, businessDate, epochNanos, demo, marks);
             if (attempt.kind() == Kind.COMPLETED) {
+                marks[5] = System.nanoTime();
                 connection.commit();
+                marks[6] = System.nanoTime();
+                return new Attempt(attempt.kind(), attempt.result(), attempt.checkpointSeq(), attempt.closeSeq(),
+                        new Phases(ms(marks, 0), ms(marks, 1), ms(marks, 2), ms(marks, 3), ms(marks, 4), ms(marks, 5)));
             } else {
                 connection.rollback();
             }
@@ -222,8 +260,12 @@ public final class ClearingStore {
         }
     }
 
-    private static Attempt clearInTransaction(Connection connection, int date, LongSupplier epochNanos)
-            throws SQLException {
+    private static long ms(long[] marks, int from) {
+        return (marks[from + 1] - marks[from]) / 1_000_000L;
+    }
+
+    private static Attempt clearInTransaction(Connection connection, int date, LongSupplier epochNanos, DemoReset demo,
+                                              long[] marks) throws SQLException {
         long startedTs = epochNanos.getAsLong();
 
         // 1. The run, locked: a second clearing of the same date waits here and then sees COMPLETE.
@@ -282,6 +324,7 @@ public final class ClearingStore {
         Participants participants = loadParticipants(connection);
 
         // 5. Netting (SRS 3.12 step 2).
+        marks[2] = System.nanoTime();
         Netting netting = new Netting();
         try (PreparedStatement s = connection.prepareStatement(FILLS)) {
             s.setFetchSize(FETCH_SIZE);
@@ -302,6 +345,7 @@ public final class ClearingStore {
                 }
             }
         }
+        marks[3] = System.nanoTime();
         long[] totals = queryLongs(connection, FILL_TOTALS, 3, date);
         if (totals[0] != netting.fills() || totals[1] != netting.volume() || totals[2] != netting.fills()) {
             throw new ClearingInvariantException("Business date " + date + " netted " + netting.fills() + " fills and volume "
@@ -337,6 +381,7 @@ public final class ClearingStore {
         }
 
         // 7. Results, then COMPLETE (SRS 3.12 step 4).
+        marks[4] = System.nanoTime();
         try (PreparedStatement s = connection.prepareStatement(INSERT_OBLIGATION)) {
             for (Obligation o : obligations) {
                 s.setInt(1, date);
@@ -367,6 +412,7 @@ public final class ClearingStore {
         }
         // Every entry dated D, those just written among them; under the ledger lock no other can appear.
         addEntries(connection, date, cash, positions);
+        if (demo != null) resetDemo(connection, date, demo, participants.demoAccount, cash, positions, createdTs);
         try (PreparedStatement s = connection.prepareStatement(INSERT_BALANCE)) {
             for (Map.Entry<Long, Long> e : cash.entrySet()) {
                 s.setLong(1, e.getKey());
@@ -416,6 +462,7 @@ public final class ClearingStore {
     private static final class Participants {
         long internal = -1L;
         final Map<Long, Long> externalAccounts = new HashMap<>();
+        long demoAccount = -1L;
     }
 
     private static Participants loadParticipants(Connection connection) throws SQLException {
@@ -435,6 +482,7 @@ public final class ClearingStore {
                 } else {
                     if (hasAccount) {
                         p.externalAccounts.put(id, account);
+                        if (row.getBoolean(4)) p.demoAccount = account;
                     }
                 }
             }
@@ -492,6 +540,38 @@ public final class ClearingStore {
                 }
             }
         }
+    }
+
+    /** Brings the demo's closing values to its start values, each difference as one DEMO_RESET entry of the date. */
+    private static void resetDemo(Connection connection, int date, DemoReset demo, long account, Map<Long, Long> cash,
+                                  Map<Long, Map<String, Long>> positions, long createdTs) throws SQLException {
+        if (account < 0L) return;
+        Map<String, Long> held = positions.get(account);
+        held.putIfAbsent(demo.symbol(), 0L);
+        try (PreparedStatement s = connection.prepareStatement(INSERT_DEMO_RESET)) {
+            long cashDelta = add(demo.cash(), negate(cash.get(account)));
+            if (cashDelta != 0L) demoEntry(s, account, date, cashDelta, null, 0L, createdTs);
+            cash.put(account, demo.cash());
+            for (Map.Entry<String, Long> p : held.entrySet()) {
+                long target = p.getKey().equals(demo.symbol()) ? demo.position() : 0L;
+                long delta = add(target, negate(p.getValue()));
+                if (delta != 0L) demoEntry(s, account, date, 0L, p.getKey(), delta, createdTs);
+                p.setValue(target);
+            }
+            s.executeBatch();
+        }
+    }
+
+    private static void demoEntry(PreparedStatement s, long account, int date, long cashDelta, String symbol,
+                                  long quantityDelta, long createdTs) throws SQLException {
+        s.setLong(1, account);
+        s.setInt(2, date);
+        s.setLong(3, cashDelta);
+        s.setString(4, symbol);
+        s.setLong(5, quantityDelta);
+        s.setInt(6, date);
+        s.setLong(7, createdTs);
+        s.addBatch();
     }
 
     /** Only external accounts exist (the internal participant has none, checked), so any other is a bug. */

@@ -1,5 +1,6 @@
 import clearing.Clearing;
 import clearing.DatabaseRetention;
+import clearing.DemoReset;
 import config.ExchangeConfig;
 import config.SpinBudget;
 import db.DatabaseReferenceSource;
@@ -18,8 +19,10 @@ import publisher.ExecutionFrames;
 import publisher.TradeLogger;
 import publisher.WebSocketPublisher;
 import reporter.Reporter;
+import risk.RiskDesk;
 import risk.RiskLoader;
 import risk.RiskStage;
+import risk.StageSync;
 import session.ConfigReferenceSource;
 import session.ReferenceSource;
 import session.SessionController;
@@ -195,6 +198,10 @@ public final class Main {
         // The risk stage (P24-5, D12): every command passes it, and it alone feeds the inbound ring. It checks
         // external participants only, so with sign-in not enforced it passes everything on.
         RiskStage risk = pipeline.attachRiskStage(ignition == null ? () -> -1L : ignition::openPx);
+        risk.stampCancelsWith(clock);
+        // The demo's nightly reset (P24-7a-2), only while sign-in is enforced: until then nothing of it is touched.
+        if (config.demoReset() != null) risk.resetDemo(DemoReset.PARTICIPANT_ID);
+        StageSync riskSync = StageSync.forVenue(config, risk);
         OrderGateway gateway = new OrderGateway(risk, clock, disk);
         disk.countRefusalsFrom(gateway::refusedNewOrders);
         disk.start();
@@ -220,6 +227,10 @@ public final class Main {
         AuthRoutes auth = config.dbUrl() == null ? null : AuthRoutes.forVenue(config);
         // The admin and firm APIs (P24-7a), with a database only; they always need a session, enforced or not.
         ManagementRoutes management = auth == null ? null : auth.management(pipeline::session);
+        if (management != null) {
+            management.riskDesk(new RiskDesk(risk, riskSync, config.authSettings().enforced(), config.sessionSymbol()),
+                    config.demoReset());
+        }
         // The L3 channel (P23-2): the pipeline owns the builder; the server queues subscribe requests to it.
         WebSocketServer server = new WebSocketServer(config.port(), gateway, clock, resend, pipeline, api, ignition,
                 access, pipeline.l3Publisher(), auth, management);
@@ -238,7 +249,8 @@ public final class Main {
         final DatabaseRetention dbRetention;
         final RiskLoader riskLoader;
         try {
-            SessionController sessions = VenueStartup.start(config, pipeline, server, gateway, Clock.systemUTC(), source);
+            SessionController sessions = VenueStartup.start(config, pipeline, server, gateway, Clock.systemUTC(), source,
+                    riskSync);
             // From here the business day closes and opens by the calendar, on the scheduler's thread.
             scheduler = new SessionScheduler(sessions::roll, SessionScheduler.TICK_INTERVAL_MS);
             scheduler.start();
@@ -257,7 +269,10 @@ public final class Main {
                 pipeline.attachClearing(clearing);
                 // Database retention on its own thread, woken after each COMPLETE run and once a day (P16-8).
                 dbRetention = DatabaseRetention.forVenue(config, reporter, clearing, clock);
-                clearing.onRunComplete(dbRetention::requestRun);
+                clearing.onRunComplete(() -> {
+                    dbRetention.requestRun();
+                    if (riskLoader != null) riskLoader.refresh();   // the demo trades again once it has the result
+                });
                 pipeline.attachDatabaseRetention(dbRetention::status);
                 dbRetentionRef.set(dbRetention);
                 clearing.start();
@@ -286,14 +301,14 @@ public final class Main {
         log.info("Market by order:  {}", "{\"type\":\"L3_SUBSCRIBE\"}");
         log.info("Ctrl+C to stop.");
 
-        awaitShutdown(scheduler, riskLoader, dbRetention, clearing, reporter, server, pipeline, disk);
+        awaitShutdown(scheduler, riskSync, riskLoader, dbRetention, clearing, reporter, server, pipeline, disk);
     }
 
     /**
      * Parks the main thread until the JVM is asked to exit, then stops input and drains the
      * pipeline (bounded) before closing the journal.
      */
-    private static void awaitShutdown(SessionScheduler scheduler, RiskLoader riskLoader,
+    private static void awaitShutdown(SessionScheduler scheduler, StageSync riskSync, RiskLoader riskLoader,
                                       DatabaseRetention dbRetention, Clearing clearing, Reporter reporter,
                                       WebSocketServer server, JournaledPipeline pipeline, DiskGuard disk) throws InterruptedException {
         CountDownLatch shutdown = new CountDownLatch(1);
@@ -304,6 +319,9 @@ public final class Main {
             try {
                 scheduler.stop(SCHEDULER_STOP_TIMEOUT_MS);  // no more session commands
                 server.stop();                // no new frames can enter the gateway; resend and /api stopped
+                if (riskSync != null) {
+                    riskSync.close();         // bounded; what it had left is read again at the next start
+                }
                 if (riskLoader != null) {
                     riskLoader.close();       // bounded; it only reads
                 }

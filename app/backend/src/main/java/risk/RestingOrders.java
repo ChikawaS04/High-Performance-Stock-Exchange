@@ -42,6 +42,13 @@ final class RestingOrders {
         table[hole] = null;
     }
 
+    /** Calls {@code each} for every resting order: a walk of the whole table, for a request and never for a command. */
+    void forEach(java.util.function.Consumer<Reservation> each) {
+        for (Reservation r : table) {
+            if (r != null) each.accept(r);
+        }
+    }
+
     int size() {
         return size;
     }

@@ -115,6 +115,22 @@ class RiskAllocationTest {
         assertTrue(bytes[1] - bytes[0] < SLACK_BYTES, "the checks added " + (bytes[1] - bytes[0]) + " B");
     }
 
+    /** P24-7a-2: with a firm halted, a withdrawal held and the demo being reset, an order costs the same: nothing. */
+    @Test
+    void haltsHoldsAndTheDemosResetAddNothingToAnOrder() {
+        Checked plain = new Checked();
+        Checked busy = new Checked();
+        busy.book.resetDemo(2L);
+        busy.book.closeDemo(20261102);
+        assertTrue(busy.book.newStatus(1002L, 5L));
+        busy.book.halt(1002L);
+        busy.book.hold(FIRM, java.util.UUID.randomUUID(), PX, 1L);
+        long[] bytes = measure(plain::cycle, busy::cycle);
+        System.out.println("RiskAllocationTest: " + MEASURED_CYCLES + " cycles of 3 orders, without halts and holds "
+                + bytes[0] + " B, with them " + bytes[1] + " B");
+        assertTrue(bytes[1] - bytes[0] < SLACK_BYTES, "they added " + (bytes[1] - bytes[0]) + " B");
+    }
+
     /** The gateway's side of the stage: a publish through it against a publish onto the ring. */
     @Test
     void publishingThroughTheStageAllocatesNothing() {

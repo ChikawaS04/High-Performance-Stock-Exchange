@@ -8,6 +8,7 @@ import org.slf4j.LoggerFactory;
 import java.security.MessageDigest;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.Map;
 import java.util.Set;
@@ -214,8 +215,9 @@ public final class AuthService {
      * What a WebSocket channel is bound to (P24-3).
      *
      * @param sessionId the hex of the token's hash: names the session, cannot be presented as one
+     * @param firmAdmin the trader is a FIRM_ADMIN (P24-7a-2)
      */
-    public record ChannelSession(String sessionId, long participantId, long traderId, boolean mayTrade,
+    public record ChannelSession(String sessionId, long participantId, long traderId, boolean mayTrade, boolean firmAdmin,
                                  long absoluteExpiresTs) {
         @Override
         public String toString() {
@@ -223,8 +225,12 @@ public final class AuthService {
         }
     }
 
-    /** Which of the asked-for sessions (by id) and keys still hold, each with whether it may trade. */
-    public record Live(Map<String, Boolean> sessions, Map<String, Boolean> keys) {
+    /**
+     * Which of the asked-for sessions (by id) and keys still hold, each with whether it may trade.
+     *
+     * @param firmAdmins the sessions of a FIRM_ADMIN among them
+     */
+    public record Live(Map<String, Boolean> sessions, Map<String, Boolean> keys, Set<String> firmAdmins) {
         @Override
         public String toString() {
             return "Live[sessions=" + sessions.size() + ", keys=" + keys.size() + "]";
@@ -239,7 +245,7 @@ public final class AuthService {
             TraderSession s = AuthStore.traderSession(c, hash, clock.getAsLong());
             if (s == null) return null;
             return new ChannelSession(HexFormat.of().formatHex(hash), s.participantId(), s.traderId(),
-                    AuthStore.mayTrade(c, s.traderId()), AuthStore.absoluteExpiry(c, hash));
+                    AuthStore.mayTrade(c, s.traderId()), "FIRM_ADMIN".equals(s.role()), AuthStore.absoluteExpiry(c, hash));
         });
     }
 
@@ -251,10 +257,12 @@ public final class AuthService {
     public Live refreshLive(Connection c, Set<String> sessionIds, Set<String> keyIds) throws SQLException {
         return tx(c, () -> {
             long now = clock.getAsLong();
-            Map<String, Boolean> sessions = sessionIds.isEmpty() ? Map.of() : AuthStore.refreshSessions(c, sessionIds, now);
+            Set<String> firmAdmins = new HashSet<>();
+            Map<String, Boolean> sessions = sessionIds.isEmpty() ? Map.of()
+                    : AuthStore.refreshSessions(c, sessionIds, now, firmAdmins);
             Map<String, Boolean> keys = keyIds.isEmpty() ? Map.of() : AuthStore.liveKeys(c, keyIds, now);
             if (!keys.isEmpty()) AuthStore.keysUsed(c, keys.keySet(), now, KEY_USE_INTERVAL_NANOS);
-            return new Live(sessions, keys);
+            return new Live(sessions, keys, firmAdmins);
         });
     }
 

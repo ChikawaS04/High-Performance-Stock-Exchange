@@ -13,6 +13,8 @@ public enum RiskReason {
     /** The account is not loaded, or what it has at stake is not known. */
     RISK_UNAVAILABLE,
     PARTICIPANT_INACTIVE,
+    /** CREDO Demo while its account is being reset, or until the date that closed has cleared (P24-7a-2). */
+    DEMO_RESET,
     TRADER_INACTIVE,
     /** More shares than the largest order allowed. */
     ORDER_SIZE,

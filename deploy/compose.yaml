@@ -141,6 +141,8 @@ services:
       AUTH_PUBLIC_BURST: ${AUTH_PUBLIC_BURST:-}
       AUTH_LOCKOUT_FAILURES: ${AUTH_LOCKOUT_FAILURES:-}
       AUTH_LOCKOUT_MS: ${AUTH_LOCKOUT_MS:-}
+      DEMO_START_CASH: ${DEMO_START_CASH:-}
+      DEMO_START_POSITION: ${DEMO_START_POSITION:-}
     healthcheck:
       test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/health"]
       interval: 10s

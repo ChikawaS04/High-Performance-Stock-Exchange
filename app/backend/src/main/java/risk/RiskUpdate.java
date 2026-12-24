@@ -26,8 +26,27 @@ sealed interface RiskUpdate {
     /** A change of status or limits. The wallet is not touched. */
     record Change(long participantId, boolean active, RiskLimits limits) implements RiskUpdate { }
 
-    /** A ledger entry of an account the stage already has. Never a CLEARING one: those are fills it has seen. */
-    record Ledger(long participantId, int businessDate, long cashDelta, long quantityDelta) implements RiskUpdate { }
+    /**
+     * A ledger entry of an account the stage already has. Never a CLEARING one: those are fills it has seen.
+     *
+     * @param requestId the request that made it, or null; what was held for that request is given back with it
+     */
+    record Ledger(long participantId, int businessDate, long cashDelta, long quantityDelta, java.util.UUID requestId)
+            implements RiskUpdate {
+
+        Ledger(long participantId, int businessDate, long cashDelta, long quantityDelta) {
+            this(participantId, businessDate, cashDelta, quantityDelta, null);
+        }
+    }
+
+    /**
+     * A withdrawal dated after the open session (P24-7a-2): held until its date opens and its {@link Ledger} comes, so
+     * it cannot be spent meanwhile, a restart included. Positive amounts. Nothing changes if {@code id} is held.
+     */
+    record Dated(long participantId, java.util.UUID id, long cash, long quantity) implements RiskUpdate { }
+
+    /** A participant's status with the audit row that set it (P24-7a-2), as {@link StageRequest.Status}. */
+    record Status(long participantId, long version, boolean halted) implements RiskUpdate { }
 
     /** Clearing completed {@code businessDate} and wrote these opening values after it. Compared, never applied. */
     record Cleared(long participantId, int businessDate, long cash, long position) implements RiskUpdate { }

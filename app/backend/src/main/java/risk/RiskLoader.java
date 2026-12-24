@@ -7,6 +7,7 @@ import org.slf4j.LoggerFactory;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -109,6 +110,10 @@ public final class RiskLoader implements AutoCloseable {
     private final Map<Long, Integer> seen = new HashMap<>();
     private final Set<Long> disabled = new HashSet<>();
     private long lastClose = -1L;
+    /** The status row last sent, per participant whose status was ever looked up (P24-7a-2). */
+    private final Map<Long, Long> statusSent = new HashMap<>();
+    /** Withdrawals dated after the open session that are held, by entry id. */
+    private final Set<Long> dated = new HashSet<>();
     /** The newest cleared date of the last read: entries are looked for from here on. */
     private int since;
     private boolean started;
@@ -248,7 +253,11 @@ public final class RiskLoader implements AutoCloseable {
         if (first) {
             readBase(store);
         }
+        // Before the first read: a halt seen here was committed before it, so this read sees that status or a newer one.
+        Set<Long> haltedNow = new HashSet<>();
+        for (long id : stage.halted()) haltedNow.add(id);
         List<RiskStore.Account> accounts = store.accounts();
+        Map<Long, Long> versions = RiskStore.statusVersions(connection, statusesToRead(accounts, haltedNow));
         Map<Long, RiskStore.Wallet> wallets = new HashMap<>();
         for (RiskStore.Account a : accounts) {
             if (!known.containsKey(a.participantId())) {
@@ -278,11 +287,12 @@ public final class RiskLoader implements AutoCloseable {
             disabled.addAll(disabledSet);
         }
         for (RiskStore.Entry e : entries) {
+            if (known.containsKey(e.participantId()) && e.businessDate() > today) holdDated(e);
             if (!known.containsKey(e.participantId()) || e.businessDate() > today
                     || e.businessDate() < openedFrom.get(e.participantId()) || seen.putIfAbsent(e.entryId(), e.businessDate()) != null || e.clearing()) {
                 continue;
             }
-            send(new RiskUpdate.Ledger(e.participantId(), e.businessDate(), e.cashDelta(), e.quantityDelta()));
+            apply(e);
         }
         for (RiskStore.Account a : accounts) {
             RiskStore.Account before = known.put(a.participantId(), a);
@@ -290,6 +300,11 @@ public final class RiskLoader implements AutoCloseable {
                 open(a, wallets.get(a.participantId()), today);
             } else if (!before.equals(a)) {
                 send(new RiskUpdate.Change(a.participantId(), a.active(), a.limits()));
+            }
+            Long version = versions.get(a.participantId());
+            if (version != null && (haltedNow.contains(a.participantId()) == a.active()
+                    || !version.equals(statusSent.put(a.participantId(), version)))) {
+                send(new RiskUpdate.Status(a.participantId(), version, !a.active()));
             }
         }
         // After the Opens: a date cleared while the rebuild ran was closed on the ring, so the stage has its close.
@@ -335,6 +350,34 @@ public final class RiskLoader implements AutoCloseable {
         base = run;
         based = true;
         firstCompleteDate = firstComplete;
+    }
+
+    /** Whose status row this read needs: not ACTIVE, halted in the stage, or changed. None on a quiet day. */
+    private List<Long> statusesToRead(List<RiskStore.Account> accounts, Set<Long> haltedNow) {
+        List<Long> out = new ArrayList<>();
+        for (RiskStore.Account a : accounts) {
+            RiskStore.Account before = known.get(a.participantId());
+            if (!a.active() || haltedNow.contains(a.participantId()) || before != null && !before.active()) {
+                out.add(a.participantId());
+            }
+        }
+        return out;
+    }
+
+    private void apply(RiskStore.Entry e) {
+        dated.remove(e.entryId());
+        send(new RiskUpdate.Ledger(e.participantId(), e.businessDate(), e.cashDelta(), e.quantityDelta(), e.requestId()));
+    }
+
+    /**
+     * A withdrawal of a later date: held until that date opens (P24-7a-2, F3). The hold its request took is gone
+     * after a restart, and without one the amount could be spent or withdrawn again. A deposit just waits.
+     */
+    private void holdDated(RiskStore.Entry e) {
+        if (e.clearing() || e.requestId() == null || e.cashDelta() >= 0L && e.quantityDelta() >= 0L) return;
+        if (!dated.add(e.entryId())) return;
+        send(new RiskUpdate.Dated(e.participantId(), e.requestId(), Math.max(0L, -e.cashDelta()),
+                Math.max(0L, -e.quantityDelta())));
     }
 
     private int firstCompleteDate;
@@ -396,9 +439,12 @@ public final class RiskLoader implements AutoCloseable {
         }
         send(new RiskUpdate.Open(a.participantId(), a.active(), a.limits(), cash, position, dates, cashes, positions));
         for (RiskStore.Entry e : w.entries()) {
-            if (e.businessDate() > today) continue;
+            if (e.businessDate() > today) {
+                holdDated(e);
+                continue;
+            }
             seen.put(e.entryId(), e.businessDate());
-            send(new RiskUpdate.Ledger(a.participantId(), e.businessDate(), e.cashDelta(), e.quantityDelta()));
+            apply(e);
         }
     }
 
